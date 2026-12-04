@@ -51,12 +51,12 @@ def rust_tokens(text):
     length = len(text)
     while index < length:
         if text.startswith("//", index):
-            yield "comment", index
+            yield None, index
             end = text.find("\n", index)
             index = length if end < 0 else end
             continue
         if text.startswith("/*", index):
-            yield "comment", index
+            yield None, index
             depth = 0
             while index < length:
                 if text.startswith("/*", index):
@@ -248,7 +248,7 @@ def check_file(path, relative, problems):
         return
     if suffix == ".rs":
         for token, index in rust_tokens(text):
-            if token == "comment":
+            if token is None:
                 problems.add(
                     relative, line_of(text, index), "comments are not permitted"
                 )
