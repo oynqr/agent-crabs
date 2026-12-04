@@ -132,6 +132,7 @@ SHELL_CODE_COMMANDS = {"eval", "trap"}
 ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", "'": "'", '"': '"'}
 SHEBANG = re.compile(r"#!(?:/|x)\S*(?:[ \t]+\S+)?[ \t]*(?:\n|$)")
 PYTHON_CODE_OPTION = re.compile(r"-[A-Za-z]*c")
+SHELL_CODE_OPTION = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 SHELL_COMMANDS = {"bash", "dash", "sh", "zsh"}
 PROGRAM_COMMANDS = {"awk", "gawk", "jq", "perl"}
 SED_TEXT_COMMANDS = set("aicrRwWe")
@@ -266,7 +267,9 @@ def has_code_option(words):
 def quoted_program_scanner(words):
     if has_python(words) and has_code_option(words):
         return python_offsets
-    if SHELL_COMMANDS.intersection(words) and has_code_option(words):
+    if SHELL_COMMANDS.intersection(words) and any(
+        SHELL_CODE_OPTION.fullmatch(word) for word in words
+    ):
         return shell_comments
     if SHELL_CODE_COMMANDS.intersection(words):
         return shell_comments
@@ -761,7 +764,8 @@ LITERAL_BLOCK_SCANNERS = {
 
 
 RST_FORBIDDEN_DIRECTIVE = re.compile(
-    r"\.\.\s+(?:\|[^|]*\|\s+)?(include|meta|raw|unicode)\s*::", re.IGNORECASE
+    r"\.\.\s+(?:\|[^|]*\|\s+)?(include|meta|raw|unicode|role|default-role)\s*::",
+    re.IGNORECASE,
 )
 RST_QUIET = {"report_level": 5, "halt_level": 5}
 

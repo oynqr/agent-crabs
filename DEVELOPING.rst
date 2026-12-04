@@ -95,9 +95,9 @@ comment.
 The check also reads the literal blocks of the ``.rst`` files. A literal block
 without a language is shell code. The check does not read a ``text`` block.
 Each substitution and each target in a ``.rst`` file must have a reference,
-and the ``meta`` directive is not permitted. Each action in a workflow must
-be a local action or have a full commit pin. YAML anchors and aliases are not
-permitted in a workflow.
+and the ``meta``, ``role`` and ``default-role`` directives are not permitted.
+Each action in a workflow must be a local action or have a full commit pin.
+YAML anchors and aliases are not permitted in a workflow.
 
 Put input data and binary test files in ``tests/data`` or ``benches/data``.
 The check does not examine the text of these files, but each file must have no
