@@ -1,7 +1,7 @@
 use std::fmt;
 
 use ed25519_dalek::Signer as _;
-use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa44, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, MlDsa44, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
@@ -151,9 +151,9 @@ impl CompositeSeed {
         )
     }
 
-    fn mldsa44_key(&self) -> ExpandedSigningKey<MlDsa44> {
+    fn mldsa44_key(&self) -> SigningKey<MlDsa44> {
         let mut seed = self.mldsa44_seed();
-        let key = ExpandedSigningKey::<MlDsa44>::from_seed(&seed);
+        let key = SigningKey::<MlDsa44>::from_seed(&seed);
         seed.zeroize();
         key
     }
@@ -161,7 +161,9 @@ impl CompositeSeed {
     pub fn public_key(&self) -> CompositePublicKey {
         let mut bytes = Box::new([0; PUBLIC_KEY_LENGTH]);
         let (mldsa44, ed25519) = bytes.split_at_mut(MLDSA44_PUBLIC_KEY_LENGTH);
-        mldsa44.copy_from_slice(&self.mldsa44_key().verifying_key().encode());
+        let mldsa44_key = self.mldsa44_key();
+        let verifying_key: &VerifyingKey<MlDsa44> = mldsa44_key.as_ref();
+        mldsa44.copy_from_slice(&verifying_key.encode());
         ed25519.copy_from_slice(self.ed25519_key().verifying_key().as_bytes());
         CompositePublicKey(bytes)
     }
@@ -172,6 +174,7 @@ impl CompositeSeed {
         let (mldsa44, ed25519) = signature.split_at_mut(MLDSA44_SIGNATURE_LENGTH);
         let mldsa44_signature = self
             .mldsa44_key()
+            .expanded_key()
             .sign_randomized(&representative, LABEL, &mut getrandom::SysRng)
             .map_err(|_| CompositeError::Signing)?;
         mldsa44.copy_from_slice(&mldsa44_signature.encode());

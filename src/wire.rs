@@ -17,10 +17,20 @@ const TRUNCATED: FormatError = FormatError("the data is too short");
 const TRAILING_DATA: FormatError = FormatError("the data has unexpected bytes at the end");
 const WRONG_LENGTH: FormatError = FormatError("a string has the wrong length");
 const NOT_UTF8: FormatError = FormatError("a string is not valid UTF-8");
+const NUL_IN_TEXT: FormatError = FormatError("a string contains a NUL character");
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Reader<'a> {
     data: &'a [u8],
+}
+
+impl fmt::Debug for Reader<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Reader")
+            .field("remaining", &self.data.len())
+            .finish()
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -61,8 +71,16 @@ impl<'a> Reader<'a> {
         self.bytes(length)
     }
 
+    pub fn text_bytes(&mut self) -> Result<&'a [u8]> {
+        let bytes = self.string()?;
+        if bytes.contains(&0) {
+            return Err(NUL_IN_TEXT);
+        }
+        Ok(bytes)
+    }
+
     pub fn str(&mut self) -> Result<&'a str> {
-        std::str::from_utf8(self.string()?).map_err(|_| NOT_UTF8)
+        std::str::from_utf8(self.text_bytes()?).map_err(|_| NOT_UTF8)
     }
 
     pub fn fixed_string<const N: usize>(&mut self) -> Result<&'a [u8; N]> {
@@ -170,6 +188,14 @@ mod tests {
         let mut data = Vec::new();
         data.put_string(&[0xff]);
         assert_eq!(Reader::new(&data).str(), Err(NOT_UTF8));
+        let mut with_nul = Vec::new();
+        with_nul.put_string(b"a\0b");
+        assert_eq!(Reader::new(&with_nul).str(), Err(NUL_IN_TEXT));
+        assert_eq!(Reader::new(&with_nul).text_bytes(), Err(NUL_IN_TEXT));
+        assert_eq!(
+            format!("{:?}", Reader::new(&with_nul)),
+            "Reader { remaining: 7 }"
+        );
     }
 
     #[test]

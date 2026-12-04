@@ -75,11 +75,19 @@ fn generate_with_ssh_keygen(directory: &Directory, key_type: &str) -> PathBuf {
 }
 
 fn sign_with_seed(seed: &CompositeSeed, message: &[u8]) -> Signature {
-    let signed = sshsig::signed_data_for_message(NAMESPACE, HashAlgorithm::Sha512, message);
+    sign_with_seed_and_hash(seed, message, HashAlgorithm::Sha512)
+}
+
+fn sign_with_seed_and_hash(
+    seed: &CompositeSeed,
+    message: &[u8],
+    hash_algorithm: HashAlgorithm,
+) -> Signature {
+    let signed = sshsig::signed_data_for_message(NAMESPACE, hash_algorithm, message);
     Signature {
         public_key: PublicKey::MlDsa44Ed25519(seed.public_key()),
         namespace: NAMESPACE.to_owned(),
-        hash_algorithm: HashAlgorithm::Sha512,
+        hash_algorithm,
         signature_blob: key::signature_blob(composite::ALGORITHM, &seed.sign(&signed).unwrap()[..]),
     }
 }
@@ -118,20 +126,21 @@ fn openssh_verifies(
 }
 
 fn openssh_signature(directory: &Directory, key_path: &Path, message: &[u8]) -> Signature {
+    openssh_signature_with_options(directory, key_path, message, &[])
+}
+
+fn openssh_signature_with_options(
+    directory: &Directory,
+    key_path: &Path,
+    message: &[u8],
+    options: &[&str],
+) -> Signature {
     let message_path = directory.path("message");
     fs::write(&message_path, message).unwrap();
-    let output = ssh_keygen(
-        &[
-            "-Y",
-            "sign",
-            "-f",
-            path_text(key_path),
-            "-n",
-            NAMESPACE,
-            path_text(&message_path),
-        ],
-        b"",
-    );
+    let mut arguments = vec!["-Y", "sign", "-f", path_text(key_path), "-n", NAMESPACE];
+    arguments.extend_from_slice(options);
+    arguments.push(path_text(&message_path));
+    let output = ssh_keygen(&arguments, b"");
     assert!(output.status.success(), "{output:?}");
     Signature::from_armored(&fs::read_to_string(directory.path("message.sig")).unwrap()).unwrap()
 }
@@ -253,4 +262,31 @@ fn signatures_of_openssh_verify() {
         assert!(signature.verify(b"changed message\n", NAMESPACE).is_err());
         assert!(signature.verify(MESSAGE, "git").is_err());
     }
+}
+
+#[test]
+fn sha256_signatures_interoperate() {
+    let directory = Directory::new();
+    let key_path = generate_with_ssh_keygen(&directory, "mldsa44-ed25519");
+    let signature =
+        openssh_signature_with_options(&directory, &key_path, MESSAGE, &["-O", "hashalg=sha256"]);
+    assert_eq!(signature.hash_algorithm, HashAlgorithm::Sha256);
+    signature.verify(MESSAGE, NAMESPACE).unwrap();
+    let file = openssh_key::parse(&fs::read_to_string(&key_path).unwrap()).unwrap();
+    let PrivateKey::MlDsa44Ed25519(seed) = file.private_key else {
+        panic!("the key is not a composite key");
+    };
+    let own = sign_with_seed_and_hash(&seed, MESSAGE, HashAlgorithm::Sha256);
+    assert!(openssh_verifies(
+        &directory,
+        &file.public_key,
+        &own,
+        MESSAGE
+    ));
+    assert!(!openssh_verifies(
+        &directory,
+        &file.public_key,
+        &own,
+        b"changed message\n"
+    ));
 }

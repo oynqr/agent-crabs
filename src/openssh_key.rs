@@ -62,7 +62,7 @@ pub fn parse(text: &str) -> Result<PrivateKeyFile, FormatError> {
         return Err(CHECK_MISMATCH);
     }
     let private_key = read_private_key(&mut reader, &public_key)?;
-    let comment = reader.str()?.to_owned();
+    let comment = String::from_utf8_lossy(reader.text_bytes()?).into_owned();
     check_padding(reader.remaining())?;
     Ok(PrivateKeyFile {
         public_key,

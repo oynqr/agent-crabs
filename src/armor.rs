@@ -19,8 +19,12 @@ pub fn decode(text: &str, label: &str) -> Result<Zeroizing<Vec<u8>>, FormatError
     let mut encoded = Zeroizing::new(String::with_capacity(text.len()));
     for line in lines {
         if line == end {
-            let decoded = Base64::decode_vec(&encoded).map_err(|_| BAD_BASE64)?;
-            return Ok(Zeroizing::new(decoded));
+            let mut decoded = Zeroizing::new(vec![0; encoded.len().div_ceil(4) * 3]);
+            let length = Base64::decode(encoded.as_bytes(), &mut decoded)
+                .map_err(|_| BAD_BASE64)?
+                .len();
+            decoded.truncate(length);
+            return Ok(decoded);
         }
         encoded.push_str(line);
     }

@@ -139,13 +139,12 @@ impl PublicKey {
         const TYPE_MISMATCH: FormatError =
             FormatError("the key type does not agree with the key data");
 
-        let mut fields = line.trim().splitn(3, [' ', '\t']);
-        let algorithm = fields
-            .next()
-            .filter(|field| !field.is_empty())
-            .ok_or(MISSING_KEY)?;
-        let encoded = fields.next().ok_or(MISSING_KEY)?;
-        let comment = fields.next().unwrap_or("").trim();
+        const SEPARATORS: [char; 2] = [' ', '\t'];
+
+        let (algorithm, rest) = line.trim().split_once(SEPARATORS).ok_or(MISSING_KEY)?;
+        let rest = rest.trim_start_matches(SEPARATORS);
+        let (encoded, comment) = rest.split_once(SEPARATORS).unwrap_or((rest, ""));
+        let comment = comment.trim();
         let blob = Base64::decode_vec(encoded).map_err(|_| BAD_BASE64)?;
         let key = Self::from_blob(&blob)?;
         if key.algorithm() != algorithm {
