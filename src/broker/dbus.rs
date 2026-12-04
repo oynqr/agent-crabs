@@ -11,7 +11,7 @@ use zbus::{Connection, OwnedVariant, Variant};
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub const QUEUE_LENGTH: usize = 16;
 pub const STUCK_AFTER: Duration = Duration::from_secs(4);
-pub const MAXIMUM_REPLACED_THREADS: usize = 4;
+pub const MAXIMUM_WORKER_THREADS: usize = 5;
 pub const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
     "WAYLAND_DISPLAY",
     "DISPLAY",
@@ -64,20 +64,31 @@ struct Worker {
 
 pub struct Bus {
     worker: Mutex<Worker>,
-    replaced: AtomicUsize,
+    threads: Arc<AtomicUsize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn spawn_worker() -> io::Result<Worker> {
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn spawn_worker(threads: &Arc<AtomicUsize>) -> io::Result<Worker> {
     let (requests, receiver) = mpsc::sync_channel(QUEUE_LENGTH);
     let busy_since = Arc::new(Mutex::new(None));
     let busy = Arc::clone(&busy_since);
-    thread::Builder::new()
-        .name("dbus".into())
-        .spawn(move || serve(&receiver, &busy))?;
+    threads.fetch_add(1, Ordering::AcqRel);
+    let running = Running(Arc::clone(threads));
+    thread::Builder::new().name("dbus".into()).spawn(move || {
+        let _running = running;
+        serve(&receiver, &busy);
+    })?;
     Ok(Worker {
         requests,
         busy_since,
@@ -213,9 +224,10 @@ const fn is_connection_error(error: &zbus::Error) -> bool {
 
 impl Bus {
     pub fn start() -> io::Result<Self> {
+        let threads = Arc::new(AtomicUsize::new(0));
         Ok(Self {
-            worker: Mutex::new(spawn_worker()?),
-            replaced: AtomicUsize::new(0),
+            worker: Mutex::new(spawn_worker(&threads)?),
+            threads,
         })
     }
 
@@ -240,12 +252,11 @@ impl Bus {
     fn replace_stuck_worker(&self) {
         let mut worker = lock(&self.worker);
         let stuck = lock(&worker.busy_since).is_some_and(|since| since.elapsed() >= STUCK_AFTER);
-        if !stuck || self.replaced.load(Ordering::Relaxed) >= MAXIMUM_REPLACED_THREADS {
+        if !stuck || self.threads.load(Ordering::Acquire) >= MAXIMUM_WORKER_THREADS {
             return;
         }
-        if let Ok(fresh) = spawn_worker() {
+        if let Ok(fresh) = spawn_worker(&self.threads) {
             *worker = fresh;
-            self.replaced.fetch_add(1, Ordering::Relaxed);
         }
     }
 

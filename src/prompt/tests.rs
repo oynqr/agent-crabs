@@ -93,6 +93,7 @@ fn daemon_messages() -> Vec<DaemonMessage> {
             })
         })),
         DaemonMessage::Close { id: 9 },
+        DaemonMessage::Detach { id: 11 },
         DaemonMessage::Describe { id: 10 },
         DaemonMessage::TicketUsed(Box::new(TicketUse {
             key: key(),
@@ -407,6 +408,20 @@ fn an_unanswered_prompt_is_closed_at_the_deadline() {
         panic!("{received:?}");
     };
     assert_eq!(received[1], DaemonMessage::Close { id: sent.id });
+}
+
+#[test]
+fn a_detached_prompt_is_announced_and_not_closed() {
+    let registry = BrokerRegistry::new();
+    let scripted = connect(&registry, silent());
+    let pending = registry.open_prompt(prompt(PromptKind::NoDevice { labels: Vec::new() }));
+    let id = pending.id();
+    pending.detach();
+    wait_until(|| scripted.received().len() == 2);
+    std::thread::sleep(SHORT);
+    let received = scripted.received();
+    assert_eq!(received.len(), 2, "{received:?}");
+    assert_eq!(received[1], DaemonMessage::Detach { id });
 }
 
 #[test]

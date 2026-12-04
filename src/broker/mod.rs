@@ -8,7 +8,7 @@ pub mod window;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -60,6 +60,7 @@ pub fn default_socket() -> io::Result<PathBuf> {
 struct Ids {
     waiting: HashSet<u32>,
     closed: HashSet<u32>,
+    detached: HashMap<u32, Instant>,
 }
 
 #[derive(Default)]
@@ -84,6 +85,17 @@ impl PromptState {
         }
     }
 
+    fn detach(&self, id: u32) {
+        let mut ids = self.ids();
+        if ids.waiting.contains(&id) {
+            ids.detached.entry(id).or_insert_with(Instant::now);
+        }
+    }
+
+    pub fn detached_since(&self, id: u32) -> Option<Instant> {
+        self.ids().detached.get(&id).copied()
+    }
+
     pub fn is_closed(&self, id: u32) -> bool {
         self.disconnected.load(Ordering::Acquire) || self.ids().closed.contains(&id)
     }
@@ -96,6 +108,7 @@ impl PromptState {
         let mut ids = self.ids();
         ids.waiting.remove(&id);
         ids.closed.remove(&id);
+        ids.detached.remove(&id);
     }
 
     fn disconnect(&self) {
@@ -227,6 +240,7 @@ fn read_messages(
                 }
             }
             DaemonMessage::Close { id } => state.close(id),
+            DaemonMessage::Detach { id } => state.detach(id),
             DaemonMessage::TicketUsed(ticket) => {
                 if notices.send(ticket).is_err() {
                     return Err(io::Error::other("the notice thread stopped"));
@@ -244,14 +258,22 @@ pub fn serve_forever(
     notifier: &Arc<dyn Notifier>,
 ) -> ! {
     let mut delay = FIRST_RETRY_DELAY;
+    let mut last_report: Option<String> = None;
     loop {
         let started = Instant::now();
-        match connect().and_then(|stream| serve(stream, Arc::clone(window), Arc::clone(notifier))) {
-            Ok(()) => log::warning(format_args!("the agent closed the prompt connection")),
-            Err(error) => log::warning(format_args!("the prompt connection failed: {error}")),
-        }
+        let report = match connect()
+            .and_then(|stream| serve(stream, Arc::clone(window), Arc::clone(notifier)))
+        {
+            Ok(()) => "the agent closed the prompt connection".to_owned(),
+            Err(error) => format!("the prompt connection failed: {error}"),
+        };
         if started.elapsed() >= STABLE_CONNECTION {
             delay = FIRST_RETRY_DELAY;
+            last_report = None;
+        }
+        if last_report.as_ref() != Some(&report) {
+            log::warning(format_args!("{report}"));
+            last_report = Some(report);
         }
         thread::sleep(delay);
         delay = (delay * RETRY_FACTOR).min(MAXIMUM_RETRY_DELAY);

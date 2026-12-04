@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::dbus::Bus;
@@ -15,6 +16,7 @@ pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
 const NAME: &str = "agent-crabs";
 pub const TICKET_SUMMARY: &str = "agent-crabs: a key signed without a prompt";
 pub const PIN_IN_WINDOW: &str = "agent-crabs: type the PIN in the window, not in this terminal.";
+pub const WINDOW_FAILED: &str = "agent-crabs: the window did not open.";
 
 pub trait Window: Send + Sync {
     fn available(&self) -> bool;
@@ -81,13 +83,6 @@ const fn needs_input(kind: &PromptKind) -> bool {
     matches!(kind, PromptKind::Pin { .. } | PromptKind::Confirm)
 }
 
-const fn is_notice(kind: &PromptKind) -> bool {
-    matches!(
-        kind,
-        PromptKind::NoDevice { .. } | PromptKind::Notice { .. }
-    )
-}
-
 pub fn escape_markup(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
@@ -119,6 +114,11 @@ pub struct Presenter {
     pub notifier: Arc<dyn Notifier>,
     pub writer: Arc<Writer>,
     pub notice_timeout: Duration,
+    terminals: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Presenter {
@@ -128,15 +128,30 @@ impl Presenter {
             notifier,
             writer,
             notice_timeout: NOTICE_TIMEOUT,
+            terminals: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn terminal_lock(&self, path: &str) -> Arc<Mutex<()>> {
+        Arc::clone(lock(&self.terminals).entry(path.to_owned()).or_default())
+    }
+
+    fn tell_terminal(&self, pid: u32, path: &str, line: &str) {
+        if let Ok(terminal) = tty::open_for(pid, path) {
+            let terminal_lock = self.terminal_lock(path);
+            let _guard = lock(&terminal_lock);
+            let _ = tty::write_line(&terminal, line);
         }
     }
 
     pub fn present(&self, prompt: &Prompt, pidfd: Option<&OwnedFd>, state: &PromptState) {
         let id = prompt.id;
-        let notice_deadline = is_notice(&prompt.kind).then(|| Instant::now() + self.notice_timeout);
+        let started = Instant::now();
         let stopped = || {
             state.is_closed(id)
-                || notice_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                || state.detached_since(id).is_some_and(|detached| {
+                    Instant::now() >= detached.max(started) + self.notice_timeout
+                })
         };
         if stopped() {
             return;
@@ -160,6 +175,9 @@ impl Presenter {
                 let answer = self.in_window(&requested, &stopped);
                 match requested.terminal {
                     Some(path) if answer == Answer::Unavailable && !stopped() => {
+                        if matches!(prompt.kind, PromptKind::Pin { .. }) {
+                            self.tell_terminal(pid, path, WINDOW_FAILED);
+                        }
                         self.on_terminal(path, &requested, &stopped, false)
                     }
                     _ => Some(answer),
@@ -181,7 +199,7 @@ impl Presenter {
         if matches!(requested.prompt.kind, PromptKind::Pin { .. })
             && let Some(path) = requested.terminal
         {
-            tell_terminal(requested.prompt.requester.pid, path, PIN_IN_WINDOW);
+            self.tell_terminal(requested.prompt.requester.pid, path, PIN_IN_WINDOW);
         }
         self.window.show(requested.prompt, stopped)
     }
@@ -203,12 +221,15 @@ impl Presenter {
         };
         let request = &requested.text;
         let instruction = tty::instruction(&prompt.kind);
+        let terminal_lock = self.terminal_lock(path);
+        let guard = lock(&terminal_lock);
         if !needs_input(&prompt.kind) {
             let _ = tty::write_line(&terminal, &format!("{request}\n{instruction}"));
             return None;
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
             if window_available {
+                drop(guard);
                 return Some(self.in_window(requested, stopped));
             }
             let _ = tty::write_line(
@@ -246,14 +267,8 @@ impl Presenter {
             return;
         }
         if let Some(path) = &ticket.requester.tty {
-            tell_terminal(ticket.requester.pid, path, &format!("{NAME}: {body}"));
+            self.tell_terminal(ticket.requester.pid, path, &format!("{NAME}: {body}"));
         }
-    }
-}
-
-fn tell_terminal(pid: u32, path: &str, line: &str) {
-    if let Ok(terminal) = tty::open_for(pid, path) {
-        let _ = tty::write_line(&terminal, line);
     }
 }
 

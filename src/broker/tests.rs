@@ -22,8 +22,8 @@ use zeroize::Zeroizing;
 use super::dbus::{Environment, filter_environment, has_display};
 use super::describe::{describe, environment_has_display, pidfd_pid};
 use super::present::{
-    NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter, TICKET_SUMMARY, Window,
-    decide, escape_markup,
+    NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter, TICKET_SUMMARY,
+    WINDOW_FAILED, Window, decide, escape_markup,
 };
 use super::sanitize::{MAXIMUM_SHOWN_LENGTH, REPLACEMENT, clean, clean_to};
 use super::window::{ChildWindow, EnvironmentSource, RecentEnvironment};
@@ -696,14 +696,16 @@ fn one_prompt_asks_for_the_environment_once() {
             environment,
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        let mut window = script_window("cat > /dev/null", &[], None);
-        window.source = Arc::new(RecentEnvironment::new(Arc::clone(&counting)));
-        let (shown, _peer) = presenter(Arc::new(window), Arc::new(NoNotifier));
-        let state = super::PromptState::default();
-        let prompt = test_prompt(PromptKind::Pin { retries: None }, None, false);
-        shown.present(&prompt, None, &state);
-        shown.present(&prompt, None, &state);
-        assert_eq!(counting.calls.load(Ordering::SeqCst), 1);
+        for _ in 0..2 {
+            let mut window = script_window("cat > /dev/null", &[], None);
+            window.source = Arc::new(RecentEnvironment::new(Arc::clone(&counting)));
+            let (shown, _peer) = presenter(Arc::new(window), Arc::new(NoNotifier));
+            let state = super::PromptState::default();
+            let prompt = test_prompt(PromptKind::Pin { retries: None }, None, false);
+            counting.calls.store(0, Ordering::SeqCst);
+            shown.present(&prompt, None, &state);
+            assert_eq!(counting.calls.load(Ordering::SeqCst), 1);
+        }
     }
 }
 
@@ -939,6 +941,8 @@ fn a_detached_notice_in_a_window_ends_without_an_answer() {
     shown.notice_timeout = SHORT;
     let state = super::PromptState::default();
     let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
+    state.queued(prompt.id);
+    state.detach(prompt.id);
     let start = Instant::now();
     shown.present(&prompt, None, &state);
     assert!(start.elapsed() < LONG);
@@ -946,4 +950,94 @@ fn a_detached_notice_in_a_window_ends_without_an_answer() {
     peer.set_nonblocking(true).unwrap();
     let mut buffer = [0; 16];
     assert!(peer.read(&mut buffer).is_err());
+}
+
+#[test]
+fn a_notice_that_the_agent_still_waits_for_stays_open() {
+    let window = Arc::new(CountingWindow {
+        shown: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (mut shown, _peer) =
+        presenter(Arc::clone(&window) as Arc<dyn Window>, Arc::new(NoNotifier));
+    shown.notice_timeout = SHORT;
+    let state = super::PromptState::default();
+    let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
+    state.queued(prompt.id);
+    thread::scope(|scope| {
+        let presenting = scope.spawn(|| shown.present(&prompt, None, &state));
+        wait_until(|| window.shown.load(Ordering::SeqCst) == 1);
+        thread::sleep(SHORT * 3);
+        assert!(!presenting.is_finished());
+        state.close(prompt.id);
+        wait_until(|| presenting.is_finished());
+    });
+}
+
+struct FailingWindow;
+
+impl Window for FailingWindow {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn show(&self, _: &Prompt, _: &dyn Fn() -> bool) -> Answer {
+        Answer::Unavailable
+    }
+}
+
+#[test]
+fn a_window_that_does_not_open_is_corrected_on_the_terminal() {
+    let mut pty = pty();
+    let holder = Holder::spawn(
+        Command::new("setsid")
+            .args(["-c", "sleep", "60"])
+            .env("WAYLAND_DISPLAY", "wayland-test"),
+        &pty,
+    );
+    let stat_deadline = soon(LONG);
+    while crate::requester::ProcessStat::read(holder.pid())
+        .map_or(0, |stat| stat.terminal_process_group)
+        <= 0
+    {
+        assert!(Instant::now() < stat_deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let (registry, _thread) = connected(Arc::new(FailingWindow));
+    let pending = registry.open_prompt_for(
+        held_prompt(PromptKind::Pin { retries: None }, &pty, &holder, false),
+        Some(holder.pidfd.as_fd()),
+    );
+    let text = read_available(&mut pty.master, |text| text.contains("Type the PIN"));
+    let announced = text.find(PIN_IN_WINDOW).expect(&text);
+    let corrected = text.find(WINDOW_FAILED).expect(&text);
+    assert!(announced < corrected, "{text}");
+    pty.master.write_all(b"1357\r").unwrap();
+    assert_eq!(
+        pending.wait(soon(LONG)),
+        Answer::Pin(Zeroizing::new(b"1357".to_vec()))
+    );
+}
+
+#[test]
+fn a_lone_escape_cancels_and_escape_sequences_restart() {
+    let pty = pty();
+    let terminal = tty::open(&pty.path).unwrap();
+    let typing = type_later(&pty.master, b"12\x1b");
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG)).unwrap();
+    typing.join().unwrap();
+    assert!(pin.is_none());
+
+    let typing = type_later(&pty.master, b"12\x1b\x1b[A34\r");
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
+        .unwrap()
+        .unwrap();
+    typing.join().unwrap();
+    assert_eq!(&pin[..], b"1234");
+
+    let typing = type_later(&pty.master, b"56\x1b[1;\r");
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
+        .unwrap()
+        .unwrap();
+    typing.join().unwrap();
+    assert_eq!(&pin[..], b"56");
 }

@@ -142,7 +142,10 @@ impl Connection {
         let descriptor = descriptor
             .map(|descriptor| descriptor.try_clone_to_owned())
             .transpose()?;
-        let counted = !matches!(message, DaemonMessage::Close { .. });
+        let counted = !matches!(
+            message,
+            DaemonMessage::Close { .. } | DaemonMessage::Detach { .. }
+        );
         if counted
             && self
                 .queued
@@ -231,6 +234,11 @@ impl PendingPrompt {
     }
 
     pub fn detach(mut self) {
+        if !self.finished
+            && let Some(connection) = &self.connection
+        {
+            let _ = connection.send(&DaemonMessage::Detach { id: self.id }, None);
+        }
         self.finished = true;
     }
 

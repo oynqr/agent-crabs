@@ -35,6 +35,7 @@ const DELETE: u8 = 0x7f;
 const CARRIAGE_RETURN: u8 = b'\r';
 const LINE_FEED: u8 = b'\n';
 const READ_CHUNK: usize = 64;
+const LONE_ESCAPE_WAIT: Duration = Duration::from_millis(50);
 const MAXIMUM_CONFIRM_LENGTH: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,22 +219,29 @@ pub fn read_secret(
             Err(error) => return Err(error),
         };
         for byte in &chunk[..count] {
-            match escape {
-                Escape::Started => {
-                    escape = if matches!(*byte, CONTROL_SEQUENCE | SINGLE_SHIFT) {
+            match (escape, *byte) {
+                (Escape::None, _) => {}
+                (_, ESCAPE) => {
+                    escape = Escape::Started;
+                    continue;
+                }
+                (_, CARRIAGE_RETURN | LINE_FEED | INTERRUPT | END_OF_TEXT) => {
+                    escape = Escape::None;
+                }
+                (Escape::Started, byte) => {
+                    escape = if matches!(byte, CONTROL_SEQUENCE | SINGLE_SHIFT) {
                         Escape::Sequence
                     } else {
                         Escape::None
                     };
                     continue;
                 }
-                Escape::Sequence => {
-                    if (SEQUENCE_FINAL_FIRST..=SEQUENCE_FINAL_LAST).contains(byte) {
+                (Escape::Sequence, byte) => {
+                    if (SEQUENCE_FINAL_FIRST..=SEQUENCE_FINAL_LAST).contains(&byte) {
                         escape = Escape::None;
                     }
                     continue;
                 }
-                Escape::None => {}
             }
             match *byte {
                 INTERRUPT | END_OF_TEXT => return Ok(None),
@@ -244,6 +252,9 @@ pub fn read_secret(
                 byte if secret.len() < maximum_length => secret.push(byte),
                 _ => {}
             }
+        }
+        if escape == Escape::Started && !wait_readable(terminal, LONE_ESCAPE_WAIT)? {
+            return Ok(None);
         }
     }
 }

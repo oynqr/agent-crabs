@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
@@ -19,6 +19,7 @@ const DAEMON_PROMPT: u8 = 2;
 const DAEMON_CLOSE: u8 = 3;
 const DAEMON_DESCRIBE: u8 = 4;
 const DAEMON_TICKET_USED: u8 = 5;
+const DAEMON_DETACH: u8 = 6;
 const BROKER_HELLO: u8 = 16;
 const BROKER_DESCRIPTION: u8 = 17;
 const BROKER_ANSWER: u8 = 18;
@@ -131,6 +132,7 @@ pub enum DaemonMessage {
     Hello { version: u32 },
     Prompt(Box<Prompt>),
     Close { id: u32 },
+    Detach { id: u32 },
     Describe { id: u32 },
     TicketUsed(Box<TicketUse>),
 }
@@ -450,6 +452,10 @@ impl DaemonMessage {
                 output.put_u8(DAEMON_CLOSE);
                 output.put_u32(*id);
             }
+            Self::Detach { id } => {
+                output.put_u8(DAEMON_DETACH);
+                output.put_u32(*id);
+            }
             Self::Describe { id } => {
                 output.put_u8(DAEMON_DESCRIBE);
                 output.put_u32(*id);
@@ -479,6 +485,7 @@ impl DaemonMessage {
                 forwarded_via: texts(&mut reader)?,
             })),
             DAEMON_CLOSE => Self::Close { id: reader.u32()? },
+            DAEMON_DETACH => Self::Detach { id: reader.u32()? },
             DAEMON_DESCRIBE => Self::Describe { id: reader.u32()? },
             DAEMON_TICKET_USED => Self::TicketUsed(Box::new(TicketUse {
                 key: key(&mut reader)?,

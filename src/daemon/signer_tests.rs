@@ -814,3 +814,47 @@ fn prompts_carry_the_requester_and_the_forwarding_chain() {
     assert_eq!(prompts[0].requester.comm, own_comm.trim_end());
     assert_ne!(prompts[0].requester.argv, Vec::<String>::new());
 }
+
+fn descriptor_pid(descriptor: &std::os::fd::OwnedFd) -> Option<u32> {
+    use std::os::fd::AsRawFd as _;
+    let info =
+        std::fs::read_to_string(format!("/proc/self/fdinfo/{}", descriptor.as_raw_fd())).ok()?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("Pid:"))
+        .and_then(|pid| pid.trim().parse().ok())
+}
+
+#[test]
+fn every_prompt_carries_the_pidfd_of_the_requester() {
+    let device = soft(Config::default());
+    let key = sk_key(&device, SK_FLAGS_TOUCH, None);
+    let setup = setup(vec![device]);
+    let (client, _peer) = UnixStream::pair().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let responder: Responder = Box::new(move |received: &Received| {
+        if matches!(received.message, DaemonMessage::Prompt(_)) {
+            record.lock().unwrap().push(
+                received
+                    .descriptors
+                    .iter()
+                    .map(descriptor_pid)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Vec::new()
+    });
+    let broker = connect(&setup.registry, responder);
+    let blob = sign_for(&setup.signer, &key, Some(&client)).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while seen.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert_ne!(prompt_kinds(&broker), Vec::<String>::new());
+    for descriptors in seen {
+        assert_eq!(descriptors, vec![Some(std::process::id())]);
+    }
+}
