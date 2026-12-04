@@ -127,12 +127,15 @@ CARGO_LOCK_HEADER = (
     "# It is not intended for manual editing.\n"
 )
 LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
-PYTHON_COMMAND = re.compile(r"python3?(?:\.[0-9]+)?")
+PYTHON_COMMAND = re.compile(r"(?:python|pypy)3?(?:\.[0-9]+)?")
+SHELL_CODE_COMMANDS = {"eval", "trap"}
+ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", "'": "'", '"': '"'}
+SHEBANG = re.compile(r"#!(?:/|x)\S*(?:[ \t]+\S+)?[ \t]*(?:\n|$)")
 PYTHON_CODE_OPTION = re.compile(r"-[A-Za-z]*c")
 SHELL_COMMANDS = {"bash", "dash", "sh", "zsh"}
 PROGRAM_COMMANDS = {"awk", "gawk", "jq", "perl"}
-SED_TEXT_COMMANDS = set("aicrRwWe:")
-SED_LABEL_COMMANDS = set("btT")
+SED_TEXT_COMMANDS = set("aicrRwWe")
+SED_LABEL_COMMANDS = set("btT:")
 SED_SEPARATORS = set(" \t\n;{}!,")
 OPTIONS_WITH_ARGUMENT = {
     "-F",
@@ -155,7 +158,9 @@ HEREDOC = re.compile(
     r"(?P<word>[A-Za-z_][A-Za-z0-9_.-]*)(?P=quote)"
 )
 NIX_PYTHON_ATTRIBUTE = re.compile(
-    r"(?:^|[^A-Za-z0-9_'-])testScript\s*=\s*(?:\{[^{}]*\}\s*:\s*)?$"
+    r"(?:(?:^|[^A-Za-z0-9_'-])testScript\s*=\s*(?:\{[^{}]*\}\s*:\s*)?"
+    r"|write(?:Python|PyPy)3(?:Bin)?\s+\"[^\"]*\"\s*(?:\{[^{}]*\}|[A-Za-z0-9_.]+)\s*)"
+    r"(?:with\s+[A-Za-z0-9_.]+\s*;\s*)*$"
 )
 CHECKOUT_PIN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 
@@ -254,14 +259,51 @@ def heredoc_scanner(words):
     return fail_closed_comments
 
 
+def has_code_option(words):
+    return any(PYTHON_CODE_OPTION.fullmatch(word) for word in words)
+
+
 def quoted_program_scanner(words):
-    if has_python(words) and any(PYTHON_CODE_OPTION.fullmatch(word) for word in words):
+    if has_python(words) and has_code_option(words):
         return python_offsets
+    if SHELL_COMMANDS.intersection(words) and has_code_option(words):
+        return shell_comments
+    if SHELL_CODE_COMMANDS.intersection(words):
+        return shell_comments
     if PROGRAM_COMMANDS.intersection(words):
         return fail_closed_comments
     if "sed" in words:
         return sed_comments
     return None
+
+
+def here_string_scanner(words):
+    if has_python(words):
+        return python_offsets
+    if SHELL_COMMANDS.intersection(words):
+        return shell_comments
+    return None
+
+
+def ansi_c_comments(scanner):
+    def scan(text):
+        characters = []
+        positions = []
+        index = 0
+        while index < len(text):
+            if text[index] == "\\" and text[index + 1 : index + 2] in ANSI_C_ESCAPES:
+                characters.append(ANSI_C_ESCAPES[text[index + 1]])
+                positions.append(index)
+                index += 2
+            else:
+                characters.append(text[index])
+                positions.append(index)
+                index += 1
+        for offset in scanner("".join(characters)):
+            if positions:
+                yield positions[min(offset, len(positions) - 1)]
+
+    return scan
 
 
 def line_rest(text, index):
@@ -316,6 +358,7 @@ def shell_comments(text):
     heredocs = []
     command_start = 0
     substitutions = []
+    here_string = None
     index = 0
     length = len(text)
     while index < length:
@@ -329,22 +372,32 @@ def shell_comments(text):
                     yield quote_start + offset
                 program_scanner = None
             index += 1
+        elif quote == '"' and text.startswith("$(", index):
+            substitutions.append((command_start, quote, quote_start, program_scanner))
+            quote = None
+            program_scanner = None
+            index += 2
+            command_start = index
         elif quote is not None:
             index += 1
         elif character == "\\":
             index += 2
-        elif text.startswith("$'", index):
-            quote = "$'"
-            index += 2
-        elif character in "'\"":
-            quote = character
-            quote_start = index + 1
-            program_scanner = None
-            if not is_option_argument(text, command_start, index):
+        elif text.startswith("$'", index) or character in "'\"":
+            opening = 2 if character == "$" else 1
+            quote = text[index : index + opening]
+            quote_start = index + opening
+            if here_string is not None and here_string[0] == index:
+                program_scanner = here_string[1]
+            elif is_option_argument(text, command_start, index):
+                program_scanner = None
+            else:
                 program_scanner = quoted_program_scanner(
                     command_words(text[command_start:index])
                 )
-            index += 1
+            if quote == "$'" and program_scanner is not None:
+                program_scanner = ansi_c_comments(program_scanner)
+            here_string = None
+            index += opening
         elif text.startswith("$((", index):
             index = yield from arithmetic_comments(text, index + 1)
         elif text.startswith("((", index) and (
@@ -352,7 +405,11 @@ def shell_comments(text):
         ):
             index = yield from arithmetic_comments(text, index)
         elif text.startswith("<<<", index):
+            words = command_words(text[command_start:index])
             index += 3
+            while index < length and text[index] in " \t":
+                index += 1
+            here_string = (index, here_string_scanner(words))
         elif heredoc := HEREDOC.match(text, index):
             words = command_words(text[command_start:index])
             words += command_words(line_rest(text, heredoc.end()))
@@ -369,17 +426,17 @@ def shell_comments(text):
             index = yield from scan_heredocs(text, index + 1, heredocs)
             command_start = index
         elif text.startswith("$(", index):
-            substitutions.append(command_start)
+            substitutions.append((command_start, None, quote_start, None))
             index += 2
             command_start = index
         elif character == ")" and substitutions:
-            command_start = substitutions.pop()
+            command_start, quote, quote_start, program_scanner = substitutions.pop()
             index += 1
         elif character in COMMAND_SEPARATORS:
             index += 1
             command_start = index
         elif character == "#" and (index == 0 or text[index - 1] in SHELL_SEPARATORS):
-            shebang = text.startswith("#!/", index) and text[:index].strip() == ""
+            shebang = SHEBANG.match(text, index) and text[:index].strip() == ""
             if not shebang:
                 yield index
             end = text.find("\n", index)
@@ -704,7 +761,7 @@ LITERAL_BLOCK_SCANNERS = {
 
 
 RST_FORBIDDEN_DIRECTIVE = re.compile(
-    r"\.\.\s+(?:\|[^|]*\|\s+)?(include|meta|raw|unicode)::", re.IGNORECASE
+    r"\.\.\s+(?:\|[^|]*\|\s+)?(include|meta|raw|unicode)\s*::", re.IGNORECASE
 )
 RST_QUIET = {"report_level": 5, "halt_level": 5}
 
@@ -718,12 +775,12 @@ def unused_rst_definitions(path, text, tree):
     document = new_document(str(path), settings)
     Parser().parse(text, document)
     used = {
-        reference["refname"]
+        reference["refname"].lower()
         for reference in document.findall(nodes.substitution_reference)
     }
     for definition in document.findall(nodes.substitution_definition):
         for name in definition["names"]:
-            if name not in used:
+            if name.lower() not in used:
                 yield definition.line or 0, f"the substitution {name} is not used"
     for target in tree.findall(nodes.target):
         if target["names"] and not getattr(target, "referenced", 0):
@@ -841,7 +898,15 @@ def action_references(value):
 def check_workflows(root, problems):
     for path in sorted((root / ".github" / "workflows").glob("*.yml")):
         relative = path.relative_to(root).as_posix()
-        for reference in action_references(yaml.safe_load(path.read_text())):
+        text = path.read_text()
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            if isinstance(token, (yaml.AliasToken, yaml.AnchorToken)):
+                problems.add(
+                    relative,
+                    token.start_mark.line + 1,
+                    "YAML anchors and aliases are not permitted",
+                )
+        for reference in action_references(yaml.safe_load(text)):
             if not isinstance(reference, str) or not (
                 reference.startswith("./") or CHECKOUT_PIN.fullmatch(reference)
             ):

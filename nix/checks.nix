@@ -38,7 +38,7 @@ let
       commonArgs
       // {
         inherit cargoArtifacts;
-        pnameSuffix = "-clippy-default";
+        pname = "agent-crabs-default-features";
         cargoClippyExtraArgs = "--all-targets -- -D warnings";
       }
     );
