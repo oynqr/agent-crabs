@@ -10,7 +10,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::armor;
 use crate::composite::{self, CompositePublicKey, CompositeSeed};
 use crate::key::PublicKey;
-use crate::wire::{self, FormatError, Reader, Writer};
+use crate::wire::{FormatError, Reader, Writer};
 
 pub const RP_ID: &str = "agent-crabs";
 const MAGIC: &str = "agent-crabs-key-v1";
@@ -36,7 +36,6 @@ pub const MAXIMUM_WRAPS: usize = 16;
 pub const MAXIMUM_COMMENT_LENGTH: usize = 1024;
 pub const MAXIMUM_CREDENTIAL_ID_LENGTH: usize = 1024;
 pub const MAXIMUM_LABEL_LENGTH: usize = 256;
-pub const MAXIMUM_RP_ID_LENGTH: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyFileError {
@@ -47,7 +46,13 @@ pub enum KeyFileError {
     NoWrap(usize),
     TooManyWraps,
     LastWrap,
+    NoSecurityKeys,
+    OtherFile,
+    DuplicateCredential,
+    WrongRelyingParty,
+    InvalidFlags,
     TooLong(&'static str),
+    ControlCharacter(&'static str),
 }
 
 impl fmt::Display for KeyFileError {
@@ -61,7 +66,11 @@ impl fmt::Display for KeyFileError {
             Self::DecryptionFailed => formatter.write_str(
                 "the key could not be decrypted; the file or the security key response is not correct",
             ),
-            Self::NoWrap(index) => write!(formatter, "the key has no security key number {index}"),
+            Self::NoWrap(index) => write!(
+                formatter,
+                "the key has no security key number {}",
+                index.saturating_add(1)
+            ),
             Self::TooManyWraps => write!(
                 formatter,
                 "a key can have a maximum of {MAXIMUM_WRAPS} security keys"
@@ -69,7 +78,22 @@ impl fmt::Display for KeyFileError {
             Self::LastWrap => {
                 formatter.write_str("the last security key of a key cannot be removed")
             }
+            Self::NoSecurityKeys => formatter.write_str("a key needs at least one security key"),
+            Self::OtherFile => {
+                formatter.write_str("the security key response belongs to another key")
+            }
+            Self::DuplicateCredential => {
+                formatter.write_str("the key already has this security key credential")
+            }
+            Self::WrongRelyingParty => write!(
+                formatter,
+                "the security key credential is not for the relying party {RP_ID}"
+            ),
+            Self::InvalidFlags => formatter.write_str("the security key flags are not valid"),
             Self::TooLong(field) => write!(formatter, "the {field} is too long"),
+            Self::ControlCharacter(field) => {
+                write!(formatter, "the {field} contains a control character")
+            }
         }
     }
 }
@@ -124,21 +148,12 @@ impl SaltSecret {
     fn salt(
         &self,
         file_id: &[u8; FILE_ID_LENGTH],
-        credential_id: &[u8],
         salt_nonce: &[u8; SALT_NONCE_LENGTH],
     ) -> HmacSecretSalt {
-        let mut length_prefixed_credential_id =
-            Vec::with_capacity(wire::string_length(credential_id.len()));
-        length_prefixed_credential_id.put_string(credential_id);
-        HmacSecretSalt(*hmac_sha256(
-            &self.0[..],
-            &[
-                SALT_CONTEXT,
-                file_id,
-                &length_prefixed_credential_id,
-                salt_nonce,
-            ],
-        ))
+        let mut salt = HmacSecretSalt(Box::new([0; SECRET_LENGTH]));
+        salt.0
+            .copy_from_slice(&hmac_sha256(&self.0[..], &[SALT_CONTEXT, file_id, salt_nonce])[..]);
+        salt
     }
 }
 
@@ -155,7 +170,13 @@ impl fmt::Debug for SaltSecret {
 }
 
 #[derive(PartialEq, Eq)]
-pub struct HmacSecretSalt(pub [u8; SECRET_LENGTH]);
+pub struct HmacSecretSalt(Box<[u8; SECRET_LENGTH]>);
+
+impl HmacSecretSalt {
+    pub fn as_bytes(&self) -> &[u8; SECRET_LENGTH] {
+        &self.0
+    }
+}
 
 impl Drop for HmacSecretSalt {
     fn drop(&mut self) {
@@ -244,11 +265,16 @@ impl WrapFlags {
         self.0 & Self::CRED_PROTECT_PIN != 0
     }
 
-    fn from_byte(byte: u8) -> wire::Result<Self> {
-        if byte & !Self::KNOWN == 0 {
-            Ok(Self(byte))
+    const fn is_valid(self) -> bool {
+        self.0 & !Self::KNOWN == 0 && (self.uv_required() || !self.cred_protect_pin())
+    }
+
+    fn from_byte(byte: u8) -> Result<Self, KeyFileError> {
+        let flags = Self(byte);
+        if flags.is_valid() {
+            Ok(flags)
         } else {
-            Err(FormatError("the security key flags are not known"))
+            Err(KeyFileError::InvalidFlags)
         }
     }
 }
@@ -264,14 +290,33 @@ pub struct Credential {
 
 impl Credential {
     fn check(&self) -> Result<(), KeyFileError> {
-        check_length(self.rp_id.len(), MAXIMUM_RP_ID_LENGTH, "relying party ID")?;
-        check_length(
-            self.credential_id.len(),
-            MAXIMUM_CREDENTIAL_ID_LENGTH,
-            "credential ID",
-        )?;
-        check_length(self.label.len(), MAXIMUM_LABEL_LENGTH, "security key label")
+        check_fields(&self.rp_id, &self.credential_id, &self.label)?;
+        if self.flags.is_valid() {
+            Ok(())
+        } else {
+            Err(KeyFileError::InvalidFlags)
+        }
     }
+}
+
+fn check_fields(rp_id: &str, credential_id: &[u8], label: &str) -> Result<(), KeyFileError> {
+    if rp_id != RP_ID {
+        return Err(KeyFileError::WrongRelyingParty);
+    }
+    check_length(
+        credential_id.len(),
+        MAXIMUM_CREDENTIAL_ID_LENGTH,
+        "credential ID",
+    )?;
+    check_text(label, MAXIMUM_LABEL_LENGTH, "security key label")
+}
+
+fn check_text(text: &str, maximum: usize, field: &'static str) -> Result<(), KeyFileError> {
+    check_length(text.len(), maximum, field)?;
+    if text.chars().any(char::is_control) {
+        return Err(KeyFileError::ControlCharacter(field));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +329,7 @@ pub struct Wrap {
 
 #[derive(Debug)]
 pub struct PendingWrap {
+    file_id: [u8; FILE_ID_LENGTH],
     salt_nonce: [u8; SALT_NONCE_LENGTH],
     pub salt: HmacSecretSalt,
 }
@@ -322,20 +368,20 @@ impl Wrap {
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, KeyFileError> {
-        let rp_id = reader.str()?.into();
-        let credential_id = reader.string()?.into();
+        let rp_id = reader.str()?;
+        let credential_id = reader.string()?;
         let salt_nonce = *reader.fixed_string()?;
         let flags = WrapFlags::from_byte(reader.u8()?)?;
         let aaguid = *reader.fixed_string()?;
-        let label = reader.str()?.into();
+        let label = reader.str()?;
+        check_fields(rp_id, credential_id, label)?;
         let credential = Credential {
-            rp_id,
-            credential_id,
+            rp_id: rp_id.into(),
+            credential_id: credential_id.into(),
             flags,
             aaguid,
-            label,
+            label: label.into(),
         };
-        credential.check()?;
         Ok(Self {
             credential,
             salt_nonce,
@@ -418,20 +464,12 @@ impl KeyFile {
     ) -> Result<HmacSecretSalt, KeyFileError> {
         self.check_salt_secret(salt_secret)?;
         let wrap = self.wraps.get(index).ok_or(KeyFileError::NoWrap(index))?;
-        Ok(salt_secret.salt(
-            &self.file_id,
-            &wrap.credential.credential_id,
-            &wrap.salt_nonce,
-        ))
+        Ok(salt_secret.salt(&self.file_id, &wrap.salt_nonce))
     }
 
-    pub fn prepare_wrap(
-        &self,
-        salt_secret: &SaltSecret,
-        credential_id: &[u8],
-    ) -> Result<PendingWrap, KeyFileError> {
+    pub fn prepare_wrap(&self, salt_secret: &SaltSecret) -> Result<PendingWrap, KeyFileError> {
         self.check_salt_secret(salt_secret)?;
-        prepare_wrap(salt_secret, &self.file_id, credential_id)
+        prepare_wrap(salt_secret, &self.file_id)
     }
 
     pub fn unwrap_dek(&self, index: usize, output: &HmacSecretOutput) -> Result<Dek, KeyFileError> {
@@ -495,7 +533,17 @@ impl KeyFile {
         if self.wraps.len() >= MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
         }
+        if pending.file_id != self.file_id {
+            return Err(KeyFileError::OtherFile);
+        }
         credential.check()?;
+        if self
+            .wraps
+            .iter()
+            .any(|wrap| wrap.credential.credential_id == credential.credential_id)
+        {
+            return Err(KeyFileError::DuplicateCredential);
+        }
         let nonce = random()?;
         let associated_data = Wrap::associated_data(
             &self.file_id,
@@ -559,7 +607,7 @@ impl KeyFile {
             return Err(FormatError("the key is not an ssh-mldsa44-ed25519 key").into());
         };
         let comment = reader.str()?;
-        check_length(comment.len(), MAXIMUM_COMMENT_LENGTH, "comment")?;
+        check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")?;
         let file_id = *reader.fixed_string()?;
         let salt_secret_id = *reader.fixed_string()?;
         let count = usize::try_from(reader.u32()?).map_err(|_| KeyFileError::TooManyWraps)?;
@@ -569,9 +617,16 @@ impl KeyFile {
         if count > MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
         }
-        let mut wraps = Vec::with_capacity(count);
+        let mut wraps: Vec<Wrap> = Vec::with_capacity(count);
         for _ in 0..count {
-            wraps.push(Wrap::read(&mut reader)?);
+            let wrap = Wrap::read(&mut reader)?;
+            if wraps
+                .iter()
+                .any(|existing| existing.credential.credential_id == wrap.credential.credential_id)
+            {
+                return Err(KeyFileError::DuplicateCredential);
+            }
+            wraps.push(wrap);
         }
         let payload_nonce = *reader.fixed_string()?;
         let payload = *reader.fixed_string()?;
@@ -595,12 +650,12 @@ impl KeyFile {
 fn prepare_wrap(
     salt_secret: &SaltSecret,
     file_id: &[u8; FILE_ID_LENGTH],
-    credential_id: &[u8],
 ) -> Result<PendingWrap, KeyFileError> {
     let salt_nonce = random()?;
     Ok(PendingWrap {
+        file_id: *file_id,
         salt_nonce,
-        salt: salt_secret.salt(file_id, credential_id, &salt_nonce),
+        salt: salt_secret.salt(file_id, &salt_nonce),
     })
 }
 
@@ -619,15 +674,11 @@ impl NewKeyFile {
         })
     }
 
-    pub fn prepare_wrap(
-        &self,
-        salt_secret: &SaltSecret,
-        credential_id: &[u8],
-    ) -> Result<PendingWrap, KeyFileError> {
+    pub fn prepare_wrap(&self, salt_secret: &SaltSecret) -> Result<PendingWrap, KeyFileError> {
         if salt_secret.id() != self.salt_secret_id {
             return Err(KeyFileError::WrongSaltSecret);
         }
-        prepare_wrap(salt_secret, &self.file_id, credential_id)
+        prepare_wrap(salt_secret, &self.file_id)
     }
 
     pub fn finish(
@@ -636,9 +687,9 @@ impl NewKeyFile {
         comment: &str,
         wraps: Vec<(Credential, PendingWrap, HmacSecretOutput)>,
     ) -> Result<KeyFile, KeyFileError> {
-        check_length(comment.len(), MAXIMUM_COMMENT_LENGTH, "comment")?;
+        check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")?;
         if wraps.is_empty() {
-            return Err(KeyFileError::LastWrap);
+            return Err(KeyFileError::NoSecurityKeys);
         }
         if wraps.len() > MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
@@ -701,17 +752,10 @@ mod tests {
 
         fn hmac_secret(
             &mut self,
-            credential: &Credential,
+            _credential: &Credential,
             salt: &HmacSecretSalt,
         ) -> Result<HmacSecretOutput, ()> {
-            let output = hmac_sha256(
-                &self.secret,
-                &[
-                    &credential.credential_id,
-                    &[u8::from(credential.flags.uv_required())],
-                    &salt.0,
-                ],
-            );
+            let output = hmac_sha256(&self.secret, &[salt.as_bytes()]);
             Ok(HmacSecretOutput::from_bytes(&output))
         }
     }
@@ -720,7 +764,7 @@ mod tests {
         Credential {
             rp_id: RP_ID.into(),
             credential_id: id.into(),
-            flags: WrapFlags::new(false, false),
+            flags: WrapFlags::new(true, true),
             aaguid: [1; AAGUID_LENGTH],
             label: "Test Key".into(),
         }
@@ -734,9 +778,7 @@ mod tests {
         let new = NewKeyFile::new(salt_secret).unwrap();
         let mut wraps = Vec::new();
         for (device, credential) in devices.iter_mut() {
-            let pending = new
-                .prepare_wrap(salt_secret, &credential.credential_id)
-                .unwrap();
+            let pending = new.prepare_wrap(salt_secret).unwrap();
             let output = device.hmac_secret(credential, &pending.salt).unwrap();
             wraps.push((credential.clone(), pending, output));
         }
@@ -762,6 +804,16 @@ mod tests {
             (SoftDevice { secret: [1; 32] }, credential(b"first")),
             (SoftDevice { secret: [2; 32] }, credential(b"second")),
         ]
+    }
+
+    fn unlock(
+        file: &KeyFile,
+        salt_secret: &SaltSecret,
+        device: &mut (SoftDevice, Credential),
+    ) -> (Dek, HmacSecretOutput) {
+        let salt = file.salt(salt_secret, 0).unwrap();
+        let output = device.0.hmac_secret(&device.1, &salt).unwrap();
+        (file.unwrap_dek(0, &output).unwrap(), output)
     }
 
     #[test]
@@ -796,6 +848,10 @@ mod tests {
             file.salt(&other, 0).unwrap_err(),
             KeyFileError::WrongSaltSecret
         );
+        assert_eq!(
+            file.prepare_wrap(&other).unwrap_err(),
+            KeyFileError::WrongSaltSecret
+        );
     }
 
     #[test]
@@ -807,7 +863,7 @@ mod tests {
             file.salt(&salt_secret, 1).unwrap()
         );
         let other = SaltSecret::from_bytes(&[0; SECRET_LENGTH]);
-        let same_nonce = other.salt(&file.file_id, b"first", &file.wraps[0].salt_nonce);
+        let same_nonce = other.salt(&file.file_id, &file.wraps[0].salt_nonce);
         assert_ne!(same_nonce, file.salt(&salt_secret, 0).unwrap());
     }
 
@@ -821,30 +877,32 @@ mod tests {
     }
 
     #[test]
-    fn every_changed_byte_is_detected() {
+    fn every_changed_bit_is_detected() {
         let salt_secret = SaltSecret::generate().unwrap();
         let mut devices = two_devices();
         let (_, file) = make_file(&salt_secret, &mut devices);
         let body = file.encode();
         for position in 0..body.len() {
-            let mut changed = body.clone();
-            changed[position] ^= 0x01;
-            let Ok(changed_file) = KeyFile::decode(&changed) else {
-                continue;
-            };
-            for (index, (device, _)) in devices.iter_mut().enumerate() {
-                let result = decrypt_with(&changed_file, &salt_secret, index, device);
-                let unchanged_wrap = changed_file.wraps.get(index) == file.wraps.get(index)
-                    && changed_file.public_key == file.public_key
-                    && changed_file.file_id == file.file_id
-                    && changed_file.comment == file.comment
-                    && changed_file.salt_secret_id == file.salt_secret_id
-                    && changed_file.payload == file.payload
-                    && changed_file.payload_nonce == file.payload_nonce;
-                assert!(
-                    result.is_err() || unchanged_wrap,
-                    "a change at byte {position} was not detected"
-                );
+            for bit in 0..8 {
+                let mut changed = body.clone();
+                changed[position] ^= 1 << bit;
+                let Ok(changed_file) = KeyFile::decode(&changed) else {
+                    continue;
+                };
+                for (index, (device, _)) in devices.iter_mut().enumerate() {
+                    let result = decrypt_with(&changed_file, &salt_secret, index, device);
+                    let unchanged_path = changed_file.wraps.get(index) == file.wraps.get(index)
+                        && changed_file.public_key == file.public_key
+                        && changed_file.file_id == file.file_id
+                        && changed_file.comment == file.comment
+                        && changed_file.salt_secret_id == file.salt_secret_id
+                        && changed_file.payload == file.payload
+                        && changed_file.payload_nonce == file.payload_nonce;
+                    assert!(
+                        result.is_err() || unchanged_path,
+                        "bit {bit} of byte {position} was not detected"
+                    );
+                }
             }
         }
     }
@@ -862,6 +920,11 @@ mod tests {
         let decrypted = decrypt_with(&file, &salt_secret, 0, &mut devices[0].0).unwrap();
         assert_eq!(decrypted.as_bytes(), seed.as_bytes());
         assert_eq!(file.remove_wrap(0).unwrap_err(), KeyFileError::LastWrap);
+        assert_eq!(file.remove_wrap(5).unwrap_err(), KeyFileError::NoWrap(5));
+        assert_eq!(
+            KeyFileError::NoWrap(0).to_string(),
+            "the key has no security key number 1"
+        );
     }
 
     #[test]
@@ -869,19 +932,49 @@ mod tests {
         let salt_secret = SaltSecret::generate().unwrap();
         let mut devices = two_devices();
         let (seed, mut file) = make_file(&salt_secret, &mut devices[..1]);
-        let salt = file.salt(&salt_secret, 0).unwrap();
-        let (first_device, first_credential) = &mut devices[0];
-        let output = first_device.hmac_secret(first_credential, &salt).unwrap();
-        let dek = file.unwrap_dek(0, &output).unwrap();
+        let (dek, _) = unlock(&file, &salt_secret, &mut devices[0]);
         let (device, credential) = &mut devices[1];
-        let pending = file
-            .prepare_wrap(&salt_secret, &credential.credential_id)
-            .unwrap();
+        let pending = file.prepare_wrap(&salt_secret).unwrap();
         let output = device.hmac_secret(credential, &pending.salt).unwrap();
         file.add_wrap(&dek, credential.clone(), &pending, &output)
             .unwrap();
         let decrypted = decrypt_with(&file, &salt_secret, 1, device).unwrap();
         assert_eq!(decrypted.as_bytes(), seed.as_bytes());
+        let pending = file.prepare_wrap(&salt_secret).unwrap();
+        assert_eq!(
+            file.add_wrap(&dek, credential.clone(), &pending, &output)
+                .unwrap_err(),
+            KeyFileError::DuplicateCredential
+        );
+    }
+
+    #[test]
+    fn pending_wraps_of_another_file_are_rejected() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let mut devices = two_devices();
+        let (_, mut first) = make_file(&salt_secret, &mut devices[..1]);
+        let (_, second) = make_file(&salt_secret, &mut devices[..1]);
+        let (dek, output) = unlock(&first, &salt_secret, &mut devices[0]);
+        let foreign = second.prepare_wrap(&salt_secret).unwrap();
+        assert_eq!(
+            first
+                .add_wrap(&dek, credential(b"new"), &foreign, &output)
+                .unwrap_err(),
+            KeyFileError::OtherFile
+        );
+        let seed = CompositeSeed::generate().unwrap();
+        let new = NewKeyFile::new(&salt_secret).unwrap();
+        let other = NewKeyFile::new(&salt_secret).unwrap();
+        let pending = other.prepare_wrap(&salt_secret).unwrap();
+        let (device, device_credential) = &mut devices[0];
+        let output = device
+            .hmac_secret(device_credential, &pending.salt)
+            .unwrap();
+        assert_eq!(
+            new.finish(&seed, "", vec![(credential(b"x"), pending, output)])
+                .unwrap_err(),
+            KeyFileError::OtherFile
+        );
     }
 
     #[test]
@@ -895,49 +988,116 @@ mod tests {
     }
 
     #[test]
-    fn limits_are_enforced() {
+    fn creation_limits_are_enforced() {
         let salt_secret = SaltSecret::generate().unwrap();
         let seed = CompositeSeed::generate().unwrap();
-        let new = NewKeyFile::new(&salt_secret).unwrap();
         let long_comment = "x".repeat(MAXIMUM_COMMENT_LENGTH + 1);
-        assert_eq!(
-            new.finish(&seed, &long_comment, Vec::new()).unwrap_err(),
-            KeyFileError::TooLong("comment")
-        );
-        let new = NewKeyFile::new(&salt_secret).unwrap();
-        assert_eq!(
-            new.finish(&seed, "", Vec::new()).unwrap_err(),
-            KeyFileError::LastWrap
-        );
+        for (comment, error) in [
+            (long_comment.as_str(), KeyFileError::TooLong("comment")),
+            ("a\x1bb", KeyFileError::ControlCharacter("comment")),
+            ("", KeyFileError::NoSecurityKeys),
+        ] {
+            let new = NewKeyFile::new(&salt_secret).unwrap();
+            assert_eq!(new.finish(&seed, comment, Vec::new()).unwrap_err(), error);
+        }
         let mut devices = two_devices();
         let (_, mut file) = make_file(&salt_secret, &mut devices[..1]);
-        let salt = file.salt(&salt_secret, 0).unwrap();
-        let (first_device, first_credential) = &mut devices[0];
-        let output = first_device.hmac_secret(first_credential, &salt).unwrap();
-        let dek = file.unwrap_dek(0, &output).unwrap();
+        let (dek, output) = unlock(&file, &salt_secret, &mut devices[0]);
         let mut long_label = credential(b"long");
         long_label.label = "x".repeat(MAXIMUM_LABEL_LENGTH + 1).into();
-        let pending = file.prepare_wrap(&salt_secret, b"long").unwrap();
-        assert_eq!(
-            file.add_wrap(&dek, long_label, &pending, &output)
-                .unwrap_err(),
-            KeyFileError::TooLong("security key label")
-        );
-        for number in 0..MAXIMUM_WRAPS {
+        let mut control_label = credential(b"control");
+        control_label.label = "a\nb".into();
+        let mut foreign = credential(b"foreign");
+        foreign.rp_id = "example.com".into();
+        let mut inconsistent = credential(b"inconsistent");
+        inconsistent.flags = WrapFlags::new(false, true);
+        for (credential, error) in [
+            (long_label, KeyFileError::TooLong("security key label")),
+            (
+                control_label,
+                KeyFileError::ControlCharacter("security key label"),
+            ),
+            (foreign, KeyFileError::WrongRelyingParty),
+            (inconsistent, KeyFileError::InvalidFlags),
+        ] {
+            let pending = file.prepare_wrap(&salt_secret).unwrap();
+            assert_eq!(
+                file.add_wrap(&dek, credential, &pending, &output)
+                    .unwrap_err(),
+                error
+            );
+        }
+        for number in 1..MAXIMUM_WRAPS {
             let id = format!("extra {number}");
-            let pending = file.prepare_wrap(&salt_secret, id.as_bytes()).unwrap();
-            let result = file.add_wrap(&dek, credential(id.as_bytes()), &pending, &output);
-            assert!(file.wraps.len() <= MAXIMUM_WRAPS);
-            if number + 1 == MAXIMUM_WRAPS {
-                assert_eq!(result.unwrap_err(), KeyFileError::TooManyWraps);
-            }
+            let pending = file.prepare_wrap(&salt_secret).unwrap();
+            file.add_wrap(&dek, credential(id.as_bytes()), &pending, &output)
+                .unwrap();
+        }
+        let pending = file.prepare_wrap(&salt_secret).unwrap();
+        assert_eq!(
+            file.add_wrap(&dek, credential(b"one more"), &pending, &output)
+                .unwrap_err(),
+            KeyFileError::TooManyWraps
+        );
+    }
+
+    #[test]
+    fn decode_limits_are_enforced() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let (_, file) = make_file(&salt_secret, &mut two_devices());
+        let mut long_comment = file.clone();
+        long_comment.comment = "x".repeat(MAXIMUM_COMMENT_LENGTH + 1).into();
+        let mut control_comment = file.clone();
+        control_comment.comment = "a\x07".into();
+        let mut duplicate = file.clone();
+        duplicate.wraps[1].credential.credential_id =
+            duplicate.wraps[0].credential.credential_id.clone();
+        let mut long_id = file.clone();
+        long_id.wraps[0].credential.credential_id =
+            vec![0; MAXIMUM_CREDENTIAL_ID_LENGTH + 1].into();
+        let mut foreign = file.clone();
+        foreign.wraps[0].credential.rp_id = "example.com".into();
+        let mut many = file.clone();
+        for number in 0..MAXIMUM_WRAPS {
+            let mut wrap = many.wraps[0].clone();
+            wrap.credential.credential_id = format!("extra {number}").into_bytes().into();
+            many.wraps.push(wrap);
+        }
+        for (changed, error) in [
+            (long_comment, KeyFileError::TooLong("comment")),
+            (control_comment, KeyFileError::ControlCharacter("comment")),
+            (duplicate, KeyFileError::DuplicateCredential),
+            (long_id, KeyFileError::TooLong("credential ID")),
+            (foreign, KeyFileError::WrongRelyingParty),
+            (many, KeyFileError::TooManyWraps),
+        ] {
+            assert_eq!(KeyFile::decode(&changed.encode()).unwrap_err(), error);
+        }
+        let mut no_wraps = file.clone();
+        no_wraps.wraps.clear();
+        assert!(KeyFile::decode(&no_wraps.encode()).is_err());
+        let body = file.encode();
+        let mut trailing = body.clone();
+        trailing.push(0);
+        assert!(KeyFile::decode(&trailing).is_err());
+        for length in 0..body.len() {
+            assert!(KeyFile::decode(&body[..length]).is_err());
         }
     }
 
     #[test]
-    fn unknown_flags_are_rejected() {
-        assert!(WrapFlags::from_byte(4).is_err());
+    fn invalid_flags_are_rejected() {
+        assert_eq!(WrapFlags::from_byte(4), Err(KeyFileError::InvalidFlags));
+        assert_eq!(WrapFlags::from_byte(2), Err(KeyFileError::InvalidFlags));
         assert_eq!(WrapFlags::from_byte(3).unwrap(), WrapFlags::new(true, true));
+        assert_eq!(
+            WrapFlags::from_byte(1).unwrap(),
+            WrapFlags::new(true, false)
+        );
+        assert_eq!(
+            WrapFlags::from_byte(0).unwrap(),
+            WrapFlags::new(false, false)
+        );
     }
 
     #[test]
@@ -946,9 +1106,9 @@ mod tests {
         assert_eq!(format!("{salt_secret:?}"), "SaltSecret(..)");
         let output = HmacSecretOutput::from_bytes(&[7; SECRET_LENGTH]);
         assert_eq!(format!("{output:?}"), "HmacSecretOutput(..)");
-        assert_eq!(
-            format!("{:?}", NewKeyFile::new(&salt_secret).unwrap()),
-            "NewKeyFile(..)"
-        );
+        let new = NewKeyFile::new(&salt_secret).unwrap();
+        assert_eq!(format!("{new:?}"), "NewKeyFile(..)");
+        let pending = new.prepare_wrap(&salt_secret).unwrap();
+        assert!(format!("{pending:?}").contains("HmacSecretSalt(..)"));
     }
 }
