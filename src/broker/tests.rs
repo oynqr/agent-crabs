@@ -13,12 +13,25 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, tcgetattr};
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use zeroize::Zeroizing;
+
+use super::dbus::{Environment, filter_environment, has_display};
 use super::describe::{describe, environment_has_display, pidfd_pid};
-use super::present::{Presentation, Window, decide};
+use super::present::{
+    NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter, TICKET_SUMMARY, Window,
+    decide,
+};
 use super::sanitize::{MAXIMUM_SHOWN_LENGTH, REPLACEMENT, clean, clean_to};
-use super::{serve, tty};
+use super::window::{ChildWindow, EnvironmentSource};
+use super::{Writer, serve, tty};
 use crate::prompt::BrokerRegistry;
-use crate::prompt::protocol::{Answer, KeyDescription, Prompt, PromptKind, Purpose};
+use crate::prompt::frame::{read_frame, write_frame};
+use crate::prompt::protocol::{
+    Answer, BrokerMessage, DaemonMessage, KeyDescription, Prompt, PromptKind, Purpose, TicketUse,
+};
 use crate::requester::Requester;
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -240,7 +253,7 @@ fn test_prompt(kind: PromptKind, tty: Option<String>, forwarded: bool) -> Prompt
 fn connected(window: Arc<dyn Window>) -> (Arc<BrokerRegistry>, thread::JoinHandle<()>) {
     let (daemon, broker) = UnixStream::pair().unwrap();
     let thread = thread::spawn(move || {
-        let _ = serve(broker, window);
+        let _ = serve(broker, window, Arc::new(NoNotifier));
     });
     let registry = BrokerRegistry::new();
     registry.register(daemon, soon(LONG)).unwrap();
@@ -249,7 +262,7 @@ fn connected(window: Arc<dyn Window>) -> (Arc<BrokerRegistry>, thread::JoinHandl
 
 #[test]
 fn prompts_without_a_window_or_terminal_are_unavailable() {
-    let (registry, _thread) = connected(Arc::new(super::present::NoWindow));
+    let (registry, _thread) = connected(Arc::new(NoWindow));
     let answer = registry.prompt(
         test_prompt(PromptKind::Pin { retries: Some(8) }, None, false),
         soon(LONG),
@@ -285,7 +298,7 @@ fn describe_is_answered_while_a_prompt_is_shown() {
 #[test]
 fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     let mut pty = pty();
-    let (registry, _thread) = connected(Arc::new(super::present::NoWindow));
+    let (registry, _thread) = connected(Arc::new(NoWindow));
     let pending = registry.open_prompt(test_prompt(
         PromptKind::Touch,
         Some(pty.path.clone()),
@@ -319,4 +332,270 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     assert_eq!(answer, Answer::Unavailable);
     let text = read_available(&mut pty.master, |text| text.contains("not possible"));
     assert!(text.contains("does not use this terminal"), "{text}");
+}
+
+#[test]
+fn only_allowed_variables_reach_the_window() {
+    let entries: Vec<String> = [
+        "WAYLAND_DISPLAY=wayland-0",
+        "LD_PRELOAD=/tmp/evil.so",
+        "LC_ALL=C.UTF-8",
+        "LC_=x",
+        "PATH=/tmp",
+        "DISPLAY=:0",
+        "DISPLAY=:1",
+        "noequals",
+        "QT_PLUGIN_PATH=/tmp",
+    ]
+    .iter()
+    .map(|entry| (*entry).to_owned())
+    .collect();
+    let environment = filter_environment(&entries);
+    assert_eq!(
+        environment,
+        vec![
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("LC_ALL".to_owned(), "C.UTF-8".to_owned()),
+            ("DISPLAY".to_owned(), ":1".to_owned()),
+        ]
+    );
+    assert!(has_display(&environment));
+    assert!(!has_display(&[("DISPLAY".to_owned(), String::new())]));
+    assert!(!has_display(&[("LANG".to_owned(), "C".to_owned())]));
+}
+
+struct FixedEnvironment(Option<Environment>);
+
+impl EnvironmentSource for FixedEnvironment {
+    fn environment(&self) -> Option<Environment> {
+        self.0.clone()
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("agent-crabs-window-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn graphical() -> Environment {
+    let mut environment = vec![("WAYLAND_DISPLAY".to_owned(), "wayland-test".to_owned())];
+    if let Some(path) = std::env::var_os("PATH") {
+        environment.push(("PATH".to_owned(), path.into_string().unwrap()));
+    }
+    environment
+}
+
+fn script_window(
+    script: &str,
+    arguments: &[&std::path::Path],
+    environment: Option<Environment>,
+) -> ChildWindow {
+    let mut all = vec![
+        OsString::from("-c"),
+        OsString::from(script),
+        OsString::from("sh"),
+    ];
+    all.extend(
+        arguments
+            .iter()
+            .map(|argument| argument.as_os_str().to_owned()),
+    );
+    ChildWindow {
+        program: PathBuf::from("sh"),
+        arguments: all,
+        source: Arc::new(FixedEnvironment(environment)),
+        cache_directory: Some("/cache/test".into()),
+        timeout: LONG,
+    }
+}
+
+fn answer_file(scratch: &Scratch, id: u32, answer: Answer) -> PathBuf {
+    let path = scratch.0.join(format!("answer-{id}"));
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &BrokerMessage::Answer { id, answer }.encode()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn the_window_child_gets_the_prompt_and_gives_the_answer() {
+    let scratch = Scratch::new("answer");
+    let mut prompt = test_prompt(PromptKind::Pin { retries: Some(5) }, None, false);
+    prompt.id = 41;
+    let answer = answer_file(&scratch, 41, Answer::Pin(Zeroizing::new(b"2468".to_vec())));
+    let request = scratch.0.join("request");
+    let environment = scratch.0.join("environment");
+    let window = script_window(
+        "cat > \"$1\"; env > \"$3\"; cat \"$2\"",
+        &[&request, &answer, &environment],
+        Some(graphical()),
+    );
+    assert!(window.available());
+    assert_eq!(
+        window.show(&prompt, &|| false),
+        Answer::Pin(Zeroizing::new(b"2468".to_vec()))
+    );
+    let request = std::fs::read(&request).unwrap();
+    let frame = read_frame(&mut &request[..]).unwrap().unwrap();
+    assert_eq!(
+        DaemonMessage::decode(&frame).unwrap(),
+        DaemonMessage::Prompt(Box::new(prompt.clone()))
+    );
+    let environment = std::fs::read_to_string(&environment).unwrap();
+    assert!(
+        environment.contains("WAYLAND_DISPLAY=wayland-test\n"),
+        "{environment}"
+    );
+    assert!(
+        environment.contains("XDG_CACHE_HOME=/cache/test\n"),
+        "{environment}"
+    );
+    assert!(
+        !environment.lines().any(|line| line.starts_with("HOME=")),
+        "{environment}"
+    );
+
+    let other = answer_file(&scratch, 40, Answer::Approved);
+    let window = script_window("cat > /dev/null; cat \"$1\"", &[&other], Some(graphical()));
+    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+
+    let window = script_window("cat \"$1\" \"$1\"", &[&answer], Some(graphical()));
+    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+
+    let window = script_window("exit 3", &[], Some(graphical()));
+    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+}
+
+#[test]
+fn a_window_without_a_display_is_not_available() {
+    let window = script_window("exit 0", &[], None);
+    assert!(!window.available());
+    let window = script_window("exit 0", &[], Some(vec![("LANG".into(), "C".into())]));
+    assert!(!window.available());
+    let prompt = test_prompt(PromptKind::Touch, None, false);
+    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+}
+
+#[test]
+fn a_closed_or_late_window_is_stopped() {
+    let prompt = test_prompt(PromptKind::Confirm, None, false);
+    let window = script_window("exec sleep 60", &[], Some(graphical()));
+    let closed = AtomicBool::new(false);
+    let start = Instant::now();
+    let answer = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(SHORT);
+            closed.store(true, Ordering::SeqCst);
+        });
+        window.show(&prompt, &|| closed.load(Ordering::SeqCst))
+    });
+    assert_eq!(answer, Answer::Cancelled);
+    assert!(start.elapsed() < LONG);
+
+    let mut window = script_window("exec sleep 60", &[], Some(graphical()));
+    window.timeout = SHORT;
+    let start = Instant::now();
+    assert_eq!(window.show(&prompt, &|| false), Answer::Cancelled);
+    assert!(start.elapsed() < LONG);
+}
+
+struct CountingNotifier {
+    accept: bool,
+    bodies: std::sync::Mutex<Vec<String>>,
+}
+
+impl Notifier for CountingNotifier {
+    fn notify(&self, summary: &str, body: &str) -> bool {
+        assert_eq!(summary, TICKET_SUMMARY);
+        self.bodies.lock().unwrap().push(body.to_owned());
+        self.accept
+    }
+}
+
+fn presenter(window: Arc<dyn Window>, notifier: Arc<dyn Notifier>) -> (Presenter, UnixStream) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    (
+        Presenter {
+            window,
+            notifier,
+            writer: Arc::new(Writer(std::sync::Mutex::new(ours))),
+        },
+        theirs,
+    )
+}
+
+fn ticket(tty: Option<String>) -> TicketUse {
+    let prompt = test_prompt(PromptKind::Touch, tty, false);
+    TicketUse {
+        key: prompt.key,
+        requester: prompt.requester,
+        purpose: prompt.purpose,
+    }
+}
+
+#[test]
+fn a_ticket_use_is_a_notification_or_a_terminal_line() {
+    let mut pty = pty();
+    let notifier = Arc::new(CountingNotifier {
+        accept: true,
+        bodies: std::sync::Mutex::new(Vec::new()),
+    });
+    let (shown, _peer) = presenter(
+        Arc::new(NoWindow),
+        Arc::clone(&notifier) as Arc<dyn Notifier>,
+    );
+    shown.ticket_used(&ticket(Some(pty.path.clone())));
+    let bodies = notifier.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains("\"ssh\u{fffd}\""), "{}", bodies[0]);
+    assert!(bodies[0].contains("namespace \"git\""), "{}", bodies[0]);
+    let mut buffer = [0; 64];
+    assert!(pty.master.read(&mut buffer).is_err());
+
+    let refusing = Arc::new(CountingNotifier {
+        accept: false,
+        bodies: std::sync::Mutex::new(Vec::new()),
+    });
+    let (fallback, _peer) = presenter(Arc::new(NoWindow), refusing);
+    fallback.ticket_used(&ticket(Some(pty.path.clone())));
+    let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
+    assert!(
+        text.contains("agent-crabs: the key \"alice@laptop\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_pin_in_the_window_is_announced_on_the_terminal() {
+    let mut pty = pty();
+    let window = Arc::new(BlockingWindow {
+        shown: AtomicBool::new(false),
+    });
+    let (registry, _thread) = connected(Arc::clone(&window) as Arc<dyn Window>);
+    let pending = registry.open_prompt(test_prompt(
+        PromptKind::Pin { retries: None },
+        Some(pty.path.clone()),
+        false,
+    ));
+    let text = read_available(&mut pty.master, |text| text.contains(PIN_IN_WINDOW));
+    assert!(!text.contains("Type the PIN"), "{text}");
+    let deadline = soon(LONG);
+    while !window.shown.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(pending);
 }

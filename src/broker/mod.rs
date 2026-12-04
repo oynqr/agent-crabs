@@ -1,7 +1,9 @@
+pub mod dbus;
 pub mod describe;
 pub mod present;
 pub mod sanitize;
 pub mod tty;
+pub mod window;
 
 #[cfg(test)]
 mod tests;
@@ -18,7 +20,7 @@ use crate::prompt::frame::{receive_frame, write_frame};
 use crate::prompt::protocol::{
     BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt, TicketUse,
 };
-use present::{Presenter, Window};
+use present::{Notifier, Presenter, Window};
 
 pub const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
 pub const SOCKET_NAME: &str = "prompt.sock";
@@ -113,7 +115,11 @@ fn present_all(work: &Receiver<Work>, presenter: &Presenter, state: &PromptState
     }
 }
 
-pub fn serve(stream: UnixStream, window: Arc<dyn Window>) -> io::Result<()> {
+pub fn serve(
+    stream: UnixStream,
+    window: Arc<dyn Window>,
+    notifier: Arc<dyn Notifier>,
+) -> io::Result<()> {
     let mut reader = stream.try_clone()?;
     let writer = Arc::new(Writer(Mutex::new(stream)));
     writer.send(&BrokerMessage::Hello {
@@ -134,6 +140,7 @@ pub fn serve(stream: UnixStream, window: Arc<dyn Window>) -> io::Result<()> {
     let state = Arc::new(PromptState::default());
     let presenter = Presenter {
         window,
+        notifier,
         writer: Arc::clone(&writer),
     };
     let (queue, work) = mpsc::channel();
@@ -201,5 +208,7 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
             format!("cannot connect to {}: {error}", socket.display()),
         )
     })?;
-    serve(stream, Arc::new(present::NoWindow))
+    let bus = Arc::new(dbus::Bus::start()?);
+    let window = window::ChildWindow::new(Arc::clone(&bus) as Arc<dyn window::EnvironmentSource>);
+    serve(stream, Arc::new(window), bus)
 }
