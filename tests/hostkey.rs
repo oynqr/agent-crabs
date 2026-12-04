@@ -121,6 +121,9 @@ fn rsa_certificate_signatures_use_sha2() {
             .unwrap_or_else(|| panic!("ssh-keygen did not sign with {algorithm}"));
         assert!(HostKey::parse(&certificate).is_ok(), "{algorithm}");
     }
+    let large_authority = generate(&directory, "large", &["-t", "rsa", "-b", "8704"]);
+    let certificate = certify(&directory, &large_authority, &host, "large-signed", None).unwrap();
+    assert!(HostKey::parse(&certificate).is_ok());
     if let Some(certificate) = certify(&directory, &authority, &host, "sha1", Some("ssh-rsa")) {
         assert!(HostKey::parse(&certificate).is_err());
     }

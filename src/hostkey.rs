@@ -5,7 +5,10 @@ use rsa::traits::PublicKeyParts as _;
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::composite::{self, CompositePublicKey};
-use crate::key::{ED25519_ALGORITHM, Fingerprint, PublicKey, SignatureError};
+use crate::key::{
+    ED25519_ALGORITHM, ED25519_PUBLIC_KEY_LENGTH, Fingerprint, PublicKey, SK_ED25519_ALGORITHM,
+    SignatureError,
+};
 use crate::wire::{FormatError, Reader, Result};
 
 pub const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
@@ -18,12 +21,24 @@ pub const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 pub const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
 pub const MINIMUM_RSA_BITS: usize = 1024;
 pub const MAXIMUM_RSA_BITS: usize = 16384;
+pub const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
+pub const USER_CERTIFICATE: u32 = 1;
+pub const HOST_CERTIFICATE: u32 = 2;
+pub const MAXIMUM_PRINCIPALS: usize = 256;
 
 const P256_FIELD_LENGTH: usize = 32;
 const P384_FIELD_LENGTH: usize = 48;
 const P521_FIELD_LENGTH: usize = 66;
 const NEGATIVE_SIGN_BIT: u8 = 0x80;
 const U64_LENGTH: usize = 8;
+const BITS_PER_BYTE: usize = 8;
+const MAXIMUM_RSA_SIGNATURE_LENGTH: usize = MAXIMUM_RSA_BITS / BITS_PER_BYTE;
+const UNCOMPRESSED_POINT: u8 = 0x04;
+const SHA256_LENGTH: usize = 32;
+const SK_FLAGS_LENGTH: usize = 1;
+const SK_COUNTER_LENGTH: usize = 4;
+const SK_SIGNED_DATA_LENGTH: usize =
+    SHA256_LENGTH + SK_FLAGS_LENGTH + SK_COUNTER_LENGTH + SHA256_LENGTH;
 
 const UNKNOWN_TYPE: FormatError = FormatError("the host key type is not supported");
 const WRONG_CURVE: FormatError = FormatError("the curve name does not agree with the key type");
@@ -32,6 +47,9 @@ const BAD_RSA_KEY: FormatError = FormatError("the RSA host key is not valid");
 const NEGATIVE_NUMBER: FormatError = FormatError("a number is negative");
 const NUMBER_TOO_LARGE: FormatError = FormatError("a number is too large");
 const NESTED_CERTIFICATE: FormatError = FormatError("a certificate authority is a certificate");
+const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type is not known");
+const TOO_MANY_PRINCIPALS: FormatError = FormatError("the certificate has too many principals");
+const BAD_PRINCIPAL: FormatError = FormatError("a certificate principal is not valid");
 const BAD_CERTIFICATE_SIGNATURE: FormatError =
     FormatError("the certificate signature is not valid");
 
@@ -42,6 +60,16 @@ enum Plain {
     P384(p384::ecdsa::VerifyingKey),
     P521(p521::ecdsa::VerifyingKey),
     Rsa(rsa::PublicKey),
+    SkP256 {
+        key: p256::ecdsa::VerifyingKey,
+        application: Box<str>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Host,
+    Authority,
 }
 
 #[derive(Debug, Clone)]
@@ -72,29 +100,50 @@ fn read_u64(reader: &mut Reader<'_>) -> Result<u64> {
 fn read_curve<K>(
     reader: &mut Reader<'_>,
     curve: &str,
+    field_length: usize,
     parse: impl FnOnce(&[u8]) -> Option<K>,
 ) -> Result<K> {
     if reader.str()? != curve {
         return Err(WRONG_CURVE);
     }
-    parse(reader.string()?).ok_or(BAD_POINT)
+    let point = reader.string()?;
+    if point.len() != 1 + 2 * field_length || point[0] != UNCOMPRESSED_POINT {
+        return Err(BAD_POINT);
+    }
+    parse(point).ok_or(BAD_POINT)
 }
 
-fn read_plain(algorithm: &str, reader: &mut Reader<'_>) -> Result<Plain> {
+fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Plain> {
     match algorithm {
+        SK_ED25519_ALGORITHM if role == Role::Authority => {
+            let key: [u8; ED25519_PUBLIC_KEY_LENGTH] = *reader.fixed_string()?;
+            Ok(Plain::Ssh(PublicKey::SkEd25519 {
+                key,
+                application: reader.str()?.into(),
+            }))
+        }
+        SK_ECDSA_P256_ALGORITHM if role == Role::Authority => {
+            let key = read_curve(reader, "nistp256", P256_FIELD_LENGTH, |point| {
+                p256::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()
+            })?;
+            Ok(Plain::SkP256 {
+                key,
+                application: reader.str()?.into(),
+            })
+        }
         ED25519_ALGORITHM => Ok(Plain::Ssh(PublicKey::Ed25519(*reader.fixed_string()?))),
         composite::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa44Ed25519(
             CompositePublicKey::from_bytes(reader.fixed_string()?),
         ))),
-        ECDSA_P256_ALGORITHM => read_curve(reader, "nistp256", |point| {
+        ECDSA_P256_ALGORITHM => read_curve(reader, "nistp256", P256_FIELD_LENGTH, |point| {
             p256::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()
         })
         .map(Plain::P256),
-        ECDSA_P384_ALGORITHM => read_curve(reader, "nistp384", |point| {
+        ECDSA_P384_ALGORITHM => read_curve(reader, "nistp384", P384_FIELD_LENGTH, |point| {
             p384::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()
         })
         .map(Plain::P384),
-        ECDSA_P521_ALGORITHM => read_curve(reader, "nistp521", |point| {
+        ECDSA_P521_ALGORITHM => read_curve(reader, "nistp521", P521_FIELD_LENGTH, |point| {
             p521::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()
         })
         .map(Plain::P521),
@@ -154,7 +203,8 @@ fn verify_rsa(
     let mut padded = vec![0; size];
     padded[size - signature.len()..].copy_from_slice(signature);
     let signature =
-        pkcs1v15::Signature::try_from(&padded[..]).map_err(|_| SignatureError::Invalid)?;
+        pkcs1v15::Signature::from_bytes_with_max_len(&padded, MAXIMUM_RSA_SIGNATURE_LENGTH)
+            .map_err(|_| SignatureError::Invalid)?;
     let verified = match algorithm {
         RSA_SHA256_ALGORITHM => {
             pkcs1v15::VerifyingKey::<Sha256>::new(key.clone()).verify(data, &signature)
@@ -167,14 +217,79 @@ fn verify_rsa(
     verified.map_err(|_| SignatureError::Invalid)
 }
 
+fn verify_sk_p256(
+    key: &p256::ecdsa::VerifyingKey,
+    application: &str,
+    data: &[u8],
+    signature_blob: &[u8],
+) -> std::result::Result<(), SignatureError> {
+    let mut reader = Reader::new(signature_blob);
+    if reader.str()? != SK_ECDSA_P256_ALGORITHM {
+        return Err(SignatureError::WrongAlgorithm);
+    }
+    let signature = reader.string()?;
+    let flags = reader.u8()?;
+    let counter = reader.u32()?;
+    reader.finish()?;
+    let scalars = ecdsa_scalars::<P256_FIELD_LENGTH>(signature)?;
+    let signature =
+        p256::ecdsa::Signature::from_slice(&scalars).map_err(|_| SignatureError::Invalid)?;
+    let mut signed = Vec::with_capacity(SK_SIGNED_DATA_LENGTH);
+    signed.extend_from_slice(&Sha256::digest(application.as_bytes()));
+    signed.push(flags);
+    signed.extend_from_slice(&counter.to_be_bytes());
+    signed.extend_from_slice(&Sha256::digest(data));
+    key.verify(&signed, &signature)
+        .map_err(|_| SignatureError::Invalid)
+}
+
+fn check_principals(principals: &[u8]) -> Result<()> {
+    let mut reader = Reader::new(principals);
+    let mut count = 0;
+    while !reader.remaining().is_empty() {
+        if count >= MAXIMUM_PRINCIPALS {
+            return Err(TOO_MANY_PRINCIPALS);
+        }
+        if reader.string()?.contains(&0) {
+            return Err(BAD_PRINCIPAL);
+        }
+        count += 1;
+    }
+    Ok(())
+}
+
+fn check_options(options: &[u8]) -> Result<()> {
+    let mut reader = Reader::new(options);
+    while !reader.remaining().is_empty() {
+        reader.string()?;
+        reader.string()?;
+    }
+    Ok(())
+}
+
+fn parse_authority(blob: &[u8]) -> Result<Plain> {
+    let mut reader = Reader::new(blob);
+    let algorithm = reader.str()?;
+    if certificate_base(algorithm).is_some() {
+        return Err(NESTED_CERTIFICATE);
+    }
+    let key = read_plain(algorithm, &mut reader, Role::Authority)?;
+    reader.finish()?;
+    Ok(key)
+}
+
 impl Plain {
     fn verify(
         &self,
         data: &[u8],
         signature_blob: &[u8],
     ) -> std::result::Result<(), SignatureError> {
-        if let Self::Ssh(key) = self {
-            return key.verify(data, signature_blob);
+        match self {
+            Self::Ssh(key) => return key.verify(data, signature_blob),
+            Self::SkP256 { key, application } => {
+                return verify_sk_p256(key, application, data, signature_blob);
+            }
+            Self::P256(_) | Self::P384(_) | Self::P521(_) | Self::Rsa(_) => {}
         }
         let mut reader = Reader::new(signature_blob);
         let algorithm = reader.str()?;
@@ -182,7 +297,6 @@ impl Plain {
         reader.finish()?;
         let invalid = |_| SignatureError::Invalid;
         match self {
-            Self::Ssh(_) => Err(SignatureError::Invalid),
             Self::P256(key) if algorithm == ECDSA_P256_ALGORITHM => {
                 let scalars = ecdsa_scalars::<P256_FIELD_LENGTH>(signature)?;
                 let signature = p256::ecdsa::Signature::from_slice(&scalars).map_err(invalid)?;
@@ -199,7 +313,9 @@ impl Plain {
                 key.verify(data, &signature).map_err(invalid)
             }
             Self::Rsa(key) => verify_rsa(key, algorithm, data, signature),
-            Self::P256(_) | Self::P384(_) | Self::P521(_) => Err(SignatureError::WrongAlgorithm),
+            Self::Ssh(_) | Self::SkP256 { .. } | Self::P256(_) | Self::P384(_) | Self::P521(_) => {
+                Err(SignatureError::WrongAlgorithm)
+            }
         }
     }
 }
@@ -209,7 +325,7 @@ impl HostKey {
         let mut reader = Reader::new(blob);
         let algorithm = reader.str()?;
         let Some(base) = certificate_base(algorithm) else {
-            let key = read_plain(algorithm, &mut reader)?;
+            let key = read_plain(algorithm, &mut reader, Role::Host)?;
             reader.finish()?;
             return Ok(Self {
                 blob: blob.into(),
@@ -218,24 +334,24 @@ impl HostKey {
             });
         };
         reader.string()?;
-        let key = read_plain(base, &mut reader)?;
+        let key = read_plain(base, &mut reader, Role::Host)?;
         read_u64(&mut reader)?;
-        reader.u32()?;
+        let certificate_type = reader.u32()?;
+        if ![USER_CERTIFICATE, HOST_CERTIFICATE].contains(&certificate_type) {
+            return Err(UNKNOWN_CERTIFICATE_TYPE);
+        }
         reader.string()?;
-        reader.string()?;
+        check_principals(reader.string()?)?;
         read_u64(&mut reader)?;
         read_u64(&mut reader)?;
-        reader.string()?;
-        reader.string()?;
+        check_options(reader.string()?)?;
+        check_options(reader.string()?)?;
         reader.string()?;
         let authority_blob = reader.string()?;
         let signed_length = blob.len() - reader.remaining().len();
         let signature = reader.string()?;
         reader.finish()?;
-        let authority = Self::parse(authority_blob)?;
-        if authority.certificate_authority.is_some() {
-            return Err(NESTED_CERTIFICATE);
-        }
+        let authority = parse_authority(authority_blob)?;
         authority
             .verify(&blob[..signed_length], signature)
             .map_err(|_| BAD_CERTIFICATE_SIGNATURE)?;
@@ -472,6 +588,16 @@ mod tests {
     }
 
     fn certificate(algorithm: &str, host: &[u8], authority: &TestKey) -> Vec<u8> {
+        certificate_with(algorithm, host, authority, HOST_CERTIFICATE_TYPE, &[])
+    }
+
+    fn certificate_with(
+        algorithm: &str,
+        host: &[u8],
+        authority: &TestKey,
+        certificate_type: u32,
+        principals: &[u8],
+    ) -> Vec<u8> {
         let mut reader = Reader::new(host);
         reader.str().unwrap();
         let mut certificate = Vec::new();
@@ -479,9 +605,9 @@ mod tests {
         certificate.put_string(&[9; 32]);
         certificate.put_bytes(reader.remaining());
         certificate.put_bytes(&7_u64.to_be_bytes());
-        certificate.put_u32(HOST_CERTIFICATE_TYPE);
+        certificate.put_u32(certificate_type);
         certificate.put_str("host");
-        certificate.put_string(&[]);
+        certificate.put_string(principals);
         certificate.put_bytes(&0_u64.to_be_bytes());
         certificate.put_bytes(&u64::MAX.to_be_bytes());
         certificate.put_string(&[]);
@@ -528,5 +654,137 @@ mod tests {
             &nested_authority,
         );
         assert_eq!(HostKey::parse(&nested).err(), Some(NESTED_CERTIFICATE));
+    }
+
+    const SK_APPLICATION: &str = "ssh:";
+    const SK_FLAGS: u8 = 1;
+    const SK_COUNTER: u32 = 7;
+
+    fn sk_signed_data(data: &[u8]) -> Vec<u8> {
+        let mut signed = Vec::new();
+        signed.extend_from_slice(&Sha256::digest(SK_APPLICATION.as_bytes()));
+        signed.push(SK_FLAGS);
+        signed.extend_from_slice(&SK_COUNTER.to_be_bytes());
+        signed.extend_from_slice(&Sha256::digest(data));
+        signed
+    }
+
+    fn sk_signature(algorithm: &str, signature: &[u8]) -> Vec<u8> {
+        let mut blob = Vec::new();
+        blob.put_str(algorithm);
+        blob.put_string(signature);
+        blob.put_u8(SK_FLAGS);
+        blob.put_u32(SK_COUNTER);
+        blob
+    }
+
+    fn sk_ed25519_authority() -> TestKey {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        TestKey {
+            blob: PublicKey::SkEd25519 {
+                key: key.verifying_key().to_bytes(),
+                application: SK_APPLICATION.into(),
+            }
+            .to_blob(),
+            sign: Box::new(move |data| {
+                let signature = key.sign(&sk_signed_data(data)).to_bytes();
+                sk_signature(SK_ED25519_ALGORITHM, &signature)
+            }),
+        }
+    }
+
+    fn sk_p256_authority() -> TestKey {
+        let key = p256::ecdsa::SigningKey::from_slice(&[4; 32]).unwrap();
+        let mut blob = curve_blob(
+            SK_ECDSA_P256_ALGORITHM,
+            "nistp256",
+            &key.verifying_key().to_sec1_bytes(),
+        );
+        blob.put_str(SK_APPLICATION);
+        TestKey {
+            blob,
+            sign: Box::new(move |data| {
+                let signature: p256::ecdsa::Signature = key.sign(&sk_signed_data(data));
+                let (r, s) = signature.split_bytes();
+                let mut inner = Vec::new();
+                inner.put_string(&mpint(&r));
+                inner.put_string(&mpint(&s));
+                sk_signature(SK_ECDSA_P256_ALGORITHM, &inner)
+            }),
+        }
+    }
+
+    #[test]
+    fn security_key_authorities_sign_host_certificates() {
+        let host = ed25519_key(1);
+        for authority in [sk_ed25519_authority(), sk_p256_authority()] {
+            let blob = certificate("ssh-ed25519-cert-v01@openssh.com", &host.blob, &authority);
+            let host_key = HostKey::parse(&blob).unwrap();
+            assert_eq!(host_key.certificate_authority(), Some(&authority.blob[..]));
+            let mut forged = blob.clone();
+            let serial_byte = 4 + 32 + 4 + 32 + 4 + 32 + 1;
+            forged[serial_byte] ^= 1;
+            assert_eq!(
+                HostKey::parse(&forged).err(),
+                Some(BAD_CERTIFICATE_SIGNATURE)
+            );
+            assert_eq!(HostKey::parse(&authority.blob).err(), Some(UNKNOWN_TYPE));
+        }
+    }
+
+    #[test]
+    fn only_uncompressed_points_are_accepted() {
+        let key = p256_key();
+        let mut reader = Reader::new(&key.blob);
+        reader.str().unwrap();
+        reader.str().unwrap();
+        let point = reader.string().unwrap();
+        let mut compressed = vec![0x02 | (point[point.len() - 1] & 1)];
+        compressed.extend_from_slice(&point[1..=P256_FIELD_LENGTH]);
+        let blob = curve_blob(ECDSA_P256_ALGORITHM, "nistp256", &compressed);
+        assert_eq!(HostKey::parse(&blob).err(), Some(BAD_POINT));
+    }
+
+    #[test]
+    fn certificate_fields_are_checked_like_openssh() {
+        let host = ed25519_key(1);
+        let authority = ed25519_key(2);
+        let algorithm = "ssh-ed25519-cert-v01@openssh.com";
+        let unknown_type = certificate_with(algorithm, &host.blob, &authority, 99, &[]);
+        assert_eq!(
+            HostKey::parse(&unknown_type).err(),
+            Some(UNKNOWN_CERTIFICATE_TYPE)
+        );
+        let user = certificate_with(algorithm, &host.blob, &authority, USER_CERTIFICATE, &[]);
+        assert!(HostKey::parse(&user).is_ok());
+        let mut principals = Vec::new();
+        principals.put_str("host.example");
+        principals.put_str("other.example");
+        let named = certificate_with(
+            algorithm,
+            &host.blob,
+            &authority,
+            HOST_CERTIFICATE,
+            &principals,
+        );
+        assert!(HostKey::parse(&named).is_ok());
+        let broken = certificate_with(
+            algorithm,
+            &host.blob,
+            &authority,
+            HOST_CERTIFICATE,
+            &[0, 0, 0, 9, 1],
+        );
+        assert!(HostKey::parse(&broken).is_err());
+        let mut nul = Vec::new();
+        nul.put_string(b"host\0name");
+        let with_nul = certificate_with(algorithm, &host.blob, &authority, HOST_CERTIFICATE, &nul);
+        assert_eq!(HostKey::parse(&with_nul).err(), Some(BAD_PRINCIPAL));
+        let mut many = Vec::new();
+        for _ in 0..=MAXIMUM_PRINCIPALS {
+            many.put_str("h");
+        }
+        let too_many = certificate_with(algorithm, &host.blob, &authority, HOST_CERTIFICATE, &many);
+        assert_eq!(HostKey::parse(&too_many).err(), Some(TOO_MANY_PRINCIPALS));
     }
 }

@@ -121,15 +121,19 @@ impl KeyStore {
 
     pub fn expire(&mut self, now: Instant) {
         if self.needs_expiry(now) {
-            self.entries
-                .retain(|entry| !entry.key.constraints.has_expired(now));
+            self.entries.retain_mut(|entry| {
+                if !entry.key.constraints.has_expired(now) {
+                    return true;
+                }
+                entry.hidden = true;
+                entry.key.source != KeySource::Runtime
+            });
             self.rebuild();
         }
     }
 
     pub fn add(&mut self, key: LoadedKey) -> Result<(), IdentityError> {
         let blob = key.public_key.to_blob();
-        let key = Arc::new(key);
         let existing = self
             .entries
             .iter()
@@ -146,8 +150,28 @@ impl KeyStore {
             Some(index) if !matches!(entries[index].key.stored, StoredKey::Sk(_)) => {
                 return Err(IdentityError::Duplicate);
             }
-            Some(index) => entries[index] = Entry { key, hidden: false },
-            None => entries.push(Entry { key, hidden: false }),
+            Some(index) => {
+                let kept = &entries[index].key;
+                let key = match (&kept.stored, kept.source) {
+                    (StoredKey::Sk(stored), KeySource::Declared | KeySource::State) => LoadedKey {
+                        stored: StoredKey::Sk(stored.clone()),
+                        public_key: kept.public_key.clone(),
+                        comment: kept.comment.clone(),
+                        source: kept.source,
+                        path: kept.path.clone(),
+                        constraints: key.constraints,
+                    },
+                    _ => key,
+                };
+                entries[index] = Entry {
+                    key: Arc::new(key),
+                    hidden: false,
+                };
+            }
+            None => entries.push(Entry {
+                key: Arc::new(key),
+                hidden: false,
+            }),
         }
         let (visible, identities) = list(&entries)?;
         self.entries = entries;
@@ -207,6 +231,7 @@ fn list(entries: &[Entry]) -> Result<(Vec<Arc<LoadedKey>>, Identities), Identity
 fn next_expiry(entries: &[Entry]) -> Option<Instant> {
     entries
         .iter()
+        .filter(|entry| !entry.hidden)
         .filter_map(|entry| entry.key.constraints.expires)
         .min()
 }

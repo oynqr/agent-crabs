@@ -8,6 +8,8 @@ pub const CONSTRAIN_EXTENSION: u8 = 255;
 pub const SK_PROVIDER_EXTENSION: &str = "sk-provider@openssh.com";
 pub const INTERNAL_PROVIDER: &str = "internal";
 
+pub const MAXIMUM_KEY_HANDLE_LENGTH: usize = 1024;
+const KEY_HANDLE_TOO_LONG: FormatError = FormatError("the key handle is too long");
 const LIFETIME_TWICE: FormatError = FormatError("the lifetime constraint is given twice");
 const CONFIRM_TWICE: FormatError = FormatError("the confirm constraint is given twice");
 const PROVIDER_TWICE: FormatError = FormatError("the sk-provider constraint is given twice");
@@ -88,6 +90,9 @@ impl<'a> AddIdentity<'a> {
                 let application = reader.str()?;
                 let flags = reader.u8()?;
                 let key_handle = reader.string()?;
+                if key_handle.len() > MAXIMUM_KEY_HANDLE_LENGTH {
+                    return Err(KEY_HANDLE_TOO_LONG);
+                }
                 reader.string()?;
                 AddedKey::SkEd25519 {
                     key,

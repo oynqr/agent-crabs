@@ -1,4 +1,5 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha512};
@@ -16,7 +17,6 @@ pub enum LockError {
     AlreadyLocked,
     NotLocked,
     Randomness,
-    TooSoon,
     WrongPassphrase(Duration),
 }
 
@@ -43,6 +43,7 @@ struct State {
 #[derive(Debug, Default)]
 pub struct AgentLock {
     state: Mutex<State>,
+    attempts: Mutex<()>,
 }
 
 impl AgentLock {
@@ -75,14 +76,18 @@ impl AgentLock {
         if passphrase.is_empty() {
             return Err(LockError::EmptyPassphrase);
         }
+        let _turn = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        let not_before = self.state().not_before;
+        if let Some(wait) =
+            not_before.and_then(|not_before| not_before.checked_duration_since(Instant::now()))
+        {
+            thread::sleep(wait);
+        }
         let mut state = self.state();
         let Some(secret) = &state.secret else {
             return Err(LockError::NotLocked);
         };
         let now = Instant::now();
-        if state.not_before.is_some_and(|not_before| now < not_before) {
-            return Err(LockError::TooSoon);
-        }
         let candidate = digest(&secret.salt, passphrase);
         if bool::from(candidate[..].ct_eq(&secret.digest[..])) {
             *state = State::default();

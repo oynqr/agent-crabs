@@ -5,11 +5,13 @@ use crate::wire::{FormatError, Reader};
 
 pub const MAXIMUM_SESSION_BINDS: usize = 16;
 pub const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
+pub const MAXIMUM_HOST_KEY_LENGTH: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
     Format(FormatError),
     SessionIdTooLong,
+    HostKeyTooLong,
     HostKey(FormatError),
     Signature,
     AfterAuthentication,
@@ -22,6 +24,7 @@ impl fmt::Display for BindError {
         match self {
             Self::Format(error) => write!(formatter, "the session bind is not valid: {error}"),
             Self::SessionIdTooLong => formatter.write_str("the session identifier is too long"),
+            Self::HostKeyTooLong => formatter.write_str("the host key is too long"),
             Self::HostKey(error) => write!(formatter, "the host key is not usable: {error}"),
             Self::Signature => formatter.write_str("the host key signature is not valid"),
             Self::AfterAuthentication => formatter
@@ -123,6 +126,9 @@ impl Session {
         self.forwarding_seen |= forwarded;
         if session_id.len() > MAXIMUM_SESSION_ID_LENGTH {
             return Err(BindError::SessionIdTooLong);
+        }
+        if host_key_blob.len() > MAXIMUM_HOST_KEY_LENGTH {
+            return Err(BindError::HostKeyTooLong);
         }
         let host_key = HostKey::parse(host_key_blob).map_err(BindError::HostKey)?;
         host_key

@@ -57,15 +57,15 @@ Use with ssh-add
 ----------------
 
 ``ssh-add <file>``
-  Add a security key key (``sk-ssh-ed25519``) from an OpenSSH file. The agent
-  keeps the key until the daemon stops. The agent does not add other keys. It
-  does not add a post-quantum key that is not encrypted.
+  Add a key for a security key (``sk-ssh-ed25519``) from an OpenSSH file. The
+  agent keeps the key until the daemon stops. The agent does not add other
+  keys. It does not add a post-quantum key that is not encrypted.
 
 ``ssh-add -t <seconds> <file>``
-  Add a security key key for this number of seconds.
+  Add a key for a security key for this number of seconds.
 
 ``ssh-add -c <file>``
-  Add a security key key. The agent asks you before each use of the key.
+  Add a key for a security key. The agent asks you before each use of the key.
 
 ``ssh-add -d <file>`` and ``ssh-add -D``
   Remove one key or all keys from the list of the agent. A key from the state
@@ -75,4 +75,12 @@ Use with ssh-add
 ``ssh-add -x`` and ``ssh-add -X``
   Lock and unlock the agent with a password. A locked agent shows no keys and
   signs nothing. After each wrong password, the agent waits longer before it
-  accepts a new password.
+  examines the next password.
+
+Host keys
+---------
+
+``ssh`` sends the host key of each SSH connection to the agent. The agent
+examines the signature of the host key. The agent refuses a host key with an
+RSA signature that uses SHA-1 (``ssh-rsa``). If the agent refuses a host key,
+the agent does not use the host key for the connection.

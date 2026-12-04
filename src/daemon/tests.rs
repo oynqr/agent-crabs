@@ -17,11 +17,13 @@ use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltSource};
 use super::server::{Daemon, SignRequest, Signer};
 use super::session::{
-    BindError, BindOutcome, MAXIMUM_SESSION_BINDS, MAXIMUM_SESSION_ID_LENGTH, Session,
+    BindError, BindOutcome, MAXIMUM_HOST_KEY_LENGTH, MAXIMUM_SESSION_BINDS,
+    MAXIMUM_SESSION_ID_LENGTH, Session,
 };
 use super::workers::Workers;
 use crate::agent::add::{
-    CONSTRAIN_CONFIRM, CONSTRAIN_EXTENSION, CONSTRAIN_LIFETIME, SK_PROVIDER_EXTENSION,
+    CONSTRAIN_CONFIRM, CONSTRAIN_EXTENSION, CONSTRAIN_LIFETIME, MAXIMUM_KEY_HANDLE_LENGTH,
+    SK_PROVIDER_EXTENSION,
 };
 use crate::agent::message::{
     ADD_ID_CONSTRAINED, ADD_IDENTITY, EXTENSION, EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE,
@@ -704,6 +706,67 @@ fn keys_with_a_lifetime_expire() {
 }
 
 #[test]
+fn declared_security_keys_keep_their_key_handle_when_added_again() {
+    let mut store = KeyStore::default();
+    store.push(sk_key(TEST_APPLICATION)).unwrap();
+    let now = Instant::now();
+    let mut added = sk_key(TEST_APPLICATION);
+    added.stored = StoredKey::Sk(keys::SkKey {
+        application: TEST_APPLICATION.into(),
+        flags: 1,
+        key_handle: vec![9; 4].into(),
+    });
+    added.source = KeySource::Runtime;
+    added.comment = "added".into();
+    added.constraints = KeyConstraints {
+        confirm: true,
+        expires: Some(now),
+    };
+    store.add(added).unwrap();
+    let key = Arc::clone(&store.keys()[0]);
+    let StoredKey::Sk(stored) = &key.stored else {
+        panic!("the key is not an sk key");
+    };
+    assert_eq!(&stored.key_handle[..], [1, 2, 3]);
+    assert_eq!(key.source, KeySource::Declared);
+    assert_eq!(key.comment, TEST_APPLICATION);
+    assert!(key.constraints.confirm);
+
+    store.expire(now);
+    assert_eq!(store.keys().len(), 0);
+    assert!(!store.needs_expiry(now));
+    let mut again = sk_key(TEST_APPLICATION);
+    again.source = KeySource::Runtime;
+    store.add(again).unwrap();
+    assert_eq!(store.keys().len(), 1);
+    assert_eq!(store.keys()[0].source, KeySource::Declared);
+}
+
+#[test]
+fn long_key_handles_are_refused() {
+    let (daemon, _) = managed_daemon();
+    let PublicKey::SkEd25519 { key, application } = sk_public_key(9) else {
+        panic!("the test key is not an sk key");
+    };
+    for (length, reply) in [
+        (MAXIMUM_KEY_HANDLE_LENGTH, SUCCESS_REPLY),
+        (MAXIMUM_KEY_HANDLE_LENGTH + 1, FAILURE_REPLY),
+    ] {
+        let mut message = vec![ADD_IDENTITY];
+        message.put_str(SK_ED25519_ALGORITHM);
+        message.put_string(&key);
+        message.put_str(&application);
+        message.put_u8(1);
+        message.put_string(&vec![1; length]);
+        message.put_string(&[]);
+        message.put_str("long");
+        message.extend_from_slice(&provider_constraint("internal"));
+        message[0] = ADD_ID_CONSTRAINED;
+        assert_eq!(&daemon.dispatch(&message, peer(), None)[..], reply);
+    }
+}
+
+#[test]
 fn confirm_keys_are_marked() {
     let (daemon, signer) = managed_daemon();
     let peer = peer();
@@ -763,14 +826,15 @@ fn failed_unlocks_slow_down_every_connection() {
         lock.unlock(b"wrong"),
         Err(LockError::WrongPassphrase(FAILURE_DELAY_STEP))
     );
-    assert_eq!(lock.unlock(LOCK_PASSPHRASE), Err(LockError::TooSoon));
-    std::thread::sleep(FAILURE_DELAY_STEP);
+    let start = Instant::now();
     assert_eq!(
         lock.unlock(b"wrong"),
         Err(LockError::WrongPassphrase(FAILURE_DELAY_STEP * 2))
     );
-    std::thread::sleep(FAILURE_DELAY_STEP * 2);
+    assert!(start.elapsed() >= FAILURE_DELAY_STEP / 2);
+    let start = Instant::now();
     assert_eq!(lock.unlock(LOCK_PASSPHRASE), Ok(()));
+    assert!(start.elapsed() >= FAILURE_DELAY_STEP);
     assert!(!lock.is_locked());
     assert_eq!(lock.unlock(LOCK_PASSPHRASE), Err(LockError::NotLocked));
     lock.lock(b"other").unwrap();
@@ -853,6 +917,19 @@ fn failed_binds_are_remembered() {
         Some(BindError::SessionIdTooLong)
     );
     assert!(Session::default().bind(&[0, 0]).is_err());
+}
+
+#[test]
+fn long_host_keys_are_refused_before_parsing() {
+    let mut contents = Vec::new();
+    contents.put_string(&vec![0; MAXIMUM_HOST_KEY_LENGTH + 1]);
+    contents.put_string(b"session");
+    contents.put_string(&[]);
+    contents.put_u8(0);
+    assert_eq!(
+        Session::default().bind(&contents).err(),
+        Some(BindError::HostKeyTooLong)
+    );
 }
 
 #[test]
