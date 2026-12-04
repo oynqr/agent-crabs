@@ -255,10 +255,12 @@ impl PendingPrompt {
     }
 
     pub fn answer_before(&mut self, deadline: Instant) -> Option<Answer> {
-        if self.finished {
+        let Some(receiver) = self.receiver.as_ref().filter(|_| !self.finished) else {
+            if let Some(timeout) = remaining(deadline) {
+                thread::sleep(timeout);
+            }
             return None;
-        }
-        let receiver = self.receiver.as_ref()?;
+        };
         let result = match remaining(deadline) {
             Some(timeout) => receiver.recv_timeout(timeout),
             None => receiver.try_recv().map_err(|error| match error {

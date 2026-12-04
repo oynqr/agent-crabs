@@ -474,6 +474,21 @@ fn verify_required_sk_keys_sign_with_the_pin() {
     assert!(kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
 }
 
+const SK_FLAGS_PIN_ONLY: u8 = 0x04;
+
+#[test]
+fn verify_required_sk_keys_without_touch_show_no_touch_prompt() {
+    let device = with_pin(Config::default());
+    let key = sk_key(&device, SK_FLAGS_PIN_ONLY, Some(CRED_PROTECT_UV_REQUIRED));
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, pin_responder());
+    let blob = sign(&setup.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    let kinds = prompt_kinds(&broker);
+    assert!(kinds[0].starts_with("Pin"), "{kinds:?}");
+    assert!(!kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
+}
+
 #[test]
 fn a_cancelled_prompt_stops_the_touch() {
     let device = with_pin(Config::default());
@@ -482,7 +497,7 @@ fn a_cancelled_prompt_stops_the_touch() {
         SK_FLAGS_TOUCH_AND_PIN,
         Some(CRED_PROTECT_UV_REQUIRED),
     );
-    let setup = setup_with(Arc::new(GatedSource(device)));
+    let setup = setup_with(Arc::new(GatedSource(device.clone())));
     let responder: Responder = Box::new(|received: &Received| match &received.message {
         DaemonMessage::Prompt(prompt) => match prompt.kind {
             PromptKind::Pin { .. } => vec![BrokerMessage::Answer {
@@ -497,10 +512,12 @@ fn a_cancelled_prompt_stops_the_touch() {
         },
         _ => Vec::new(),
     });
-    let _broker = connect(&setup.registry, responder);
+    let broker = connect(&setup.registry, responder);
     let start = Instant::now();
     assert!(sign(&setup.signer, &key).is_none());
     assert!(start.elapsed() < FAST_FAILURE);
+    assert!(prompt_kinds(&broker).iter().any(|kind| kind == "Touch"));
+    assert!(device.0.lock().unwrap().cancel_count > 0);
 }
 
 #[test]
@@ -511,7 +528,7 @@ fn a_client_that_hangs_up_stops_the_touch() {
         SK_FLAGS_TOUCH_AND_PIN,
         Some(CRED_PROTECT_UV_REQUIRED),
     );
-    let setup = setup_with(Arc::new(GatedSource(device)));
+    let setup = setup_with(Arc::new(GatedSource(device.clone())));
     let (client, peer) = UnixStream::pair().unwrap();
     let peer = Mutex::new(Some(peer));
     let responder: Responder = Box::new(move |received: &Received| match &received.message {
@@ -528,10 +545,109 @@ fn a_client_that_hangs_up_stops_the_touch() {
         },
         _ => Vec::new(),
     });
-    let _broker = connect(&setup.registry, responder);
+    let broker = connect(&setup.registry, responder);
     let start = Instant::now();
     assert!(sign_for(&setup.signer, &key, Some(&client)).is_none());
     assert!(start.elapsed() < FAST_FAILURE);
+    assert!(prompt_kinds(&broker).iter().any(|kind| kind == "Touch"));
+    assert!(device.0.lock().unwrap().cancel_count > 0);
+}
+
+const GET_INFO_COMMAND: u8 = 0x04;
+const CLIENT_PIN_COMMAND: u8 = 0x06;
+
+struct SelectionGate(SharedSoft);
+
+impl Transport for SelectionGate {
+    fn send(&mut self, packet: &Packet) -> std::io::Result<()> {
+        if packet[INIT_COMMAND_OFFSET] == CBOR_INIT_COMMAND
+            && ![GET_INFO_COMMAND, CLIENT_PIN_COMMAND].contains(&packet[INIT_PAYLOAD_OFFSET])
+        {
+            self.0.0.lock().unwrap().behaviour = Behaviour::WaitForTouch;
+        }
+        self.0.send(packet)
+    }
+
+    fn receive(&mut self, deadline: Instant) -> std::io::Result<Option<Packet>> {
+        self.0.receive(deadline)
+    }
+}
+
+struct SelectionSource(Vec<SharedSoft>);
+
+impl DeviceSource for SelectionSource {
+    fn open(&self, deadline: Instant) -> Vec<Candidate> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                let transport: AnyTransport = Box::new(SelectionGate(device.clone()));
+                open_candidate(format!("gated {index}"), transport, deadline).ok()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_cancelled_prompt_stops_the_touch_to_select() {
+    let first = with_pin(Config::default());
+    let second = with_pin(Config::default());
+    let key = sk_key(
+        &first,
+        SK_FLAGS_TOUCH_AND_PIN,
+        Some(CRED_PROTECT_UV_REQUIRED),
+    );
+    let setup = setup_with(Arc::new(SelectionSource(vec![
+        first.clone(),
+        second.clone(),
+    ])));
+    let broker = connect(
+        &setup.registry,
+        Box::new(|received: &Received| match &received.message {
+            DaemonMessage::Prompt(prompt) if prompt.kind == PromptKind::Touch => {
+                vec![BrokerMessage::Answer {
+                    id: prompt.id,
+                    answer: Answer::Cancelled,
+                }]
+            }
+            _ => Vec::new(),
+        }),
+    );
+    let start = Instant::now();
+    assert!(sign(&setup.signer, &key).is_none());
+    assert!(start.elapsed() < FAST_FAILURE);
+    assert_eq!(prompt_kinds(&broker)[0], "Touch");
+    assert!(first.0.lock().unwrap().cancel_count > 0);
+    assert!(second.0.lock().unwrap().cancel_count > 0);
+}
+
+#[test]
+fn a_client_that_hangs_up_stops_the_pin_request() {
+    let device = with_pin(Config::default());
+    let key = sk_key(
+        &device,
+        SK_FLAGS_TOUCH_AND_PIN,
+        Some(CRED_PROTECT_UV_REQUIRED),
+    );
+    let setup = setup(vec![device]);
+    let (client, peer) = UnixStream::pair().unwrap();
+    let peer = Mutex::new(Some(peer));
+    let broker = connect(
+        &setup.registry,
+        Box::new(move |received: &Received| {
+            if let DaemonMessage::Prompt(prompt) = &received.message
+                && matches!(prompt.kind, PromptKind::Pin { .. })
+            {
+                drop(peer.lock().unwrap().take());
+            }
+            Vec::new()
+        }),
+    );
+    let start = Instant::now();
+    assert!(sign_for(&setup.signer, &key, Some(&client)).is_none());
+    assert!(start.elapsed() < FAST_FAILURE);
+    let kinds = prompt_kinds(&broker);
+    assert!(kinds[0].starts_with("Pin"), "{kinds:?}");
 }
 
 fn with_confirm(key: Arc<LoadedKey>) -> Arc<LoadedKey> {

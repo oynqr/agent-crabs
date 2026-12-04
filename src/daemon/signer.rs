@@ -35,6 +35,15 @@ pub const SK_USER_VERIFICATION_REQUIRED: u8 = 0x04;
 pub const MAXIMUM_PIN_ATTEMPTS: usize = 3;
 const WAIT_SLICE: Duration = Duration::from_millis(250);
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+const REPROBE_INTERVAL: Duration = Duration::from_secs(2);
+
+struct SetOnDrop<'flag>(&'flag AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignerConfig {
@@ -242,8 +251,10 @@ impl Job {
         let wait_deadline = self.soon(self.config.device_wait);
         let mut waiting: Option<PendingPrompt> = None;
         let mut changed = true;
+        let mut last_probe = Instant::now();
         loop {
             if changed {
+                last_probe = Instant::now();
                 let probe_deadline = self.soon(self.config.probe_timeout);
                 if let Some(found) = locate(self.source.open(probe_deadline), probe_deadline) {
                     return Ok(found);
@@ -275,7 +286,8 @@ impl Job {
             }
             changed = hotplug
                 .wait(wait_deadline.min(Instant::now() + WAIT_SLICE))
-                .map_err(CtapError::Io)?;
+                .map_err(CtapError::Io)?
+                || last_probe.elapsed() >= REPROBE_INTERVAL;
         }
     }
 
@@ -347,7 +359,7 @@ impl Job {
         let deadline = self.soon(self.config.touch_timeout);
         let raced = thread::scope(|scope| {
             scope.spawn(|| {
-                while !finished.load(Ordering::SeqCst) {
+                while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
                     let declined = selection
                         .answer_before(Instant::now() + CANCEL_CHECK_INTERVAL)
                         .is_some_and(|answer| answer != Answer::Approved);
@@ -357,9 +369,8 @@ impl Job {
                     }
                 }
             });
-            let raced = select::touch_race(&mut pairs, deadline, &cancelled);
-            finished.store(true, Ordering::SeqCst);
-            raced
+            let _finish = SetOnDrop(&finished);
+            select::touch_race(&mut pairs, deadline, &cancelled)
         });
         if cancelled.load(Ordering::SeqCst) {
             return Err(SignError::Declined);
@@ -565,7 +576,7 @@ impl Job {
             _ => Verification::Presence,
         };
         let client_data_hash: [u8; CLIENT_DATA_HASH_LENGTH] = Sha256::digest(&self.data).into();
-        let mut touch = if presence || verification.verifies_user() {
+        let mut touch = if presence || matches!(verification, Verification::BuiltIn) {
             Some(self.open_prompt(PromptKind::Touch)?)
         } else {
             None

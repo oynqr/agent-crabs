@@ -421,6 +421,17 @@ fn dropping_a_pending_prompt_closes_it() {
 }
 
 #[test]
+fn an_answered_prompt_waits_until_the_deadline() {
+    let registry = BrokerRegistry::new();
+    let _scripted = connect(&registry, answering(Answer::Approved));
+    let mut pending = registry.open_prompt(prompt(PromptKind::Touch));
+    assert_eq!(pending.answer_before(soon(LONG)), Some(Answer::Approved));
+    let start = Instant::now();
+    assert_eq!(pending.answer_before(soon(SHORT)), None);
+    assert!(start.elapsed() >= SHORT);
+}
+
+#[test]
 fn an_answered_prompt_is_not_closed() {
     let registry = BrokerRegistry::new();
     let scripted = connect(&registry, answering(Answer::Approved));

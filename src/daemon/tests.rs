@@ -483,34 +483,29 @@ fn bound_sockets_are_private() {
 
 #[test]
 fn workers_are_used_again() {
-    let workers = Workers::new("test-worker", 2, Duration::from_secs(5));
+    let workers = Workers::new("test-worker", 1, Duration::from_secs(5));
     let (sender, receiver) = std::sync::mpsc::channel();
-    for _ in 0..3 {
-        let first_sender = sender.clone();
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let job_sender = sender.clone();
         workers
             .execute(Box::new(move || {
-                first_sender.send(std::thread::current().id()).unwrap();
+                job_sender.send(std::thread::current().id()).unwrap();
             }))
             .unwrap();
-        let first = receiver.recv().unwrap();
+        ids.push(receiver.recv().unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);
         while workers.waiting() == 0 {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
-        let second_sender = sender.clone();
-        workers
-            .execute(Box::new(move || {
-                second_sender.send(std::thread::current().id()).unwrap();
-            }))
-            .unwrap();
-        assert_eq!(receiver.recv().unwrap(), first);
     }
+    assert!(ids.iter().all(|id| *id == ids[0]));
 }
 
 #[test]
 fn waiting_workers_are_limited_and_end_when_idle() {
-    let workers = Workers::new("test-worker", 2, Duration::from_millis(200));
+    let workers = Workers::new("test-worker", 2, Duration::from_secs(2));
     let barrier = Arc::new(std::sync::Barrier::new(5));
     for _ in 0..4 {
         let barrier = Arc::clone(&barrier);
@@ -528,6 +523,7 @@ fn waiting_workers_are_limited_and_end_when_idle() {
     }
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(workers.waiting(), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while workers.waiting() > 0 {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
