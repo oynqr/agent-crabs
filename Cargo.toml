@@ -26,7 +26,20 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
 [dependencies]
+base64ct = { version = "1.8", features = ["alloc"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = [
+  "fast",
+  "zeroize",
+] }
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
 lexopt = "0.3.2"
+ml-dsa = { version = "0.1.2", default-features = false, features = [
+  "alloc",
+  "rand_core",
+  "zeroize",
+] }
+sha2 = { version = "0.11.3", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = 3

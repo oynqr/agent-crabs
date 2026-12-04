@@ -42,6 +42,7 @@ let
       testArgs
       // {
         cargoArtifacts = testArtifacts;
+        nativeBuildInputs = testArgs.nativeBuildInputs ++ [ pkgs.openssh ];
       }
     );
 

@@ -1,0 +1,182 @@
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatError(pub &'static str);
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+pub type Result<T> = std::result::Result<T, FormatError>;
+
+const TRUNCATED: FormatError = FormatError("the data is too short");
+const TRAILING_DATA: FormatError = FormatError("the data has unexpected bytes at the end");
+const WRONG_LENGTH: FormatError = FormatError("a string has the wrong length");
+const NOT_UTF8: FormatError = FormatError("a string is not valid UTF-8");
+
+#[derive(Debug, Clone)]
+pub struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    pub const fn remaining(&self) -> &'a [u8] {
+        self.data
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    pub fn bytes(&mut self, length: usize) -> Result<&'a [u8]> {
+        let (head, tail) = self.data.split_at_checked(length).ok_or(TRUNCATED)?;
+        self.data = tail;
+        Ok(head)
+    }
+
+    pub fn array<const N: usize>(&mut self) -> Result<&'a [u8; N]> {
+        let (head, tail) = self.data.split_first_chunk::<N>().ok_or(TRUNCATED)?;
+        self.data = tail;
+        Ok(head)
+    }
+
+    pub fn u8(&mut self) -> Result<u8> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(*self.array()?))
+    }
+
+    pub fn string(&mut self) -> Result<&'a [u8]> {
+        let length = usize::try_from(self.u32()?).map_err(|_| TRUNCATED)?;
+        self.bytes(length)
+    }
+
+    pub fn str(&mut self) -> Result<&'a str> {
+        std::str::from_utf8(self.string()?).map_err(|_| NOT_UTF8)
+    }
+
+    pub fn fixed_string<const N: usize>(&mut self) -> Result<&'a [u8; N]> {
+        self.string()?.try_into().map_err(|_| WRONG_LENGTH)
+    }
+
+    pub fn finish(self) -> Result<()> {
+        if self.data.is_empty() {
+            Ok(())
+        } else {
+            Err(TRAILING_DATA)
+        }
+    }
+}
+
+pub trait Writer {
+    fn put_u8(&mut self, value: u8);
+    fn put_u32(&mut self, value: u32);
+    fn put_bytes(&mut self, value: &[u8]);
+    fn put_string(&mut self, value: &[u8]);
+
+    fn put_str(&mut self, value: &str) {
+        self.put_string(value.as_bytes());
+    }
+}
+
+impl Writer for Vec<u8> {
+    fn put_u8(&mut self, value: u8) {
+        self.push(value);
+    }
+
+    fn put_u32(&mut self, value: u32) {
+        self.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn put_bytes(&mut self, value: &[u8]) {
+        self.extend_from_slice(value);
+    }
+
+    fn put_string(&mut self, value: &[u8]) {
+        let length = u32::try_from(value.len()).expect("an SSH string is shorter than 4 GiB");
+        self.put_u32(length);
+        self.extend_from_slice(value);
+    }
+}
+
+pub const fn string_length(content_length: usize) -> usize {
+    size_of::<u32>() + content_length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_the_writer_writes() {
+        let mut data = Vec::new();
+        data.put_u8(7);
+        data.put_u32(0x0102_0304);
+        data.put_string(b"blob");
+        data.put_str("text");
+        data.put_bytes(&[9, 9]);
+        let mut reader = Reader::new(&data);
+        assert_eq!(reader.u8().unwrap(), 7);
+        assert_eq!(reader.u32().unwrap(), 0x0102_0304);
+        assert_eq!(reader.string().unwrap(), b"blob");
+        assert_eq!(reader.str().unwrap(), "text");
+        assert_eq!(reader.array::<2>().unwrap(), &[9, 9]);
+        reader.finish().unwrap();
+    }
+
+    #[test]
+    fn string_length_counts_the_length_prefix() {
+        let mut data = Vec::new();
+        data.put_string(b"abc");
+        assert_eq!(data.len(), string_length(3));
+    }
+
+    #[test]
+    fn truncated_string_is_an_error() {
+        let data = [0, 0, 0, 5, b'a'];
+        assert_eq!(Reader::new(&data).string(), Err(TRUNCATED));
+    }
+
+    #[test]
+    fn truncated_integer_is_an_error() {
+        assert_eq!(Reader::new(&[0, 0, 1]).u32(), Err(TRUNCATED));
+        assert_eq!(Reader::new(&[]).u8(), Err(TRUNCATED));
+    }
+
+    #[test]
+    fn huge_length_is_an_error() {
+        let data = [0xff, 0xff, 0xff, 0xff, 0];
+        assert_eq!(Reader::new(&data).string(), Err(TRUNCATED));
+    }
+
+    #[test]
+    fn trailing_data_is_an_error() {
+        let reader = Reader::new(&[1]);
+        assert_eq!(reader.finish(), Err(TRAILING_DATA));
+    }
+
+    #[test]
+    fn invalid_utf8_is_an_error() {
+        let mut data = Vec::new();
+        data.put_string(&[0xff]);
+        assert_eq!(Reader::new(&data).str(), Err(NOT_UTF8));
+    }
+
+    #[test]
+    fn fixed_string_checks_the_length() {
+        let mut data = Vec::new();
+        data.put_string(b"ab");
+        assert_eq!(Reader::new(&data).fixed_string::<2>().unwrap(), b"ab");
+        assert_eq!(Reader::new(&data).fixed_string::<3>(), Err(WRONG_LENGTH));
+    }
+}
