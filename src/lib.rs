@@ -5,6 +5,8 @@ pub mod ctap;
 pub mod key;
 pub mod keyfile;
 pub mod openssh_key;
+pub mod prompt;
+pub mod requester;
 pub mod sshsig;
 pub mod storage;
 pub mod wire;

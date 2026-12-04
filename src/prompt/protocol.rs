@@ -1,0 +1,471 @@
+use std::fmt;
+
+use zeroize::Zeroizing;
+
+use crate::requester::{Ancestor, Requester};
+use crate::wire::{FormatError, Reader, Result, Writer};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const MAXIMUM_LIST_LENGTH: usize = 64;
+pub const MAXIMUM_TEXT_LENGTH: usize = 4096;
+pub const MAXIMUM_PIN_LENGTH: usize = 255;
+
+const DAEMON_HELLO: u8 = 1;
+const DAEMON_PROMPT: u8 = 2;
+const DAEMON_CLOSE: u8 = 3;
+const DAEMON_DESCRIBE: u8 = 4;
+const DAEMON_TICKET_USED: u8 = 5;
+const BROKER_HELLO: u8 = 16;
+const BROKER_DESCRIPTION: u8 = 17;
+const BROKER_ANSWER: u8 = 18;
+
+const KIND_TOUCH: u8 = 1;
+const KIND_PIN: u8 = 2;
+const KIND_NO_DEVICE: u8 = 3;
+const KIND_NOTICE: u8 = 4;
+
+const PURPOSE_UNKNOWN: u8 = 0;
+const PURPOSE_USER_AUTHENTICATION: u8 = 1;
+const PURPOSE_SIGNATURE: u8 = 2;
+const PURPOSE_MANAGEMENT: u8 = 3;
+
+const ANSWER_APPROVED: u8 = 1;
+const ANSWER_DENIED: u8 = 2;
+const ANSWER_PIN: u8 = 3;
+const ANSWER_CANCELLED: u8 = 4;
+const ANSWER_UNAVAILABLE: u8 = 5;
+
+const ABSENT: u8 = 0;
+const PRESENT: u8 = 1;
+
+const UNKNOWN_MESSAGE: FormatError = FormatError("the prompt message type is not known");
+const UNKNOWN_VARIANT: FormatError = FormatError("a prompt message field has an unknown value");
+const TOO_LONG: FormatError = FormatError("a prompt message field is too long");
+const TOO_MANY: FormatError = FormatError("a prompt message list is too long");
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyDescription {
+    pub comment: String,
+    pub fingerprint: String,
+    pub algorithm: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    Unknown,
+    UserAuthentication {
+        user: String,
+        host_key: Option<String>,
+    },
+    Signature {
+        namespace: String,
+    },
+    Management {
+        operation: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptKind {
+    Touch,
+    Pin { retries: Option<u32> },
+    NoDevice { labels: Vec<String> },
+    Notice { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub id: u32,
+    pub kind: PromptKind,
+    pub key: KeyDescription,
+    pub requester: Requester,
+    pub purpose: Purpose,
+    pub forwarded_via: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketUse {
+    pub key: KeyDescription,
+    pub requester: Requester,
+    pub purpose: Purpose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Description {
+    pub id: u32,
+    pub exe: Option<String>,
+    pub display: bool,
+    pub tty_ok: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Answer {
+    Approved,
+    Denied,
+    Pin(Zeroizing<Vec<u8>>),
+    Cancelled,
+    Unavailable,
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Approved => formatter.write_str("Approved"),
+            Self::Denied => formatter.write_str("Denied"),
+            Self::Pin(_) => formatter.write_str("Pin(..)"),
+            Self::Cancelled => formatter.write_str("Cancelled"),
+            Self::Unavailable => formatter.write_str("Unavailable"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonMessage {
+    Hello { version: u32 },
+    Prompt(Box<Prompt>),
+    Close { id: u32 },
+    Describe { id: u32 },
+    TicketUsed(Box<TicketUse>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrokerMessage {
+    Hello { version: u32 },
+    Description(Description),
+    Answer { id: u32, answer: Answer },
+}
+
+fn put_text(output: &mut Vec<u8>, text: &str) {
+    output.put_str(text);
+}
+
+fn put_optional_text(output: &mut Vec<u8>, text: Option<&str>) {
+    match text {
+        Some(text) => {
+            output.put_u8(PRESENT);
+            put_text(output, text);
+        }
+        None => output.put_u8(ABSENT),
+    }
+}
+
+fn put_count(output: &mut Vec<u8>, count: usize) {
+    output.put_u32(u32::try_from(count).expect("a prompt list is short"));
+}
+
+fn put_texts(output: &mut Vec<u8>, texts: &[String]) {
+    put_count(output, texts.len());
+    for text in texts {
+        put_text(output, text);
+    }
+}
+
+fn put_bool(output: &mut Vec<u8>, value: bool) {
+    output.put_u8(u8::from(value));
+}
+
+fn put_key(output: &mut Vec<u8>, key: &KeyDescription) {
+    put_text(output, &key.comment);
+    put_text(output, &key.fingerprint);
+    put_text(output, &key.algorithm);
+}
+
+fn put_requester(output: &mut Vec<u8>, requester: &Requester) {
+    output.put_u32(requester.pid);
+    output.put_u32(requester.uid);
+    put_text(output, &requester.comm);
+    put_texts(output, &requester.argv);
+    put_count(output, requester.ancestors.len());
+    for ancestor in &requester.ancestors {
+        output.put_u32(ancestor.pid);
+        put_text(output, &ancestor.comm);
+    }
+    put_optional_text(output, requester.tty.as_deref());
+}
+
+fn put_purpose(output: &mut Vec<u8>, purpose: &Purpose) {
+    match purpose {
+        Purpose::Unknown => output.put_u8(PURPOSE_UNKNOWN),
+        Purpose::UserAuthentication { user, host_key } => {
+            output.put_u8(PURPOSE_USER_AUTHENTICATION);
+            put_text(output, user);
+            put_optional_text(output, host_key.as_deref());
+        }
+        Purpose::Signature { namespace } => {
+            output.put_u8(PURPOSE_SIGNATURE);
+            put_text(output, namespace);
+        }
+        Purpose::Management { operation } => {
+            output.put_u8(PURPOSE_MANAGEMENT);
+            put_text(output, operation);
+        }
+    }
+}
+
+fn put_kind(output: &mut Vec<u8>, kind: &PromptKind) {
+    match kind {
+        PromptKind::Touch => output.put_u8(KIND_TOUCH),
+        PromptKind::Pin { retries } => {
+            output.put_u8(KIND_PIN);
+            match retries {
+                Some(retries) => {
+                    output.put_u8(PRESENT);
+                    output.put_u32(*retries);
+                }
+                None => output.put_u8(ABSENT),
+            }
+        }
+        PromptKind::NoDevice { labels } => {
+            output.put_u8(KIND_NO_DEVICE);
+            put_texts(output, labels);
+        }
+        PromptKind::Notice { text } => {
+            output.put_u8(KIND_NOTICE);
+            put_text(output, text);
+        }
+    }
+}
+
+fn text(reader: &mut Reader<'_>) -> Result<String> {
+    let text = reader.str()?;
+    if text.len() > MAXIMUM_TEXT_LENGTH {
+        return Err(TOO_LONG);
+    }
+    Ok(text.to_owned())
+}
+
+fn present(reader: &mut Reader<'_>) -> Result<bool> {
+    match reader.u8()? {
+        ABSENT => Ok(false),
+        PRESENT => Ok(true),
+        _ => Err(UNKNOWN_VARIANT),
+    }
+}
+
+fn optional_text(reader: &mut Reader<'_>) -> Result<Option<String>> {
+    present(reader)?.then(|| text(reader)).transpose()
+}
+
+fn count(reader: &mut Reader<'_>) -> Result<usize> {
+    let count = usize::try_from(reader.u32()?).map_err(|_| TOO_MANY)?;
+    if count > MAXIMUM_LIST_LENGTH {
+        return Err(TOO_MANY);
+    }
+    Ok(count)
+}
+
+fn texts(reader: &mut Reader<'_>) -> Result<Vec<String>> {
+    (0..count(reader)?).map(|_| text(reader)).collect()
+}
+
+fn key(reader: &mut Reader<'_>) -> Result<KeyDescription> {
+    Ok(KeyDescription {
+        comment: text(reader)?,
+        fingerprint: text(reader)?,
+        algorithm: text(reader)?,
+    })
+}
+
+fn requester(reader: &mut Reader<'_>) -> Result<Requester> {
+    let pid = reader.u32()?;
+    let uid = reader.u32()?;
+    let comm = text(reader)?;
+    let argv = texts(reader)?;
+    let ancestors = (0..count(reader)?)
+        .map(|_| {
+            Ok(Ancestor {
+                pid: reader.u32()?,
+                comm: text(reader)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let tty = optional_text(reader)?;
+    Ok(Requester {
+        pid,
+        uid,
+        comm,
+        argv,
+        ancestors,
+        tty,
+    })
+}
+
+fn purpose(reader: &mut Reader<'_>) -> Result<Purpose> {
+    match reader.u8()? {
+        PURPOSE_UNKNOWN => Ok(Purpose::Unknown),
+        PURPOSE_USER_AUTHENTICATION => Ok(Purpose::UserAuthentication {
+            user: text(reader)?,
+            host_key: optional_text(reader)?,
+        }),
+        PURPOSE_SIGNATURE => Ok(Purpose::Signature {
+            namespace: text(reader)?,
+        }),
+        PURPOSE_MANAGEMENT => Ok(Purpose::Management {
+            operation: text(reader)?,
+        }),
+        _ => Err(UNKNOWN_VARIANT),
+    }
+}
+
+fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
+    match reader.u8()? {
+        KIND_TOUCH => Ok(PromptKind::Touch),
+        KIND_PIN => Ok(PromptKind::Pin {
+            retries: present(reader)?.then(|| reader.u32()).transpose()?,
+        }),
+        KIND_NO_DEVICE => Ok(PromptKind::NoDevice {
+            labels: texts(reader)?,
+        }),
+        KIND_NOTICE => Ok(PromptKind::Notice {
+            text: text(reader)?,
+        }),
+        _ => Err(UNKNOWN_VARIANT),
+    }
+}
+
+impl DaemonMessage {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut output = Vec::new();
+        match self {
+            Self::Hello { version } => {
+                output.put_u8(DAEMON_HELLO);
+                output.put_u32(*version);
+            }
+            Self::Prompt(prompt) => {
+                output.put_u8(DAEMON_PROMPT);
+                output.put_u32(prompt.id);
+                put_kind(&mut output, &prompt.kind);
+                put_key(&mut output, &prompt.key);
+                put_requester(&mut output, &prompt.requester);
+                put_purpose(&mut output, &prompt.purpose);
+                put_texts(&mut output, &prompt.forwarded_via);
+            }
+            Self::Close { id } => {
+                output.put_u8(DAEMON_CLOSE);
+                output.put_u32(*id);
+            }
+            Self::Describe { id } => {
+                output.put_u8(DAEMON_DESCRIBE);
+                output.put_u32(*id);
+            }
+            Self::TicketUsed(ticket) => {
+                output.put_u8(DAEMON_TICKET_USED);
+                put_key(&mut output, &ticket.key);
+                put_requester(&mut output, &ticket.requester);
+                put_purpose(&mut output, &ticket.purpose);
+            }
+        }
+        output
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let message = match reader.u8()? {
+            DAEMON_HELLO => Self::Hello {
+                version: reader.u32()?,
+            },
+            DAEMON_PROMPT => Self::Prompt(Box::new(Prompt {
+                id: reader.u32()?,
+                kind: kind(&mut reader)?,
+                key: key(&mut reader)?,
+                requester: requester(&mut reader)?,
+                purpose: purpose(&mut reader)?,
+                forwarded_via: texts(&mut reader)?,
+            })),
+            DAEMON_CLOSE => Self::Close { id: reader.u32()? },
+            DAEMON_DESCRIBE => Self::Describe { id: reader.u32()? },
+            DAEMON_TICKET_USED => Self::TicketUsed(Box::new(TicketUse {
+                key: key(&mut reader)?,
+                requester: requester(&mut reader)?,
+                purpose: purpose(&mut reader)?,
+            })),
+            _ => return Err(UNKNOWN_MESSAGE),
+        };
+        reader.finish()?;
+        Ok(message)
+    }
+}
+
+impl BrokerMessage {
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut output = Zeroizing::new(Vec::with_capacity(self.encoded_length()));
+        match self {
+            Self::Hello { version } => {
+                output.put_u8(BROKER_HELLO);
+                output.put_u32(*version);
+            }
+            Self::Description(description) => {
+                output.put_u8(BROKER_DESCRIPTION);
+                output.put_u32(description.id);
+                put_optional_text(&mut output, description.exe.as_deref());
+                put_bool(&mut output, description.display);
+                put_bool(&mut output, description.tty_ok);
+            }
+            Self::Answer { id, answer } => {
+                output.put_u8(BROKER_ANSWER);
+                output.put_u32(*id);
+                match answer {
+                    Answer::Approved => output.put_u8(ANSWER_APPROVED),
+                    Answer::Denied => output.put_u8(ANSWER_DENIED),
+                    Answer::Pin(pin) => {
+                        output.put_u8(ANSWER_PIN);
+                        output.put_string(pin);
+                    }
+                    Answer::Cancelled => output.put_u8(ANSWER_CANCELLED),
+                    Answer::Unavailable => output.put_u8(ANSWER_UNAVAILABLE),
+                }
+            }
+        }
+        output
+    }
+
+    fn encoded_length(&self) -> usize {
+        const FIXED_FIELDS_LENGTH: usize = 16;
+        FIXED_FIELDS_LENGTH
+            + match self {
+                Self::Description(Description { exe: Some(exe), .. }) => exe.len(),
+                Self::Answer {
+                    answer: Answer::Pin(pin),
+                    ..
+                } => pin.len(),
+                _ => 0,
+            }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let message = match reader.u8()? {
+            BROKER_HELLO => Self::Hello {
+                version: reader.u32()?,
+            },
+            BROKER_DESCRIPTION => Self::Description(Description {
+                id: reader.u32()?,
+                exe: optional_text(&mut reader)?,
+                display: present(&mut reader)?,
+                tty_ok: present(&mut reader)?,
+            }),
+            BROKER_ANSWER => Self::Answer {
+                id: reader.u32()?,
+                answer: match reader.u8()? {
+                    ANSWER_APPROVED => Answer::Approved,
+                    ANSWER_DENIED => Answer::Denied,
+                    ANSWER_PIN => {
+                        let pin = reader.string()?;
+                        if pin.len() > MAXIMUM_PIN_LENGTH {
+                            return Err(TOO_LONG);
+                        }
+                        let mut copy = Zeroizing::new(Vec::with_capacity(pin.len()));
+                        copy.extend_from_slice(pin);
+                        Answer::Pin(copy)
+                    }
+                    ANSWER_CANCELLED => Answer::Cancelled,
+                    ANSWER_UNAVAILABLE => Answer::Unavailable,
+                    _ => return Err(UNKNOWN_VARIANT),
+                },
+            },
+            _ => return Err(UNKNOWN_MESSAGE),
+        };
+        reader.finish()?;
+        Ok(message)
+    }
+}
