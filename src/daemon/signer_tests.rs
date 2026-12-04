@@ -473,7 +473,12 @@ fn verify_required_sk_keys_sign_with_the_pin() {
     let broker = connect(&setup.registry, pin_responder());
     let blob = sign(&setup.signer, &key).unwrap();
     key.public_key.verify(MESSAGE, &blob).unwrap();
-    let kinds = prompt_kinds(&broker);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut kinds = prompt_kinds(&broker);
+    while !kinds.iter().any(|kind| kind == "Touch") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        kinds = prompt_kinds(&broker);
+    }
     assert!(kinds[0].starts_with("Pin"), "{kinds:?}");
     assert!(kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
 }
