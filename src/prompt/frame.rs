@@ -2,6 +2,7 @@ use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
@@ -11,6 +12,7 @@ use zeroize::Zeroizing;
 
 pub const MAXIMUM_FRAME_LENGTH: usize = 64 * 1024;
 pub const MAXIMUM_FRAME_DESCRIPTORS: usize = 1;
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEADER_LENGTH: usize = 4;
 
@@ -41,14 +43,51 @@ pub fn write_frame(stream: &mut impl Write, payload: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-pub fn send_frame_with_descriptor(
+fn timed_out() -> io::Error {
+    io::ErrorKind::TimedOut.into()
+}
+
+fn arm(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(timed_out)?;
+    stream.set_write_timeout(Some(remaining))
+}
+
+fn write_all_before(
+    stream: &mut UnixStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        arm(stream, deadline)?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => bytes = &bytes[count..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+pub fn send_frame_before(
     stream: &mut UnixStream,
     payload: &[u8],
-    descriptor: BorrowedFd<'_>,
+    descriptor: Option<BorrowedFd<'_>>,
+    deadline: Instant,
 ) -> io::Result<()> {
-    let mut frame = Vec::with_capacity(HEADER_LENGTH + payload.len());
+    let mut frame = Zeroizing::new(Vec::with_capacity(HEADER_LENGTH + payload.len()));
     frame.extend_from_slice(&header(payload.len())?);
     frame.extend_from_slice(payload);
+    let Some(descriptor) = descriptor else {
+        return write_all_before(stream, &frame, deadline);
+    };
     let descriptors = [descriptor];
     let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -56,18 +95,31 @@ pub fn send_frame_with_descriptor(
         return Err(io::Error::other("the descriptor does not fit"));
     }
     let sent = loop {
+        arm(stream, deadline)?;
         match sendmsg(
             &*stream,
             &[IoSlice::new(&frame)],
             &mut control,
             SendFlags::NOSIGNAL,
         ) {
-            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
             result => break result?,
         }
     };
-    stream.write_all(frame.get(sent..).unwrap_or_default())?;
-    stream.flush()
+    write_all_before(stream, frame.get(sent..).unwrap_or_default(), deadline)
+}
+
+pub fn send_frame_with_descriptor(
+    stream: &mut UnixStream,
+    payload: &[u8],
+    descriptor: BorrowedFd<'_>,
+) -> io::Result<()> {
+    send_frame_before(
+        stream,
+        payload,
+        Some(descriptor),
+        Instant::now() + WRITE_TIMEOUT,
+    )
 }
 
 fn read_body(

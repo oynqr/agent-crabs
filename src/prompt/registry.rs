@@ -1,23 +1,24 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::io;
+use std::io::{self, Read};
 use std::net::Shutdown;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::frame::{read_frame, send_frame_with_descriptor, write_frame};
+pub use super::frame::WRITE_TIMEOUT;
+use super::frame::{MAXIMUM_FRAME_LENGTH, read_frame, send_frame_before};
 use super::protocol::{
     Answer, BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt, TicketUse,
 };
 use crate::wire::FormatError;
 
 pub const DESCRIBE_TIMEOUT: Duration = Duration::from_millis(200);
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+pub const QUEUE_LENGTH: usize = 64;
 
 #[derive(Debug)]
 pub enum RegisterError {
@@ -65,17 +66,59 @@ fn remaining(deadline: Instant) -> Option<Duration> {
         .filter(|duration| !duration.is_zero())
 }
 
+struct DeadlineReader<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let timeout = remaining(self.deadline).ok_or(io::ErrorKind::TimedOut)?;
+        self.stream.set_read_timeout(Some(timeout))?;
+        let mut stream = self.stream;
+        stream.read(buffer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expected {
+    Answer,
+    Description,
+}
+
+impl Expected {
+    const fn matches(self, message: &BrokerMessage) -> bool {
+        matches!(
+            (self, message),
+            (Self::Answer, BrokerMessage::Answer { .. })
+                | (Self::Description, BrokerMessage::Description(_))
+        )
+    }
+}
+
+struct Outgoing {
+    payload: Vec<u8>,
+    descriptor: Option<OwnedFd>,
+}
+
 struct Connection {
-    writer: Mutex<UnixStream>,
-    waiters: Mutex<HashMap<u32, SyncSender<BrokerMessage>>>,
+    queue: SyncSender<Outgoing>,
+    control: UnixStream,
+    waiters: Mutex<HashMap<u32, (Expected, SyncSender<BrokerMessage>)>>,
     closed: AtomicBool,
 }
 
 impl Connection {
-    fn expect(&self, id: u32) -> Receiver<BrokerMessage> {
+    fn expect(&self, ids: &AtomicU32, expected: Expected) -> (u32, Receiver<BrokerMessage>) {
         let (sender, receiver) = mpsc::sync_channel(1);
-        lock(&self.waiters).insert(id, sender);
-        receiver
+        let mut waiters = lock(&self.waiters);
+        loop {
+            let id = ids.fetch_add(1, Ordering::Relaxed);
+            if id != 0 && !waiters.contains_key(&id) {
+                waiters.insert(id, (expected, sender));
+                return (id, receiver);
+            }
+        }
     }
 
     fn forget(&self, id: u32) {
@@ -87,26 +130,55 @@ impl Connection {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let payload = message.encode();
-        let mut writer = lock(&self.writer);
-        let result = match descriptor {
-            Some(descriptor) => send_frame_with_descriptor(&mut writer, &payload, descriptor),
-            None => write_frame(&mut *writer, &payload),
-        };
-        if result.is_err() {
-            self.close(&writer);
+        if payload.len() > MAXIMUM_FRAME_LENGTH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the prompt message is too long",
+            ));
         }
-        result
+        let descriptor = descriptor
+            .map(|descriptor| descriptor.try_clone_to_owned())
+            .transpose()?;
+        match self.queue.try_send(Outgoing {
+            payload,
+            descriptor,
+        }) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(io::ErrorKind::WouldBlock.into()),
+            Err(TrySendError::Disconnected(_)) => Err(io::ErrorKind::NotConnected.into()),
+        }
     }
 
-    fn close(&self, stream: &UnixStream) {
+    fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = stream.shutdown(Shutdown::Both);
+        let _ = self.control.shutdown(Shutdown::Both);
         lock(&self.waiters).clear();
     }
 
     fn deliver(&self, id: u32, message: BrokerMessage) {
-        if let Some(sender) = lock(&self.waiters).remove(&id) {
+        let mut waiters = lock(&self.waiters);
+        if waiters
+            .get(&id)
+            .is_some_and(|(expected, _)| expected.matches(&message))
+            && let Some((_, sender)) = waiters.remove(&id)
+        {
             let _ = sender.try_send(message);
+        }
+    }
+}
+
+fn write_messages(receiver: &Receiver<Outgoing>, mut stream: UnixStream) {
+    while let Ok(outgoing) = receiver.recv() {
+        let deadline = Instant::now() + WRITE_TIMEOUT;
+        let result = send_frame_before(
+            &mut stream,
+            &outgoing.payload,
+            outgoing.descriptor.as_ref().map(OwnedFd::as_fd),
+            deadline,
+        );
+        if result.is_err() {
+            let _ = stream.shutdown(Shutdown::Both);
+            break;
         }
     }
 }
@@ -213,28 +285,19 @@ impl BrokerRegistry {
         self.connection().is_some()
     }
 
-    fn next_id(&self) -> u32 {
-        loop {
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            if id != 0 {
-                return id;
-            }
-        }
-    }
-
     pub fn register(
         self: &Arc<Self>,
-        mut stream: UnixStream,
+        stream: UnixStream,
         deadline: Instant,
     ) -> Result<(), RegisterError> {
         if self.is_registered() {
             return Err(RegisterError::AlreadyRegistered);
         }
-        let timeout = remaining(deadline).ok_or(io::Error::from(io::ErrorKind::TimedOut))?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let hello =
-            read_frame(&mut stream)?.ok_or(io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let hello = read_frame(&mut DeadlineReader {
+            stream: &stream,
+            deadline,
+        })?
+        .ok_or(io::Error::from(io::ErrorKind::UnexpectedEof))?;
         match BrokerMessage::decode(&hello).map_err(RegisterError::Format)? {
             BrokerMessage::Hello {
                 version: PROTOCOL_VERSION,
@@ -244,17 +307,24 @@ impl BrokerRegistry {
         }
         stream.set_read_timeout(None)?;
         let reader = stream.try_clone()?;
+        let control = stream.try_clone()?;
+        let (queue, outgoing) = mpsc::sync_channel(QUEUE_LENGTH);
         let connection = Arc::new(Connection {
-            writer: Mutex::new(stream),
+            queue,
+            control,
             waiters: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
+        thread::Builder::new()
+            .name("prompt-writer".into())
+            .spawn(move || write_messages(&outgoing, stream))?;
         {
             let mut current = lock(&self.current);
             if current
                 .as_ref()
                 .is_some_and(|existing| !existing.closed.load(Ordering::Acquire))
             {
+                connection.close();
                 return Err(RegisterError::AlreadyRegistered);
             }
             connection.send(
@@ -266,9 +336,15 @@ impl BrokerRegistry {
             *current = Some(Arc::clone(&connection));
         }
         let registry = Arc::downgrade(self);
-        thread::Builder::new()
-            .name("prompt-broker".into())
-            .spawn(move || read_answers(&registry, &connection, reader))?;
+        let reader_connection = Arc::clone(&connection);
+        if let Err(error) = thread::Builder::new()
+            .name("prompt-reader".into())
+            .spawn(move || read_answers(&registry, &reader_connection, reader))
+        {
+            connection.close();
+            self.unregister(&connection);
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -276,9 +352,8 @@ impl BrokerRegistry {
         let Some(connection) = self.connection() else {
             return PendingPrompt::unavailable();
         };
-        let id = self.next_id();
+        let (id, receiver) = connection.expect(&self.next_id, Expected::Answer);
         prompt.id = id;
-        let receiver = connection.expect(id);
         if connection
             .send(&DaemonMessage::Prompt(Box::new(prompt)), None)
             .is_err()
@@ -299,10 +374,9 @@ impl BrokerRegistry {
     }
 
     pub fn describe(&self, peer: BorrowedFd<'_>, deadline: Instant) -> Option<Description> {
-        let connection = self.connection()?;
-        let id = self.next_id();
         let deadline = deadline.min(Instant::now() + DESCRIBE_TIMEOUT);
-        let receiver = connection.expect(id);
+        let connection = self.connection()?;
+        let (id, receiver) = connection.expect(&self.next_id, Expected::Description);
         if connection
             .send(&DaemonMessage::Describe { id }, Some(peer))
             .is_err()
@@ -363,7 +437,7 @@ fn read_answers(
             Ok(BrokerMessage::Hello { .. }) | Err(_) => break,
         }
     }
-    connection.close(&reader);
+    connection.close();
     if let Some(registry) = registry.upgrade() {
         registry.unregister(connection);
     }

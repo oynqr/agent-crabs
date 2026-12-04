@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::Write as _;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
@@ -8,19 +9,25 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
+use crate::wire::Writer as _;
+
 use super::frame::{self, MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use super::protocol::{
     Answer, BrokerMessage, DaemonMessage, Description, KeyDescription, MAXIMUM_LIST_LENGTH,
-    MAXIMUM_PIN_LENGTH, MAXIMUM_TEXT_LENGTH, PROTOCOL_VERSION, Prompt, PromptKind, Purpose,
-    TicketUse,
+    MAXIMUM_LIST_TEXT_LENGTH, MAXIMUM_PIN_LENGTH, MAXIMUM_TEXT_LENGTH, PROTOCOL_VERSION, Prompt,
+    PromptKind, Purpose, TRUNCATION_MARK, TicketUse,
 };
-use super::registry::{BrokerRegistry, DESCRIBE_TIMEOUT, RegisterError};
+use super::registry::{BrokerRegistry, DESCRIBE_TIMEOUT, QUEUE_LENGTH, RegisterError};
 use super::scripted::{Received, Responder, ScriptedBroker};
 use crate::requester::{Ancestor, Requester};
 
 const LONG: Duration = Duration::from_secs(5);
 const SHORT: Duration = Duration::from_millis(300);
+const SLACK: Duration = Duration::from_millis(150);
 const PIN: &[u8] = b"123456";
+const PROMPT_MESSAGE_TAG: u8 = 2;
+const NOTICE_KIND_TAG: u8 = 4;
+const NO_DEVICE_KIND_TAG: u8 = 3;
 
 fn soon(duration: Duration) -> Instant {
     Instant::now() + duration
@@ -169,16 +176,23 @@ fn broker_messages_round_trip_and_reject_damage() {
 
 #[test]
 fn limits_are_enforced() {
-    let long_text = "x".repeat(MAXIMUM_TEXT_LENGTH + 1);
-    let mut long_comment = prompt(PromptKind::Touch);
-    long_comment.key.comment = long_text;
-    let encoded = DaemonMessage::Prompt(Box::new(long_comment)).encode();
-    assert!(DaemonMessage::decode(&encoded).is_err());
+    let mut long_notice = vec![PROMPT_MESSAGE_TAG, 0, 0, 0, 1, NOTICE_KIND_TAG];
+    long_notice.put_str(&"x".repeat(MAXIMUM_TEXT_LENGTH + 1));
+    assert!(DaemonMessage::decode(&long_notice).is_err());
 
-    let mut many = prompt(PromptKind::Touch);
-    many.requester.argv = vec![String::new(); MAXIMUM_LIST_LENGTH + 1];
-    let encoded = DaemonMessage::Prompt(Box::new(many)).encode();
-    assert!(DaemonMessage::decode(&encoded).is_err());
+    let mut labels = vec![PROMPT_MESSAGE_TAG, 0, 0, 0, 1, NO_DEVICE_KIND_TAG];
+    labels.put_u32(u32::try_from(MAXIMUM_LIST_LENGTH + 1).unwrap());
+    labels.extend(std::iter::repeat_n([0; 4], MAXIMUM_LIST_LENGTH + 1).flatten());
+    assert!(DaemonMessage::decode(&labels).is_err());
+
+    let mut long_labels = vec![PROMPT_MESSAGE_TAG, 0, 0, 0, 1, NO_DEVICE_KIND_TAG];
+    let label = "x".repeat(MAXIMUM_TEXT_LENGTH);
+    let label_count = MAXIMUM_LIST_TEXT_LENGTH / MAXIMUM_TEXT_LENGTH + 1;
+    long_labels.put_u32(u32::try_from(label_count).unwrap());
+    for _ in 0..label_count {
+        long_labels.put_str(&label);
+    }
+    assert!(DaemonMessage::decode(&long_labels).is_err());
 
     let long_pin = BrokerMessage::Answer {
         id: 1,
@@ -494,8 +508,145 @@ fn answers_with_other_ids_or_kinds_are_not_taken() {
             tty_ok: false,
         }))
         .unwrap();
-    assert_eq!(pending.wait(soon(LONG)), Answer::Unavailable);
+    let mut pending = pending;
+    thread::sleep(SHORT);
+    assert_eq!(pending.try_answer(), None);
+    scripted
+        .send(&BrokerMessage::Answer {
+            id,
+            answer: Answer::Approved,
+        })
+        .unwrap();
+    assert_eq!(pending.wait(soon(LONG)), Answer::Approved);
     assert!(registry.is_registered());
+}
+
+#[test]
+fn an_answer_does_not_end_a_describe() {
+    let registry = BrokerRegistry::new();
+    let responder: Responder = Box::new(|received: &Received| match &received.message {
+        DaemonMessage::Describe { id } => vec![BrokerMessage::Answer {
+            id: *id,
+            answer: Answer::Approved,
+        }],
+        _ => Vec::new(),
+    });
+    let _scripted = connect(&registry, responder);
+    let file = File::open("/proc/self/stat").unwrap();
+    let start = Instant::now();
+    assert_eq!(registry.describe(file.as_fd(), soon(LONG)), None);
+    assert!(start.elapsed() >= DESCRIBE_TIMEOUT);
+}
+
+fn oversized_requester() -> Requester {
+    Requester {
+        comm: "c".repeat(MAXIMUM_FRAME_LENGTH),
+        argv: vec!["\u{e9}".repeat(MAXIMUM_FRAME_LENGTH); MAXIMUM_LIST_LENGTH * 2],
+        ancestors: vec![
+            Ancestor {
+                pid: 1,
+                comm: "a".repeat(MAXIMUM_FRAME_LENGTH),
+            };
+            MAXIMUM_LIST_LENGTH * 2
+        ],
+        tty: Some("t".repeat(MAXIMUM_FRAME_LENGTH)),
+        ..requester()
+    }
+}
+
+#[test]
+fn the_encoder_keeps_prompts_inside_the_limits() {
+    let mut oversized = prompt(PromptKind::NoDevice {
+        labels: vec!["l".repeat(MAXIMUM_FRAME_LENGTH); MAXIMUM_LIST_LENGTH * 2],
+    });
+    oversized.requester = oversized_requester();
+    oversized.key.comment = "k".repeat(MAXIMUM_FRAME_LENGTH);
+    oversized.forwarded_via = vec!["f".repeat(MAXIMUM_FRAME_LENGTH); MAXIMUM_LIST_LENGTH * 2];
+    let encoded = DaemonMessage::Prompt(Box::new(oversized)).encode();
+    assert!(encoded.len() <= MAXIMUM_FRAME_LENGTH);
+    let DaemonMessage::Prompt(decoded) = DaemonMessage::decode(&encoded).unwrap() else {
+        panic!("the message is not a prompt");
+    };
+    assert!(decoded.key.comment.ends_with(TRUNCATION_MARK));
+    assert!(decoded.key.comment.len() <= MAXIMUM_TEXT_LENGTH);
+    assert!(decoded.requester.argv[0].ends_with(TRUNCATION_MARK));
+    assert!(decoded.requester.argv[0].starts_with('\u{e9}'));
+    let argv_length: usize = decoded.requester.argv.iter().map(String::len).sum();
+    assert!(argv_length <= MAXIMUM_LIST_TEXT_LENGTH);
+    assert_ne!(decoded.requester.ancestors.len(), 0);
+
+    let mut many = prompt(PromptKind::Touch);
+    many.requester.argv = vec![String::new(); MAXIMUM_LIST_LENGTH + 1];
+    let encoded = DaemonMessage::Prompt(Box::new(many)).encode();
+    let DaemonMessage::Prompt(decoded) = DaemonMessage::decode(&encoded).unwrap() else {
+        panic!("the message is not a prompt");
+    };
+    assert_eq!(decoded.requester.argv.len(), MAXIMUM_LIST_LENGTH);
+}
+
+#[test]
+fn an_oversized_prompt_keeps_the_broker() {
+    let registry = BrokerRegistry::new();
+    let _scripted = connect(&registry, answering(Answer::Approved));
+    let other = registry.open_prompt(prompt(PromptKind::Touch));
+    let mut oversized = prompt(PromptKind::Touch);
+    oversized.requester = oversized_requester();
+    assert_eq!(registry.prompt(oversized, soon(LONG)), Answer::Approved);
+    assert!(registry.is_registered());
+    assert_eq!(other.wait(soon(LONG)), Answer::Approved);
+}
+
+fn stalled_broker(registry: &Arc<BrokerRegistry>) -> UnixStream {
+    let (daemon, mut broker) = UnixStream::pair().unwrap();
+    let hello = BrokerMessage::Hello {
+        version: PROTOCOL_VERSION,
+    };
+    write_frame(&mut broker, &hello.encode()).unwrap();
+    registry.register(daemon, soon(LONG)).unwrap();
+    let mut filler = prompt(PromptKind::Touch);
+    filler.requester = oversized_requester();
+    for _ in 0..QUEUE_LENGTH * 2 {
+        drop(registry.open_prompt(filler.clone()));
+    }
+    broker
+}
+
+#[test]
+fn a_stalled_broker_does_not_hold_back_the_deadlines() {
+    let registry = BrokerRegistry::new();
+    let _broker = stalled_broker(&registry);
+    let start = Instant::now();
+    let answer = registry.prompt(prompt(PromptKind::Touch), soon(SHORT));
+    assert!(matches!(answer, Answer::Cancelled | Answer::Unavailable));
+    assert!(start.elapsed() < SHORT + SLACK);
+    let file = File::open("/proc/self/stat").unwrap();
+    let start = Instant::now();
+    assert_eq!(registry.describe(file.as_fd(), soon(LONG)), None);
+    assert!(start.elapsed() < DESCRIBE_TIMEOUT + SLACK);
+}
+
+#[test]
+fn a_slow_hello_does_not_pass_the_deadline() {
+    let registry = BrokerRegistry::new();
+    let (daemon, mut broker) = UnixStream::pair().unwrap();
+    let hello = BrokerMessage::Hello {
+        version: PROTOCOL_VERSION,
+    };
+    let mut frame = Vec::new();
+    write_frame(&mut frame, &hello.encode()).unwrap();
+    let trickle = thread::spawn(move || {
+        for byte in frame {
+            if broker.write_all(&[byte]).is_err() {
+                break;
+            }
+            thread::sleep(SHORT / 4);
+        }
+    });
+    let start = Instant::now();
+    assert!(registry.register(daemon, soon(SHORT)).is_err());
+    assert!(start.elapsed() < SHORT + SLACK);
+    assert!(!registry.is_registered());
+    trickle.join().unwrap();
 }
 
 #[test]

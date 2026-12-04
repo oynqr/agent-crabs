@@ -7,7 +7,9 @@ use crate::wire::{FormatError, Reader, Result, Writer};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
-pub const MAXIMUM_TEXT_LENGTH: usize = 4096;
+pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
+pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
+pub const TRUNCATION_MARK: &str = "...";
 pub const MAXIMUM_PIN_LENGTH: usize = 255;
 
 const DAEMON_HELLO: u8 = 1;
@@ -136,8 +138,77 @@ pub enum BrokerMessage {
     Answer { id: u32, answer: Answer },
 }
 
+fn prefix_length(text: &str, limit: usize) -> usize {
+    (0..=limit.min(text.len()))
+        .rev()
+        .find(|&index| text.is_char_boundary(index))
+        .unwrap_or_default()
+}
+
+fn bounded_length(text: &str, limit: usize) -> usize {
+    if text.len() <= limit {
+        text.len()
+    } else {
+        prefix_length(text, limit.saturating_sub(TRUNCATION_MARK.len())) + TRUNCATION_MARK.len()
+    }
+}
+
+fn put_bounded_text(output: &mut Vec<u8>, text: &str, limit: usize) {
+    if text.len() <= limit {
+        output.put_str(text);
+        return;
+    }
+    let prefix = &text[..prefix_length(text, limit.saturating_sub(TRUNCATION_MARK.len()))];
+    let length = u32::try_from(prefix.len() + TRUNCATION_MARK.len())
+        .expect("a bounded prompt text is short");
+    output.put_u32(length);
+    output.put_bytes(prefix.as_bytes());
+    output.put_bytes(TRUNCATION_MARK.as_bytes());
+}
+
 fn put_text(output: &mut Vec<u8>, text: &str) {
-    output.put_str(text);
+    put_bounded_text(output, text, MAXIMUM_TEXT_LENGTH);
+}
+
+struct ListBudget {
+    remaining: usize,
+}
+
+impl ListBudget {
+    const fn new() -> Self {
+        Self {
+            remaining: MAXIMUM_LIST_TEXT_LENGTH,
+        }
+    }
+
+    fn limit(&self) -> usize {
+        self.remaining.min(MAXIMUM_TEXT_LENGTH)
+    }
+
+    fn take(&mut self, length: usize) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(length).ok_or(TOO_LONG)?;
+        Ok(())
+    }
+
+    fn put(&mut self, output: &mut Vec<u8>, text: &str) {
+        let limit = self.limit();
+        self.remaining -= bounded_length(text, limit);
+        put_bounded_text(output, text, limit);
+    }
+}
+
+fn list_count<'a>(texts: impl Iterator<Item = &'a str>) -> usize {
+    let mut budget = ListBudget::new();
+    texts
+        .take(MAXIMUM_LIST_LENGTH)
+        .take_while(|text| {
+            let fits = text.is_empty() || budget.limit() > TRUNCATION_MARK.len();
+            if fits {
+                budget.remaining -= bounded_length(text, budget.limit());
+            }
+            fits
+        })
+        .count()
 }
 
 fn put_optional_text(output: &mut Vec<u8>, text: Option<&str>) {
@@ -155,9 +226,11 @@ fn put_count(output: &mut Vec<u8>, count: usize) {
 }
 
 fn put_texts(output: &mut Vec<u8>, texts: &[String]) {
-    put_count(output, texts.len());
-    for text in texts {
-        put_text(output, text);
+    let count = list_count(texts.iter().map(String::as_str));
+    put_count(output, count);
+    let mut budget = ListBudget::new();
+    for text in &texts[..count] {
+        budget.put(output, text);
     }
 }
 
@@ -176,10 +249,17 @@ fn put_requester(output: &mut Vec<u8>, requester: &Requester) {
     output.put_u32(requester.uid);
     put_text(output, &requester.comm);
     put_texts(output, &requester.argv);
-    put_count(output, requester.ancestors.len());
-    for ancestor in &requester.ancestors {
+    let count = list_count(
+        requester
+            .ancestors
+            .iter()
+            .map(|ancestor| ancestor.comm.as_str()),
+    );
+    put_count(output, count);
+    let mut budget = ListBudget::new();
+    for ancestor in &requester.ancestors[..count] {
         output.put_u32(ancestor.pid);
-        put_text(output, &ancestor.comm);
+        budget.put(output, &ancestor.comm);
     }
     put_optional_text(output, requester.tty.as_deref());
 }
@@ -255,8 +335,17 @@ fn count(reader: &mut Reader<'_>) -> Result<usize> {
     Ok(count)
 }
 
+fn listed_text(reader: &mut Reader<'_>, budget: &mut ListBudget) -> Result<String> {
+    let text = text(reader)?;
+    budget.take(text.len())?;
+    Ok(text)
+}
+
 fn texts(reader: &mut Reader<'_>) -> Result<Vec<String>> {
-    (0..count(reader)?).map(|_| text(reader)).collect()
+    let mut budget = ListBudget::new();
+    (0..count(reader)?)
+        .map(|_| listed_text(reader, &mut budget))
+        .collect()
 }
 
 fn key(reader: &mut Reader<'_>) -> Result<KeyDescription> {
@@ -272,11 +361,12 @@ fn requester(reader: &mut Reader<'_>) -> Result<Requester> {
     let uid = reader.u32()?;
     let comm = text(reader)?;
     let argv = texts(reader)?;
+    let mut budget = ListBudget::new();
     let ancestors = (0..count(reader)?)
         .map(|_| {
             Ok(Ancestor {
                 pid: reader.u32()?,
-                comm: text(reader)?,
+                comm: listed_text(reader, &mut budget)?,
             })
         })
         .collect::<Result<_>>()?;
