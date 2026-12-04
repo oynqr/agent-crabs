@@ -1,6 +1,7 @@
 pub mod armor;
 pub mod cli;
 pub mod composite;
+pub mod ctap;
 pub mod key;
 pub mod keyfile;
 pub mod openssh_key;

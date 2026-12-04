@@ -1,0 +1,241 @@
+use super::cbor::Value;
+use super::device::CtapError;
+
+pub const COMMAND_GET_INFO: u8 = 0x04;
+pub const AAGUID_LENGTH: usize = 16;
+const KEY_VERSIONS: u64 = 0x01;
+const KEY_EXTENSIONS: u64 = 0x02;
+const KEY_AAGUID: u64 = 0x03;
+const KEY_OPTIONS: u64 = 0x04;
+const KEY_MAXIMUM_MESSAGE_SIZE: u64 = 0x05;
+const KEY_PIN_PROTOCOLS: u64 = 0x06;
+const KEY_MAXIMUM_CREDENTIAL_COUNT: u64 = 0x07;
+const KEY_MAXIMUM_CREDENTIAL_ID_LENGTH: u64 = 0x08;
+const KEY_FIRMWARE_VERSION: u64 = 0x0e;
+const DEFAULT_MAXIMUM_MESSAGE_SIZE: u64 = 1024;
+const MAXIMUM_LIST_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionState {
+    #[default]
+    Unsupported,
+    Disabled,
+    Enabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Info {
+    pub versions: Vec<String>,
+    pub extensions: Vec<String>,
+    pub aaguid: [u8; AAGUID_LENGTH],
+    pub client_pin: OptionState,
+    pub user_verification: OptionState,
+    pub always_uv: OptionState,
+    pub credential_protect: bool,
+    pub authenticator_selection: bool,
+    pub maximum_message_size: u64,
+    pub pin_protocols: Vec<u64>,
+    pub maximum_credential_count: Option<u64>,
+    pub maximum_credential_id_length: Option<u64>,
+    pub firmware_version: Option<u64>,
+}
+
+const VERSION_FIDO_2_1: &str = "FIDO_2_1";
+const VERSION_FIDO_2_2: &str = "FIDO_2_2";
+pub const EXTENSION_HMAC_SECRET: &str = "hmac-secret";
+pub const EXTENSION_HMAC_SECRET_MC: &str = "hmac-secret-mc";
+pub const EXTENSION_CRED_PROTECT: &str = "credProtect";
+
+fn texts(value: Option<&Value>, field: &'static str) -> Result<Vec<String>, CtapError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or(CtapError::Protocol(field))?;
+    if items.len() > MAXIMUM_LIST_ENTRIES {
+        return Err(CtapError::Protocol(field));
+    }
+    items
+        .iter()
+        .map(|item| {
+            item.as_text()
+                .map(str::to_owned)
+                .ok_or(CtapError::Protocol(field))
+        })
+        .collect()
+}
+
+fn option(options: Option<&Value>, name: &str) -> Result<OptionState, CtapError> {
+    match options.and_then(|options| options.get_text_key(name)) {
+        None => Ok(OptionState::Unsupported),
+        Some(Value::Bool(false)) => Ok(OptionState::Disabled),
+        Some(Value::Bool(true)) => Ok(OptionState::Enabled),
+        Some(_) => Err(CtapError::Protocol("an option is not a boolean")),
+    }
+}
+
+fn unsigned(value: Option<&Value>, field: &'static str) -> Result<Option<u64>, CtapError> {
+    value
+        .map(|value| value.as_unsigned().ok_or(CtapError::Protocol(field)))
+        .transpose()
+}
+
+impl Info {
+    pub fn parse(value: &Value) -> Result<Self, CtapError> {
+        if value.as_map().is_none() {
+            return Err(CtapError::Protocol("getInfo did not return a map"));
+        }
+        let versions = texts(
+            value.get_unsigned_key(KEY_VERSIONS),
+            "the versions are not valid",
+        )?;
+        if versions.is_empty() {
+            return Err(CtapError::Protocol("getInfo has no versions"));
+        }
+        let extensions = texts(
+            value.get_unsigned_key(KEY_EXTENSIONS),
+            "the extensions are not valid",
+        )?;
+        let aaguid = value
+            .get_unsigned_key(KEY_AAGUID)
+            .and_then(Value::as_bytes)
+            .and_then(|bytes| <[u8; AAGUID_LENGTH]>::try_from(bytes).ok())
+            .ok_or(CtapError::Protocol("the AAGUID is not valid"))?;
+        let options = value.get_unsigned_key(KEY_OPTIONS);
+        if options.is_some_and(|options| options.as_map().is_none()) {
+            return Err(CtapError::Protocol("the options are not a map"));
+        }
+        let pin_protocols = match value.get_unsigned_key(KEY_PIN_PROTOCOLS) {
+            None => Vec::new(),
+            Some(protocols) => protocols
+                .as_array()
+                .filter(|items| items.len() <= MAXIMUM_LIST_ENTRIES)
+                .ok_or(CtapError::Protocol("the PIN protocols are not valid"))?
+                .iter()
+                .map(|item| {
+                    item.as_unsigned()
+                        .ok_or(CtapError::Protocol("the PIN protocols are not valid"))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let newer = versions
+            .iter()
+            .any(|version| version == VERSION_FIDO_2_1 || version == VERSION_FIDO_2_2);
+        Ok(Self {
+            aaguid,
+            client_pin: option(options, "clientPin")?,
+            user_verification: option(options, "uv")?,
+            always_uv: option(options, "alwaysUv")?,
+            credential_protect: extensions.iter().any(|name| name == EXTENSION_CRED_PROTECT),
+            authenticator_selection: newer,
+            maximum_message_size: unsigned(
+                value.get_unsigned_key(KEY_MAXIMUM_MESSAGE_SIZE),
+                "the maximum message size is not valid",
+            )?
+            .unwrap_or(DEFAULT_MAXIMUM_MESSAGE_SIZE),
+            pin_protocols,
+            maximum_credential_count: unsigned(
+                value.get_unsigned_key(KEY_MAXIMUM_CREDENTIAL_COUNT),
+                "the maximum credential count is not valid",
+            )?,
+            maximum_credential_id_length: unsigned(
+                value.get_unsigned_key(KEY_MAXIMUM_CREDENTIAL_ID_LENGTH),
+                "the maximum credential ID length is not valid",
+            )?,
+            firmware_version: unsigned(
+                value.get_unsigned_key(KEY_FIRMWARE_VERSION),
+                "the firmware version is not valid",
+            )?,
+            versions,
+            extensions,
+        })
+    }
+
+    pub fn has_extension(&self, name: &str) -> bool {
+        self.extensions.iter().any(|extension| extension == name)
+    }
+
+    pub fn supports_hmac_secret(&self) -> bool {
+        self.has_extension(EXTENSION_HMAC_SECRET)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(items: &[&str]) -> Value {
+        Value::Array(items.iter().map(|item| Value::text(item)).collect())
+    }
+
+    fn example() -> Value {
+        Value::Map(vec![
+            (
+                Value::Unsigned(1),
+                texts(&["U2F_V2", "FIDO_2_0", "FIDO_2_1"]),
+            ),
+            (Value::Unsigned(2), texts(&["credProtect", "hmac-secret"])),
+            (Value::Unsigned(3), Value::Bytes(vec![7; 16])),
+            (
+                Value::Unsigned(4),
+                Value::Map(vec![
+                    (Value::text("rk"), Value::Bool(true)),
+                    (Value::text("clientPin"), Value::Bool(true)),
+                    (Value::text("alwaysUv"), Value::Bool(false)),
+                ]),
+            ),
+            (Value::Unsigned(5), Value::Unsigned(1200)),
+            (
+                Value::Unsigned(6),
+                Value::Array(vec![Value::Unsigned(2), Value::Unsigned(1)]),
+            ),
+            (Value::Unsigned(7), Value::Unsigned(8)),
+            (Value::Unsigned(8), Value::Unsigned(128)),
+        ])
+    }
+
+    #[test]
+    fn a_typical_response_is_parsed() {
+        let info = Info::parse(&example()).unwrap();
+        assert_eq!(info.aaguid, [7; 16]);
+        assert!(info.supports_hmac_secret());
+        assert!(info.credential_protect);
+        assert!(info.authenticator_selection);
+        assert_eq!(info.client_pin, OptionState::Enabled);
+        assert_eq!(info.always_uv, OptionState::Disabled);
+        assert_eq!(info.user_verification, OptionState::Unsupported);
+        assert_eq!(info.maximum_message_size, 1200);
+        assert_eq!(info.pin_protocols, [2, 1]);
+        assert_eq!(info.maximum_credential_count, Some(8));
+        assert_eq!(info.maximum_credential_id_length, Some(128));
+        assert_eq!(info.firmware_version, None);
+    }
+
+    #[test]
+    fn defaults_apply_to_missing_fields() {
+        let value = Value::Map(vec![
+            (Value::Unsigned(1), texts(&["FIDO_2_0"])),
+            (Value::Unsigned(3), Value::Bytes(vec![0; 16])),
+        ]);
+        let info = Info::parse(&value).unwrap();
+        assert!(!info.supports_hmac_secret());
+        assert!(!info.authenticator_selection);
+        assert_eq!(info.maximum_message_size, 1024);
+        assert_eq!(info.pin_protocols, Vec::<u64>::new());
+    }
+
+    #[test]
+    fn invalid_responses_are_rejected() {
+        let mut short_aaguid = example();
+        if let Value::Map(entries) = &mut short_aaguid {
+            entries[2].1 = Value::Bytes(vec![0; 15]);
+        }
+        assert!(Info::parse(&short_aaguid).is_err());
+        let mut bad_option = example();
+        if let Value::Map(entries) = &mut bad_option {
+            entries[3].1 = Value::Map(vec![(Value::text("clientPin"), Value::Unsigned(1))]);
+        }
+        assert!(Info::parse(&bad_option).is_err());
+        assert!(Info::parse(&Value::Map(Vec::new())).is_err());
+        assert!(Info::parse(&Value::Unsigned(0)).is_err());
+    }
+}
