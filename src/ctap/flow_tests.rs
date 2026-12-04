@@ -637,3 +637,28 @@ fn a_pin_without_assertion_permissions_is_not_planned() {
         Err(super::select::PlanError::PinNotPermitted)
     );
 }
+
+#[test]
+fn always_uv_keys_are_enrolled_with_verification() {
+    let protocol = PinProtocol::Two;
+    let mut device = open(Config {
+        always_uv: true,
+        ..protocol_config(protocol)
+    });
+    let info = get_info(&mut device, deadline()).unwrap();
+    assert!(super::select::enrollment_uv_required(&info, false));
+    assert_eq!(
+        super::select::enrollment_plan(&info, false),
+        Err(super::select::PlanError::NoUserVerification)
+    );
+    pin::set_pin(&mut device, protocol, PIN, deadline()).unwrap();
+    let info = get_info(&mut device, deadline()).unwrap();
+    assert_eq!(
+        super::select::enrollment_plan(&info, false),
+        Ok(super::select::UvPlan::Pin(protocol))
+    );
+    assert_eq!(
+        super::select::verification_plan(&info, true),
+        Ok(super::select::UvPlan::Pin(protocol))
+    );
+}

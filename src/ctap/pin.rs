@@ -19,7 +19,8 @@ use super::info::{Info, OptionState};
 pub const COMMAND_CLIENT_PIN: u8 = 0x06;
 pub const BLOCK_LENGTH: usize = 16;
 pub const KEY_LENGTH: usize = 32;
-pub const PIN_TOKEN_LENGTHS: [usize; 2] = [16, 32];
+pub const PROTOCOL_TWO_TOKEN_LENGTH: usize = 32;
+pub const MAXIMUM_PROTOCOL_ONE_TOKEN_LENGTH: usize = 64;
 pub const PIN_HASH_LENGTH: usize = 16;
 pub const PADDED_PIN_LENGTH: usize = 64;
 pub const MINIMUM_PIN_LENGTH: usize = 4;
@@ -435,7 +436,15 @@ fn read_token(response: Option<&Value>, agreement: &KeyAgreement) -> Result<PinT
         .and_then(Value::as_bytes)
         .ok_or(CtapError::Protocol("the response has no PIN token"))?;
     let token = agreement.shared_secret.decrypt(encrypted)?;
-    if !PIN_TOKEN_LENGTHS.contains(&token.len()) {
+    let valid_length = match agreement.shared_secret.protocol() {
+        PinProtocol::One => {
+            !token.is_empty()
+                && token.len().is_multiple_of(BLOCK_LENGTH)
+                && token.len() <= MAXIMUM_PROTOCOL_ONE_TOKEN_LENGTH
+        }
+        PinProtocol::Two => token.len() == PROTOCOL_TWO_TOKEN_LENGTH,
+    };
+    if !valid_length {
         return Err(CtapError::Protocol("the PIN token has a wrong length"));
     }
     Ok(PinToken {

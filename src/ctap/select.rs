@@ -333,10 +333,17 @@ pub fn verification_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanE
     Err(PlanError::NoUserVerification)
 }
 
+pub fn enrollment_uv_required(info: &Info, requested: bool) -> bool {
+    requested || info.always_uv == OptionState::Enabled
+}
+
 pub fn enrollment_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanError> {
     let token_required = info.client_pin == OptionState::Enabled
         && info.make_credential_uv_not_required != OptionState::Enabled;
-    verification_plan(info, uv_required || token_required)
+    verification_plan(
+        info,
+        enrollment_uv_required(info, uv_required) || token_required,
+    )
 }
 
 #[derive(Debug)]
