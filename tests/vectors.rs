@@ -1,6 +1,9 @@
+use std::fmt::Write as _;
+
 use agent_crabs::armor;
 use agent_crabs::composite::{CompositePublicKey, CompositeSeed};
 use agent_crabs::key::PublicKey;
+use agent_crabs::keyfile::{HmacSecretOutput, KeyFile, SaltSecret, WrapFlags};
 use agent_crabs::openssh_key::{self, PrivateKey};
 use agent_crabs::sshsig::Signature;
 use agent_crabs::wire::Writer as _;
@@ -17,6 +20,11 @@ const COMPOSITE_KEY: &str = include_str!("data/openssh/sshkey-mldsa44_ed25519_1"
 const COMPOSITE_PUBLIC: &str = include_str!("data/openssh/sshkey-mldsa44_ed25519_1.pub");
 const SK_SIGNATURE: &str = include_str!("data/openssh/sshsig-ed25519_sk.sig");
 const COMPOSITE_SIGNATURE: &str = include_str!("data/openssh/sshsig-mldsa44-ed25519.sig");
+const KEY_FILE_VECTOR: &str = include_str!("data/keyfile/vector-1");
+const VECTOR_SALT_SECRET_ID: &str = "7611dc7411d57395116c5d663853ee74";
+const VECTOR_HMAC_SECRET_SALT: &str =
+    "b4e403a844ec63bd58cbd26a1d4497502ae07a5639f53cae4a0d709e7f656ef3";
+const VECTOR_DEVICE_OUTPUT: [u8; 32] = [0x44; 32];
 const OPENSSH_MAGIC_LENGTH: usize = 15;
 const NONE_STRING_LENGTH: usize = 8;
 
@@ -242,4 +250,44 @@ fn comments_that_are_not_utf8_are_accepted() {
     assert!(file.comment.starts_with('\u{fffd}'));
     changed[position] = 0;
     assert!(openssh_key::parse(&armor::encode(&changed, KEY_LABEL)).is_err());
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+#[test]
+fn an_independently_written_key_file_decrypts() {
+    let file = KeyFile::from_armored(KEY_FILE_VECTOR).unwrap();
+    assert_eq!(file.to_armored(), KEY_FILE_VECTOR);
+    assert_eq!(file.comment(), "vector@agent-crabs");
+    let wrap = &file.wraps()[0];
+    assert_eq!(&*wrap.credential.credential_id, b"vector credential");
+    assert_eq!(wrap.credential.flags, WrapFlags::new(true, false));
+    assert_eq!(wrap.credential.aaguid, [0x33; 16]);
+    assert_eq!(&*wrap.credential.label, "Vector Key");
+    let salt_secret =
+        SaltSecret::from_bytes(&std::array::from_fn(|index| u8::try_from(index).unwrap()));
+    assert_eq!(hex(&salt_secret.id()), VECTOR_SALT_SECRET_ID);
+    assert_eq!(hex(file.salt_secret_id()), VECTOR_SALT_SECRET_ID);
+    let salt = file.salt(&salt_secret, 0).unwrap();
+    assert_eq!(hex(salt.as_bytes()), VECTOR_HMAC_SECRET_SALT);
+    let seed = file
+        .decrypt(0, &HmacSecretOutput::from_bytes(&VECTOR_DEVICE_OUTPUT))
+        .unwrap();
+    let PrivateKey::MlDsa44Ed25519(expected) =
+        openssh_key::parse(COMPOSITE_KEY).unwrap().private_key
+    else {
+        panic!("the OpenSSH vector is a composite key");
+    };
+    assert_eq!(seed.as_bytes(), expected.as_bytes());
+    let mut other_output = VECTOR_DEVICE_OUTPUT;
+    other_output[0] ^= 1;
+    assert!(
+        file.decrypt(0, &HmacSecretOutput::from_bytes(&other_output))
+            .is_err()
+    );
 }

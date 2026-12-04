@@ -92,7 +92,10 @@ impl fmt::Display for KeyFileError {
             Self::InvalidFlags => formatter.write_str("the security key flags are not valid"),
             Self::TooLong(field) => write!(formatter, "the {field} is too long"),
             Self::ControlCharacter(field) => {
-                write!(formatter, "the {field} contains a control character")
+                write!(
+                    formatter,
+                    "the {field} contains a control or invisible character"
+                )
             }
         }
     }
@@ -298,7 +301,7 @@ pub struct Credential {
 }
 
 impl Credential {
-    fn check(&self) -> Result<(), KeyFileError> {
+    pub fn check(&self) -> Result<(), KeyFileError> {
         check_fields(&self.rp_id, &self.credential_id, &self.label)?;
         if self.flags.is_valid() {
             Ok(())
@@ -320,9 +323,29 @@ fn check_fields(rp_id: &str, credential_id: &[u8], label: &str) -> Result<(), Ke
     check_text(label, MAXIMUM_LABEL_LENGTH, "security key label")
 }
 
+const HIDDEN_CHARACTERS: [(char, char); 10] = [
+    ('\u{00ad}', '\u{00ad}'),
+    ('\u{061c}', '\u{061c}'),
+    ('\u{180e}', '\u{180e}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{e0001}', '\u{e0001}'),
+    ('\u{e0020}', '\u{e007f}'),
+];
+
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || HIDDEN_CHARACTERS
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&character))
+}
+
 fn check_text(text: &str, maximum: usize, field: &'static str) -> Result<(), KeyFileError> {
     check_length(text.len(), maximum, field)?;
-    if text.chars().any(char::is_control) {
+    if text.chars().any(is_hidden) {
         return Err(KeyFileError::ControlCharacter(field));
     }
     Ok(())
@@ -507,7 +530,13 @@ impl KeyFile {
         Ok(dek)
     }
 
-    pub fn decrypt_seed(&self, dek: &Dek) -> Result<CompositeSeed, KeyFileError> {
+    fn open_payload(
+        &self,
+        dek: &Dek,
+    ) -> Result<Zeroizing<[u8; composite::SEED_LENGTH]>, KeyFileError> {
+        if dek.file_id != self.file_id {
+            return Err(KeyFileError::OtherFile);
+        }
         let (ciphertext, tag) = self.payload.split_at(composite::SEED_LENGTH);
         let mut seed = Zeroizing::new([0; composite::SEED_LENGTH]);
         seed.copy_from_slice(ciphertext);
@@ -519,7 +548,12 @@ impl KeyFile {
                 &Tag::try_from(tag).expect("the payload has a tag"),
             )
             .map_err(|_| KeyFileError::DecryptionFailed)?;
-        let seed = CompositeSeed::from_bytes(&seed);
+        Ok(seed)
+    }
+
+    pub fn decrypt_seed(&self, dek: &Dek) -> Result<CompositeSeed, KeyFileError> {
+        let opened = self.open_payload(dek)?;
+        let seed = CompositeSeed::from_bytes(&opened);
         if seed.public_key() == self.public_key {
             Ok(seed)
         } else {
@@ -551,9 +585,10 @@ impl KeyFile {
         if self.wraps.len() >= MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
         }
-        if file_id != self.file_id || dek.file_id != self.file_id {
+        if file_id != self.file_id {
             return Err(KeyFileError::OtherFile);
         }
+        self.open_payload(dek)?;
         credential.check()?;
         if self
             .wraps
@@ -1026,6 +1061,7 @@ mod tests {
         for (comment, error) in [
             (long_comment.as_str(), KeyFileError::TooLong("comment")),
             ("a\x1bb", KeyFileError::ControlCharacter("comment")),
+            ("a\u{200b}b", KeyFileError::ControlCharacter("comment")),
             ("", KeyFileError::NoSecurityKeys),
         ] {
             let new = NewKeyFile::new(&salt_secret).unwrap();
@@ -1038,6 +1074,8 @@ mod tests {
         long_label.label = "x".repeat(MAXIMUM_LABEL_LENGTH + 1).into();
         let mut control_label = credential(b"control");
         control_label.label = "a\nb".into();
+        let mut hidden_label = credential(b"hidden");
+        hidden_label.label = "a\u{202e}b".into();
         let mut foreign = credential(b"foreign");
         foreign.rp_id = "example.com".into();
         let mut inconsistent = credential(b"inconsistent");
@@ -1046,6 +1084,10 @@ mod tests {
             (long_label, KeyFileError::TooLong("security key label")),
             (
                 control_label,
+                KeyFileError::ControlCharacter("security key label"),
+            ),
+            (
+                hidden_label,
                 KeyFileError::ControlCharacter("security key label"),
             ),
             (foreign, KeyFileError::WrongRelyingParty),
