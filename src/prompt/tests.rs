@@ -41,6 +41,7 @@ fn requester() -> Requester {
         uid: 1000,
         comm: "ssh".into(),
         argv: vec!["ssh".into(), "host.example".into()],
+        arguments_truncated: false,
         ancestors: vec![Ancestor {
             pid: 4000,
             comm: "bash".into(),
@@ -587,6 +588,7 @@ fn the_encoder_keeps_prompts_inside_the_limits() {
     let argv_length: usize = decoded.requester.argv.iter().map(String::len).sum();
     assert!(argv_length <= MAXIMUM_LIST_TEXT_LENGTH);
     assert_ne!(decoded.requester.ancestors.len(), 0);
+    assert!(decoded.requester.arguments_truncated);
 
     let mut many = prompt(PromptKind::Touch);
     many.requester.argv = vec![String::new(); MAXIMUM_LIST_LENGTH + 1];
@@ -595,6 +597,21 @@ fn the_encoder_keeps_prompts_inside_the_limits() {
         panic!("the message is not a prompt");
     };
     assert_eq!(decoded.requester.argv.len(), MAXIMUM_LIST_LENGTH);
+    assert!(decoded.requester.arguments_truncated);
+
+    let mut marked = prompt(PromptKind::Touch);
+    marked.requester.arguments_truncated = true;
+    let encoded = DaemonMessage::Prompt(Box::new(marked.clone())).encode();
+    assert_eq!(
+        DaemonMessage::decode(&encoded).unwrap(),
+        DaemonMessage::Prompt(Box::new(marked))
+    );
+    let complete = prompt(PromptKind::Touch);
+    let encoded = DaemonMessage::Prompt(Box::new(complete.clone())).encode();
+    assert_eq!(
+        DaemonMessage::decode(&encoded).unwrap(),
+        DaemonMessage::Prompt(Box::new(complete))
+    );
 }
 
 #[test]

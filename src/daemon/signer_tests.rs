@@ -766,3 +766,46 @@ fn a_security_key_found_later_is_used_without_a_hotplug_event() {
     sign_with_late_device(Some(directory.clone()));
     std::fs::remove_dir(&directory).unwrap();
 }
+
+#[test]
+fn prompts_carry_the_requester_and_the_forwarding_chain() {
+    let device = soft(Config::default());
+    let key = sk_key(&device, SK_FLAGS_TOUCH, None);
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, silent());
+    let (client, _ours) = UnixStream::pair().unwrap();
+    let purpose = SignPurpose::Unknown;
+    let chain = vec!["SHA256:first".to_owned(), "SHA256:second".to_owned()];
+    let blob = setup
+        .signer
+        .sign(&SignRequest {
+            key: &key,
+            client: Some(client.as_fd()),
+            data: MESSAGE,
+            flags: 0,
+            purpose: &purpose,
+            peer: Peer {
+                pid: std::process::id(),
+                uid: 0,
+                gid: 0,
+            },
+            forwarded_via: chain.clone(),
+        })
+        .unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let prompts: Vec<_> = broker
+        .received()
+        .into_iter()
+        .filter_map(|message| match message {
+            DaemonMessage::Prompt(prompt) => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].forwarded_via, chain);
+    assert_eq!(prompts[0].requester.pid, std::process::id());
+    let own_comm = std::fs::read_to_string("/proc/self/comm").unwrap();
+    assert_eq!(prompts[0].requester.comm, own_comm.trim_end());
+    assert_ne!(prompts[0].requester.argv, Vec::<String>::new());
+}

@@ -128,6 +128,44 @@ fn pty() -> Pty {
     }
 }
 
+struct Holder(std::process::Child);
+
+impl Holder {
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn holder(pty: &Pty) -> Holder {
+    let terminal = tty::open(&pty.path).unwrap();
+    Holder(
+        Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::from(terminal))
+            .spawn()
+            .unwrap(),
+    )
+}
+
+fn held_prompt(kind: PromptKind, pty: &Pty, holder: &Holder, forwarded: bool) -> Prompt {
+    let mut prompt = test_prompt(kind, Some(pty.path.clone()), forwarded);
+    prompt.requester.pid = holder.pid();
+    prompt
+}
+
+fn assert_silent(master: &mut File) {
+    thread::sleep(SHORT);
+    let mut buffer = [0; 64];
+    assert!(master.read(&mut buffer).is_err());
+}
+
 fn type_later(master: &File, bytes: &'static [u8]) -> thread::JoinHandle<()> {
     let mut master = master.try_clone().unwrap();
     thread::spawn(move || {
@@ -236,6 +274,7 @@ fn test_prompt(kind: PromptKind, tty: Option<String>, forwarded: bool) -> Prompt
             uid: rustix::process::getuid().as_raw(),
             comm: "ssh\u{202e}".into(),
             argv: vec!["ssh".into(), "host.example".into()],
+            arguments_truncated: false,
             ancestors: Vec::new(),
             tty,
         },
@@ -298,12 +337,9 @@ fn describe_is_answered_while_a_prompt_is_shown() {
 #[test]
 fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     let mut pty = pty();
+    let holder = holder(&pty);
     let (registry, _thread) = connected(Arc::new(NoWindow));
-    let pending = registry.open_prompt(test_prompt(
-        PromptKind::Touch,
-        Some(pty.path.clone()),
-        false,
-    ));
+    let pending = registry.open_prompt(held_prompt(PromptKind::Touch, &pty, &holder, false));
     let text = read_available(&mut pty.master, |text| {
         text.contains("Touch the security key.")
     });
@@ -313,11 +349,7 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     drop(pending);
 
     let answer = registry.prompt(
-        test_prompt(
-            PromptKind::Pin { retries: Some(3) },
-            Some(pty.path.clone()),
-            true,
-        ),
+        held_prompt(PromptKind::Pin { retries: Some(3) }, &pty, &holder, true),
         soon(LONG),
     );
     assert_eq!(answer, Answer::Unavailable);
@@ -326,12 +358,28 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     assert!(text.contains("SHA256:jump"), "{text}");
 
     let answer = registry.prompt(
-        test_prompt(PromptKind::Confirm, Some(pty.path.clone()), false),
+        held_prompt(PromptKind::Confirm, &pty, &holder, false),
         soon(LONG),
     );
     assert_eq!(answer, Answer::Unavailable);
     let text = read_available(&mut pty.master, |text| text.contains("not possible"));
     assert!(text.contains("does not use this terminal"), "{text}");
+}
+
+#[test]
+fn a_terminal_that_the_requester_does_not_hold_is_not_used() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    assert!(tty::open_for(holder.pid(), &pty.path).is_ok());
+    assert!(tty::open_for(std::process::id(), &pty.path).is_err());
+    let (registry, _thread) = connected(Arc::new(NoWindow));
+    for kind in [PromptKind::Touch, PromptKind::Pin { retries: None }] {
+        let answer = registry.prompt(test_prompt(kind, Some(pty.path.clone()), false), soon(LONG));
+        assert_eq!(answer, Answer::Unavailable);
+    }
+    let (fallback, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    fallback.ticket_used(&ticket(Some(pty.path.clone())));
+    assert_silent(&mut pty.master);
 }
 
 #[test]
@@ -539,6 +587,10 @@ fn presenter(window: Arc<dyn Window>, notifier: Arc<dyn Notifier>) -> (Presenter
 
 fn ticket(tty: Option<String>) -> TicketUse {
     let prompt = test_prompt(PromptKind::Touch, tty, false);
+    held_ticket(prompt)
+}
+
+fn held_ticket(prompt: Prompt) -> TicketUse {
     TicketUse {
         key: prompt.key,
         requester: prompt.requester,
@@ -549,6 +601,7 @@ fn ticket(tty: Option<String>) -> TicketUse {
 #[test]
 fn a_ticket_use_is_a_notification_or_a_terminal_line() {
     let mut pty = pty();
+    let holder = holder(&pty);
     let notifier = Arc::new(CountingNotifier {
         accept: true,
         bodies: std::sync::Mutex::new(Vec::new()),
@@ -557,20 +610,29 @@ fn a_ticket_use_is_a_notification_or_a_terminal_line() {
         Arc::new(NoWindow),
         Arc::clone(&notifier) as Arc<dyn Notifier>,
     );
-    shown.ticket_used(&ticket(Some(pty.path.clone())));
+    shown.ticket_used(&held_ticket(held_prompt(
+        PromptKind::Touch,
+        &pty,
+        &holder,
+        false,
+    )));
     let bodies = notifier.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 1);
     assert!(bodies[0].contains("\"ssh\u{fffd}\""), "{}", bodies[0]);
     assert!(bodies[0].contains("namespace \"git\""), "{}", bodies[0]);
-    let mut buffer = [0; 64];
-    assert!(pty.master.read(&mut buffer).is_err());
+    assert_silent(&mut pty.master);
 
     let refusing = Arc::new(CountingNotifier {
         accept: false,
         bodies: std::sync::Mutex::new(Vec::new()),
     });
     let (fallback, _peer) = presenter(Arc::new(NoWindow), refusing);
-    fallback.ticket_used(&ticket(Some(pty.path.clone())));
+    fallback.ticket_used(&held_ticket(held_prompt(
+        PromptKind::Touch,
+        &pty,
+        &holder,
+        false,
+    )));
     let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
     assert!(
         text.contains("agent-crabs: the key \"alice@laptop\""),
@@ -581,13 +643,15 @@ fn a_ticket_use_is_a_notification_or_a_terminal_line() {
 #[test]
 fn a_pin_in_the_window_is_announced_on_the_terminal() {
     let mut pty = pty();
+    let holder = holder(&pty);
     let window = Arc::new(BlockingWindow {
         shown: AtomicBool::new(false),
     });
     let (registry, _thread) = connected(Arc::clone(&window) as Arc<dyn Window>);
-    let pending = registry.open_prompt(test_prompt(
+    let pending = registry.open_prompt(held_prompt(
         PromptKind::Pin { retries: None },
-        Some(pty.path.clone()),
+        &pty,
+        &holder,
         false,
     ));
     let text = read_available(&mut pty.master, |text| text.contains(PIN_IN_WINDOW));

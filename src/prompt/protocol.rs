@@ -257,6 +257,9 @@ fn put_requester(output: &mut Vec<u8>, requester: &Requester) {
     output.put_u32(requester.uid);
     put_text(output, &requester.comm);
     put_texts(output, &requester.argv);
+    let all_arguments_sent =
+        list_count(requester.argv.iter().map(String::as_str)) == requester.argv.len();
+    put_bool(output, requester.arguments_truncated || !all_arguments_sent);
     let count = list_count(
         requester
             .ancestors
@@ -370,6 +373,7 @@ fn requester(reader: &mut Reader<'_>) -> Result<Requester> {
     let uid = reader.u32()?;
     let comm = text(reader)?;
     let argv = texts(reader)?;
+    let arguments_truncated = present(reader)?;
     let mut budget = ListBudget::new();
     let ancestors = (0..count(reader)?)
         .map(|_| {
@@ -385,6 +389,7 @@ fn requester(reader: &mut Reader<'_>) -> Result<Requester> {
         uid,
         comm,
         argv,
+        arguments_truncated,
         ancestors,
         tty,
     })

@@ -1,6 +1,4 @@
-use sha2::{Digest as _, Sha256};
-
-use crate::key::Fingerprint;
+use crate::hostkey::plain_fingerprint;
 use crate::prompt::Purpose;
 use crate::sshsig::SignedData;
 use crate::wire::{self, FormatError, Reader};
@@ -97,7 +95,7 @@ impl<'a> SignPurpose<'a> {
                 user: String::from_utf8_lossy(request.user).into_owned(),
                 host_key: request
                     .host_key
-                    .map(|blob| Fingerprint(Sha256::digest(blob).into()).to_string()),
+                    .map(|blob| plain_fingerprint(blob).to_string()),
             },
             Self::Signature(signed) => Purpose::Signature {
                 namespace: signed.namespace.to_owned(),

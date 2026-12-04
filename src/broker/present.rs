@@ -84,7 +84,7 @@ pub struct Presenter {
 
 fn tell_terminal(prompt: &Prompt, line: &str) {
     if let Some(path) = &prompt.requester.tty
-        && let Ok(terminal) = tty::open(path)
+        && let Ok(terminal) = tty::open_for(prompt.requester.pid, path)
     {
         let _ = tty::write_line(&terminal, line);
     }
@@ -135,7 +135,7 @@ impl Presenter {
         prompt: &Prompt,
         stopped: &dyn Fn() -> bool,
     ) -> Option<Answer> {
-        let Ok(terminal) = tty::open(path) else {
+        let Ok(terminal) = tty::open_for(prompt.requester.pid, path) else {
             return Some(self.without_terminal(prompt, stopped));
         };
         let request = tty::request_text(prompt);
@@ -185,7 +185,7 @@ impl Presenter {
         let Some(path) = &ticket.requester.tty else {
             return;
         };
-        let Ok(terminal) = tty::open(path) else {
+        let Ok(terminal) = tty::open_for(ticket.requester.pid, path) else {
             return;
         };
         let _ = tty::write_line(&terminal, &format!("{NAME}: {body}"));

@@ -1,8 +1,8 @@
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
+use super::tty;
 use crate::prompt::protocol::Description;
 use crate::requester::{ProcessStat, is_alive, tty_name};
 
@@ -46,12 +46,6 @@ pub fn environment_has_display(pid: u32) -> bool {
     })
 }
 
-pub fn terminal_is_ours(path: &str) -> bool {
-    let uid = rustix::process::getuid().as_raw();
-    fs::metadata(path)
-        .is_ok_and(|metadata| metadata.file_type().is_char_device() && metadata.uid() == uid)
-}
-
 pub fn describe(id: u32, pidfd: &OwnedFd) -> Description {
     let unknown = Description {
         id,
@@ -69,7 +63,7 @@ pub fn describe(id: u32, pidfd: &OwnedFd) -> Description {
     let tty_ok = ProcessStat::read(pid)
         .ok()
         .and_then(|stat| tty_name(stat.tty))
-        .is_some_and(|path| terminal_is_ours(&path));
+        .is_some_and(|path| tty::open_for(pid, &path).is_ok());
     if !is_alive(pidfd) {
         return unknown;
     }

@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
@@ -17,6 +17,7 @@ use crate::prompt::protocol::{MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose};
 use crate::requester::ProcessStat;
 
 pub const TERMINAL_PREFIXES: [&str; 2] = ["/dev/pts/", "/dev/tty"];
+pub const STANDARD_DESCRIPTORS: [u32; 3] = [0, 1, 2];
 pub const INPUT_SLICE: Duration = Duration::from_millis(100);
 const NAME: &str = "agent-crabs";
 const INTERRUPT: u8 = 0x03;
@@ -72,6 +73,22 @@ pub fn open(path: &str) -> io::Result<File> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the terminal does not belong to this user",
+        ));
+    }
+    Ok(terminal)
+}
+
+pub fn open_for(pid: u32, path: &str) -> io::Result<File> {
+    let terminal = open(path)?;
+    let metadata = terminal.metadata()?;
+    let held = STANDARD_DESCRIPTORS.iter().any(|descriptor| {
+        fs::metadata(format!("/proc/{pid}/fd/{descriptor}"))
+            .is_ok_and(|held| held.dev() == metadata.dev() && held.ino() == metadata.ino())
+    });
+    if !held {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the requesting program does not hold this terminal",
         ));
     }
     Ok(terminal)
@@ -240,6 +257,9 @@ pub fn request_text(prompt: &Prompt) -> String {
         let _ = write!(text, "\nCommand: \"{}\"", clean(command));
         for argument in requester.argv.iter().skip(1) {
             let _ = write!(text, " \"{}\"", clean(argument));
+        }
+        if requester.arguments_truncated {
+            text.push_str(" (the list of arguments is not complete)");
         }
     }
     if !prompt.forwarded_via.is_empty() {

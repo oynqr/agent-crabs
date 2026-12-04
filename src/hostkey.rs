@@ -78,6 +78,39 @@ pub struct HostKey {
     blob: Box<[u8]>,
     key: Plain,
     certificate_authority: Option<Box<[u8]>>,
+    fingerprint: Fingerprint,
+}
+
+fn plain_digest(base: &str, fields: &[u8]) -> Fingerprint {
+    let name_length = u32::try_from(base.len()).expect("an algorithm name is short");
+    Fingerprint(
+        Sha256::new()
+            .chain_update(name_length.to_be_bytes())
+            .chain_update(base.as_bytes())
+            .chain_update(fields)
+            .finalize()
+            .into(),
+    )
+}
+
+fn consumed(blob: &[u8], reader: &Reader<'_>) -> usize {
+    blob.len() - reader.remaining().len()
+}
+
+fn certificate_key_fields(blob: &[u8]) -> Option<(&str, &[u8])> {
+    let mut reader = Reader::new(blob);
+    let base = certificate_base(reader.str().ok()?)?;
+    reader.string().ok()?;
+    let start = consumed(blob, &reader);
+    read_plain(base, &mut reader, Role::Host).ok()?;
+    Some((base, &blob[start..consumed(blob, &reader)]))
+}
+
+pub fn plain_fingerprint(blob: &[u8]) -> Fingerprint {
+    certificate_key_fields(blob).map_or_else(
+        || Fingerprint(Sha256::digest(blob).into()),
+        |(base, fields)| plain_digest(base, fields),
+    )
 }
 
 fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
@@ -338,10 +371,13 @@ impl HostKey {
                 blob: blob.into(),
                 key,
                 certificate_authority: None,
+                fingerprint: Fingerprint(Sha256::digest(blob).into()),
             });
         };
         reader.string()?;
+        let fields_start = consumed(blob, &reader);
         let key = read_plain(base, &mut reader, Role::Host)?;
+        let fingerprint = plain_digest(base, &blob[fields_start..consumed(blob, &reader)]);
         read_u64(&mut reader)?;
         let certificate_type = reader.u32()?;
         if ![USER_CERTIFICATE, HOST_CERTIFICATE].contains(&certificate_type) {
@@ -357,7 +393,7 @@ impl HostKey {
         check_options(reader.string()?)?;
         reader.string()?;
         let authority_blob = reader.string()?;
-        let signed_length = blob.len() - reader.remaining().len();
+        let signed_length = consumed(blob, &reader);
         let signature = reader.string()?;
         reader.finish()?;
         let authority = parse_authority(authority_blob)?;
@@ -368,6 +404,7 @@ impl HostKey {
             blob: blob.into(),
             key,
             certificate_authority: Some(authority_blob.into()),
+            fingerprint,
         })
     }
 
@@ -379,8 +416,8 @@ impl HostKey {
         self.certificate_authority.as_deref()
     }
 
-    pub fn fingerprint(&self) -> Fingerprint {
-        Fingerprint(Sha256::digest(&self.blob).into())
+    pub const fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
     }
 
     pub fn verify(

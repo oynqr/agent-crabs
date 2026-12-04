@@ -1,7 +1,5 @@
 use std::fmt;
 
-use sha2::{Digest as _, Sha256};
-
 use crate::hostkey::HostKey;
 use crate::key::Fingerprint;
 use crate::wire::{FormatError, Reader};
@@ -52,10 +50,13 @@ pub struct SessionBind {
     record: Box<[u8]>,
     session_id_length: u8,
     forwarded: bool,
+    fingerprint: Fingerprint,
 }
 
 impl SessionBind {
-    fn new(session_id: &[u8], host_key: &[u8], forwarded: bool) -> Result<Self, BindError> {
+    fn new(session_id: &[u8], host_key: &HostKey, forwarded: bool) -> Result<Self, BindError> {
+        let fingerprint = host_key.fingerprint();
+        let host_key = host_key.blob();
         let session_id_length =
             u8::try_from(session_id.len()).map_err(|_| BindError::SessionIdTooLong)?;
         let mut record = Vec::with_capacity(session_id.len() + host_key.len());
@@ -65,6 +66,7 @@ impl SessionBind {
             record: record.into_boxed_slice(),
             session_id_length,
             forwarded,
+            fingerprint,
         })
     }
 
@@ -79,6 +81,20 @@ impl SessionBind {
     pub const fn forwarded(&self) -> bool {
         self.forwarded
     }
+
+    pub const fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
+    }
+}
+
+fn forwarded_flag(contents: &[u8]) -> Option<bool> {
+    let mut reader = Reader::new(contents);
+    reader.string().ok()?;
+    reader.string().ok()?;
+    reader.string().ok()?;
+    let forwarded = reader.u8().ok()? != 0;
+    reader.finish().ok()?;
+    Some(forwarded)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +109,7 @@ pub struct Session {
     bind_attempted: bool,
     bind_failed: bool,
     forwarding_seen: bool,
+    unverified_hops: Vec<u8>,
 }
 
 impl Session {
@@ -113,23 +130,41 @@ impl Session {
     }
 
     pub fn forwarding_chain(&self) -> Vec<String> {
-        let mut chain: Vec<String> = self
-            .binds
-            .iter()
-            .filter(|bind| bind.forwarded)
-            .map(|bind| Fingerprint(Sha256::digest(bind.host_key()).into()).to_string())
-            .collect();
-        if self.bind_failed {
-            chain.push(UNVERIFIED_HOST.into());
+        let mut chain = Vec::new();
+        let mut unverified = self.unverified_hops.iter().peekable();
+        for (position, bind) in self.binds.iter().filter(|bind| bind.forwarded).enumerate() {
+            while unverified
+                .next_if(|hop| usize::from(**hop) == position)
+                .is_some()
+            {
+                chain.push(UNVERIFIED_HOST.to_owned());
+            }
+            chain.push(bind.fingerprint.to_string());
         }
+        chain.extend(unverified.map(|_| UNVERIFIED_HOST.to_owned()));
         chain
+    }
+
+    fn record_failure(&mut self, contents: &[u8]) {
+        self.bind_failed = true;
+        if forwarded_flag(contents) == Some(false) {
+            return;
+        }
+        self.forwarding_seen = true;
+        let position = self.binds.iter().filter(|bind| bind.forwarded).count();
+        let position = u8::try_from(position).unwrap_or(u8::MAX);
+        if self.unverified_hops.last() != Some(&position)
+            && self.unverified_hops.len() < MAXIMUM_SESSION_BINDS
+        {
+            self.unverified_hops.push(position);
+        }
     }
 
     pub fn bind(&mut self, contents: &[u8]) -> Result<(BindOutcome, HostKey), BindError> {
         self.bind_attempted = true;
         let result = self.try_bind(contents);
         if result.is_err() {
-            self.bind_failed = true;
+            self.record_failure(contents);
         }
         result
     }
@@ -166,7 +201,7 @@ impl Session {
             return Err(BindError::TooMany);
         }
         self.binds
-            .push(SessionBind::new(session_id, host_key.blob(), forwarded)?);
+            .push(SessionBind::new(session_id, &host_key, forwarded)?);
         Ok((BindOutcome::Recorded, host_key))
     }
 }

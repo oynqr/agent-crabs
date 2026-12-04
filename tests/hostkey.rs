@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use agent_crabs::hostkey::HostKey;
+use agent_crabs::hostkey::{HostKey, plain_fingerprint};
 use base64ct::{Base64, Encoding as _};
 
 struct Directory(PathBuf);
@@ -126,5 +126,53 @@ fn rsa_certificate_signatures_use_sha2() {
     assert!(HostKey::parse(&certificate).is_ok());
     if let Some(certificate) = certify(&directory, &authority, &host, "sha1", Some("ssh-rsa")) {
         assert!(HostKey::parse(&certificate).is_err());
+    }
+}
+
+fn openssh_fingerprint(path: &Path) -> String {
+    let output = Command::new("ssh-keygen")
+        .args(["-l", "-E", "sha256", "-f", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn certificates_have_the_fingerprint_of_their_plain_key() {
+    let directory = Directory::new("fingerprints");
+    let authority = generate(&directory, "authority", &["-t", "ed25519"]);
+    for (name, arguments) in KEY_TYPES {
+        let host = generate(&directory, name, arguments);
+        let expected = openssh_fingerprint(&host.with_extension("pub"));
+        let plain = blob(&host.with_extension("pub"));
+        assert_eq!(
+            HostKey::parse(&plain).unwrap().fingerprint().to_string(),
+            expected,
+            "{name}"
+        );
+        let certificate_name = format!("{name}-certified");
+        let certificate = certify(&directory, &authority, &host, &certificate_name, None).unwrap();
+        let certificate_path = directory.path(&format!("{certificate_name}-cert.pub"));
+        assert_eq!(openssh_fingerprint(&certificate_path), expected, "{name}");
+        assert_eq!(
+            HostKey::parse(&certificate)
+                .unwrap()
+                .fingerprint()
+                .to_string(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            plain_fingerprint(&certificate).to_string(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(plain_fingerprint(&plain).to_string(), expected, "{name}");
     }
 }

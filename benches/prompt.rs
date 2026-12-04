@@ -31,6 +31,7 @@ fn prompt() -> Prompt {
                 "commit".into(),
                 "-S".into(),
             ],
+            arguments_truncated: false,
             ancestors: vec![
                 Ancestor {
                     pid: 4000,

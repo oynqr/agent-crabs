@@ -1056,3 +1056,63 @@ fn vendor_extensions_are_refused_on_bound_connections() {
     assert!(failed.bind(&[1]).is_err());
     assert!(!daemon.vendor_extension_permitted(root, &failed));
 }
+
+#[test]
+fn failed_binds_keep_their_place_in_the_forwarding_chain() {
+    let fingerprint = |seed: &[u8; 32]| {
+        PublicKey::Ed25519(host_key(seed).verifying_key().to_bytes())
+            .fingerprint()
+            .to_string()
+    };
+    let forge = |mut contents: Vec<u8>| {
+        let signature_byte = contents.len() - 2;
+        contents[signature_byte] ^= 1;
+        contents
+    };
+
+    let mut local = Session::default();
+    let unverified_destination = forge(bind_contents(&HOST_SEED, b"local", false));
+    assert_eq!(
+        local.bind(&unverified_destination).err(),
+        Some(BindError::Signature)
+    );
+    assert!(local.bind_failed());
+    assert_eq!(local.forwarding_chain(), Vec::<String>::new());
+
+    let mut middle = Session::default();
+    middle
+        .bind(&bind_contents(&HOST_SEED, b"first", true))
+        .unwrap();
+    assert!(
+        middle
+            .bind(&forge(bind_contents(&OTHER_HOST_SEED, b"bad", true)))
+            .is_err()
+    );
+    assert!(middle.bind(&[0]).is_err());
+    middle
+        .bind(&bind_contents(&OTHER_HOST_SEED, b"second", true))
+        .unwrap();
+    assert!(
+        middle
+            .bind(&forge(bind_contents(&HOST_SEED, b"target", false)))
+            .is_err()
+    );
+    assert_eq!(
+        middle.forwarding_chain(),
+        [
+            fingerprint(&HOST_SEED),
+            UNVERIFIED_HOST.to_owned(),
+            fingerprint(&OTHER_HOST_SEED),
+        ]
+    );
+
+    let mut first = Session::default();
+    assert!(first.bind(&[1, 2, 3]).is_err());
+    first
+        .bind(&bind_contents(&HOST_SEED, b"after", true))
+        .unwrap();
+    assert_eq!(
+        first.forwarding_chain(),
+        [UNVERIFIED_HOST.to_owned(), fingerprint(&HOST_SEED)]
+    );
+}
