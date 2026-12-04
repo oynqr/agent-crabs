@@ -1,4 +1,5 @@
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
@@ -91,8 +92,8 @@ impl FidoManager {
         let (jobs, receiver) = mpsc::channel::<(Instant, Job)>();
         thread::Builder::new().name("fido".into()).spawn(move || {
             while let Ok((deadline, job)) = receiver.recv() {
-                if Instant::now() < deadline {
-                    job();
+                if Instant::now() < deadline && catch_unwind(AssertUnwindSafe(job)).is_err() {
+                    log::error(format_args!("a security key operation failed unexpectedly"));
                 }
             }
         })?;

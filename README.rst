@@ -37,11 +37,11 @@ Commands
 
   ``--touch-timeout <seconds>``
     Wait this number of seconds for a touch on the security key. The default
-    is 30.
+    is 30. The maximum is 3600.
 
   ``--device-wait <seconds>``
     Wait this number of seconds for a security key that is not connected.
-    The default is 0.
+    The default is 0. The maximum is 3600.
 
   ``--log-level <level>``
     Write only the messages of this level or of a higher level: error,

@@ -1,15 +1,17 @@
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
-use super::keys::{KeySource, LoadedKey, StoredKey};
+use super::keys::{KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
 use super::server::{SignRequest, Signer};
 use super::signer::{FidoSigner, SignerConfig};
 use crate::agent::SignPurpose;
 use crate::composite::CompositeSeed;
+use crate::ctap::cbor::Value;
 use crate::ctap::credential::{self, GetAssertion, MakeCredential, Verification};
 use crate::ctap::emulator::Config;
 use crate::ctap::hid::Packet;
@@ -308,4 +310,224 @@ fn a_second_security_key_is_found() {
     let _broker = connect(&setup.registry, silent());
     let blob = sign(&setup.signer, &key).unwrap();
     key.public_key.verify(MESSAGE, &blob).unwrap();
+}
+
+const SK_APPLICATION: &str = "ssh:";
+const CBOR_INIT_COMMAND: u8 = 0x90;
+const GET_ASSERTION_COMMAND: u8 = 0x02;
+const INIT_COMMAND_OFFSET: usize = 4;
+const INIT_PAYLOAD_OFFSET: usize = 7;
+const CRED_PROTECT_UV_REQUIRED: u64 = 3;
+const SK_FLAGS_TOUCH: u8 = 0x01;
+const SK_FLAGS_TOUCH_AND_PIN: u8 = 0x05;
+const FAST_FAILURE: Duration = Duration::from_secs(3);
+
+struct TouchGate(SharedSoft);
+
+impl Transport for TouchGate {
+    fn send(&mut self, packet: &Packet) -> std::io::Result<()> {
+        if packet[INIT_COMMAND_OFFSET] == CBOR_INIT_COMMAND
+            && packet[INIT_PAYLOAD_OFFSET] == GET_ASSERTION_COMMAND
+        {
+            self.0.0.lock().unwrap().behaviour = Behaviour::WaitForTouch;
+        }
+        self.0.send(packet)
+    }
+
+    fn receive(&mut self, deadline: Instant) -> std::io::Result<Option<Packet>> {
+        self.0.receive(deadline)
+    }
+}
+
+struct GatedSource(SharedSoft);
+
+impl DeviceSource for GatedSource {
+    fn open(&self, deadline: Instant) -> Vec<Candidate> {
+        let transport: AnyTransport = Box::new(TouchGate(self.0.clone()));
+        open_candidate("gated".into(), transport, deadline)
+            .into_iter()
+            .collect()
+    }
+}
+
+fn with_pin(config: Config) -> SharedSoft {
+    let device = soft(config);
+    {
+        let mut opened = super::signer_tests::device(&device);
+        pin::set_pin(&mut opened, PinProtocol::Two, PIN, deadline()).unwrap();
+    }
+    device
+}
+
+fn sk_key(soft: &SharedSoft, flags: u8, cred_protect: Option<u64>) -> Arc<LoadedKey> {
+    let mut device = device(soft);
+    let created = credential::make_credential(
+        &mut device,
+        &MakeCredential {
+            rp_id: SK_APPLICATION,
+            user_name: "sk",
+            exclude: &[],
+            cred_protect,
+            verification: Verification::Presence,
+            hmac_secret_mc: None,
+        },
+        deadline(),
+        &mut NoObserver,
+    )
+    .unwrap();
+    let Some(Value::Bytes(x)) = created.public_key.get(&Value::Negative(1)) else {
+        panic!("the credential has no Ed25519 key");
+    };
+    Arc::new(LoadedKey {
+        stored: StoredKey::Sk(SkKey {
+            application: SK_APPLICATION.into(),
+            flags,
+            key_handle: created.credential_id.into(),
+        }),
+        public_key: PublicKey::SkEd25519 {
+            key: x.as_slice().try_into().unwrap(),
+            application: SK_APPLICATION.into(),
+        },
+        comment: "sk@test".into(),
+        source: KeySource::State,
+        path: PathBuf::new(),
+    })
+}
+
+fn pin_responder() -> Responder {
+    Box::new(|received: &Received| match &received.message {
+        DaemonMessage::Prompt(prompt) if matches!(prompt.kind, PromptKind::Pin { .. }) => {
+            vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: Answer::Pin(PIN.to_vec().into()),
+            }]
+        }
+        _ => Vec::new(),
+    })
+}
+
+fn setup_with(source: Arc<dyn DeviceSource>) -> Setup {
+    let registry = BrokerRegistry::new();
+    let signer = FidoSigner::new(
+        FidoManager::start().unwrap(),
+        source,
+        Arc::clone(&registry),
+        Arc::new(SaltSecret::from_bytes(&SALT)),
+        SignerConfig {
+            touch_timeout: TIMEOUT,
+            pin_timeout: TIMEOUT,
+            device_wait: Duration::ZERO,
+            probe_timeout: TIMEOUT,
+        },
+    );
+    Setup { signer, registry }
+}
+
+fn sign_for(
+    signer: &FidoSigner,
+    key: &Arc<LoadedKey>,
+    client: Option<&UnixStream>,
+) -> Option<Vec<u8>> {
+    let purpose = SignPurpose::Unknown;
+    signer.sign(&SignRequest {
+        key,
+        client: client.map(AsFd::as_fd),
+        data: MESSAGE,
+        flags: 0,
+        purpose: &purpose,
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+    })
+}
+
+#[test]
+fn sk_keys_sign_with_a_touch() {
+    let device = soft(Config::default());
+    let key = sk_key(&device, SK_FLAGS_TOUCH, None);
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, silent());
+    let blob = sign(&setup.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(prompt_kinds(&broker), ["Touch", "Close"]);
+}
+
+#[test]
+fn verify_required_sk_keys_sign_with_the_pin() {
+    let device = with_pin(Config::default());
+    let key = sk_key(
+        &device,
+        SK_FLAGS_TOUCH_AND_PIN,
+        Some(CRED_PROTECT_UV_REQUIRED),
+    );
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, pin_responder());
+    let blob = sign(&setup.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    let kinds = prompt_kinds(&broker);
+    assert!(kinds[0].starts_with("Pin"), "{kinds:?}");
+    assert!(kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
+}
+
+#[test]
+fn a_cancelled_prompt_stops_the_touch() {
+    let device = with_pin(Config::default());
+    let key = sk_key(
+        &device,
+        SK_FLAGS_TOUCH_AND_PIN,
+        Some(CRED_PROTECT_UV_REQUIRED),
+    );
+    let setup = setup_with(Arc::new(GatedSource(device)));
+    let responder: Responder = Box::new(|received: &Received| match &received.message {
+        DaemonMessage::Prompt(prompt) => match prompt.kind {
+            PromptKind::Pin { .. } => vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: Answer::Pin(PIN.to_vec().into()),
+            }],
+            PromptKind::Touch => vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: Answer::Cancelled,
+            }],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    });
+    let _broker = connect(&setup.registry, responder);
+    let start = Instant::now();
+    assert!(sign(&setup.signer, &key).is_none());
+    assert!(start.elapsed() < FAST_FAILURE);
+}
+
+#[test]
+fn a_client_that_hangs_up_stops_the_touch() {
+    let device = with_pin(Config::default());
+    let key = sk_key(
+        &device,
+        SK_FLAGS_TOUCH_AND_PIN,
+        Some(CRED_PROTECT_UV_REQUIRED),
+    );
+    let setup = setup_with(Arc::new(GatedSource(device)));
+    let (client, peer) = UnixStream::pair().unwrap();
+    let peer = Mutex::new(Some(peer));
+    let responder: Responder = Box::new(move |received: &Received| match &received.message {
+        DaemonMessage::Prompt(prompt) => match prompt.kind {
+            PromptKind::Pin { .. } => vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: Answer::Pin(PIN.to_vec().into()),
+            }],
+            PromptKind::Touch => {
+                drop(peer.lock().unwrap().take());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    });
+    let _broker = connect(&setup.registry, responder);
+    let start = Instant::now();
+    assert!(sign_for(&setup.signer, &key, Some(&client)).is_none());
+    assert!(start.elapsed() < FAST_FAILURE);
 }

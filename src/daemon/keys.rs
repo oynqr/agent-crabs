@@ -166,6 +166,11 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
     }
 }
 
+pub fn has_stored_keys(state: &Path) -> bool {
+    sorted_entries(&state.join(KEYS_DIRECTORY))
+        .is_ok_and(|entries| entries.iter().any(|(name, _)| name.ends_with(KEY_SUFFIX)))
+}
+
 pub fn has_declared_keys(credentials: &Path) -> bool {
     sorted_entries(credentials).is_ok_and(|entries| {
         entries.iter().any(|(name, _)| {

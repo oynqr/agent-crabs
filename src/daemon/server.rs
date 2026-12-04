@@ -25,6 +25,7 @@ use crate::prompt::{BrokerRegistry, DeadlineReader};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
 pub const EVICTION_MARGIN: usize = 16;
+pub const MINIMUM_IDLE_TIME: Duration = Duration::from_secs(1);
 pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAXIMUM_PENDING_BROKERS: usize = 4;
@@ -108,9 +109,13 @@ impl ConnectionTable {
 
     fn evict_oldest_idle(&self) -> bool {
         let mut entries = self.entries();
+        let now = Instant::now();
         let oldest = entries
             .iter_mut()
             .filter_map(|(_, activity)| activity.idle_since.map(|since| (since, activity)))
+            .filter(|(since, activity)| {
+                now.duration_since(*since) >= MINIMUM_IDLE_TIME && !has_input(&activity.stream)
+            })
             .min_by_key(|(since, _)| *since);
         let Some((_, activity)) = oldest else {
             return false;
@@ -119,6 +124,15 @@ impl ConnectionTable {
         let _ = activity.stream.shutdown(Shutdown::Both);
         true
     }
+}
+
+fn has_input(stream: &UnixStream) -> bool {
+    let mut descriptors = [PollFd::new(stream, PollFlags::IN)];
+    let now = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    poll(&mut descriptors, Some(&now)).map_or(true, |count| count > 0)
 }
 
 fn wait_readable(stream: &UnixStream) -> bool {
@@ -275,10 +289,8 @@ impl Daemon {
             return;
         }
         let slot = Slot::take(&self.connections, MAXIMUM_CONNECTIONS).or_else(|| {
-            self.table
-                .evict_oldest_idle()
-                .then(|| Slot::take_after_eviction(&self.connections))
-                .flatten()
+            let slot = Slot::take_after_eviction(&self.connections)?;
+            self.table.evict_oldest_idle().then_some(slot)
         });
         let Some(slot) = slot else {
             log::warning(format_args!(

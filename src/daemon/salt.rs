@@ -68,7 +68,7 @@ pub fn load(
     if !may_generate {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "there are declared keys but no salt secret; declare the salt secret of these keys",
+            "there are keys but no salt secret; restore or declare the salt secret of these keys",
         ));
     }
     let secret = SaltSecret::generate().map_err(|error| io::Error::other(error.to_string()))?;

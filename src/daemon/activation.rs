@@ -17,6 +17,7 @@ const PRIVATE_SOCKET_MODE: u32 = 0o600;
 
 #[derive(Debug)]
 pub enum ActivationError {
+    NoSockets,
     NoNames,
     OtherProcess,
     Names(String),
@@ -27,6 +28,10 @@ pub enum ActivationError {
 impl fmt::Display for ActivationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoSockets => write!(
+                formatter,
+                "systemd did not give sockets; give --agent-socket and --prompt-socket"
+            ),
             Self::NoNames => write!(
                 formatter,
                 "systemd did not give socket names in {NAMES_VARIABLE}"
@@ -100,7 +105,7 @@ fn take(
 }
 
 pub fn from_environment() -> Result<Listeners, ActivationError> {
-    let pid = env::var(PID_VARIABLE).map_err(|_| ActivationError::OtherProcess)?;
+    let pid = env::var(PID_VARIABLE).map_err(|_| ActivationError::NoSockets)?;
     if pid.parse::<u32>().ok() != Some(std::process::id()) {
         return Err(ActivationError::OtherProcess);
     }

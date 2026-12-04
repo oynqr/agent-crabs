@@ -1,7 +1,8 @@
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -33,6 +34,7 @@ pub const SK_USER_PRESENCE_REQUIRED: u8 = 0x01;
 pub const SK_USER_VERIFICATION_REQUIRED: u8 = 0x04;
 pub const MAXIMUM_PIN_ATTEMPTS: usize = 3;
 const WAIT_SLICE: Duration = Duration::from_millis(250);
+const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignerConfig {
@@ -65,7 +67,9 @@ pub enum SignError {
     NotShown,
     Declined,
     PinBlocked,
+    PinAuthBlocked,
     PinAttempts,
+    TimedOut,
     NoHmacSecret,
     NotPresent,
     NotVerified,
@@ -81,9 +85,12 @@ impl fmt::Display for SignError {
             Self::NoDevice => formatter.write_str("no connected security key has this key"),
             Self::NotShown => formatter.write_str("the prompt broker cannot show the request"),
             Self::Declined => formatter.write_str("the user cancelled the request"),
-            Self::PinBlocked => formatter.write_str(
-                "the PIN of the security key is blocked; remove and insert the security key",
+            Self::PinBlocked => formatter
+                .write_str("the PIN of the security key is blocked; reset the security key"),
+            Self::PinAuthBlocked => formatter.write_str(
+                "the security key refuses PINs for now; remove and insert the security key",
             ),
+            Self::TimedOut => formatter.write_str("the request did not end in time"),
             Self::PinAttempts => formatter.write_str("the PIN was wrong too many times"),
             Self::NoHmacSecret => formatter.write_str("the security key did not give a secret"),
             Self::NotPresent => formatter.write_str("the security key did not confirm a touch"),
@@ -182,7 +189,28 @@ impl Job {
     }
 
     fn soon(&self, duration: Duration) -> Instant {
-        self.deadline.min(Instant::now() + duration)
+        Instant::now()
+            .checked_add(duration)
+            .map_or(self.deadline, |soon| soon.min(self.deadline))
+    }
+
+    fn client_gone(&self) -> bool {
+        self.client.as_ref().is_some_and(client_gone)
+    }
+
+    fn answer(&self, pending: &mut PendingPrompt, deadline: Instant) -> Result<Answer, SignError> {
+        loop {
+            let slice = deadline.min(Instant::now() + WAIT_SLICE);
+            if let Some(answer) = pending.answer_before(slice) {
+                return Ok(answer);
+            }
+            if self.client_gone() {
+                return Err(SignError::Declined);
+            }
+            if Instant::now() >= deadline {
+                return Err(SignError::TimedOut);
+            }
+        }
     }
 
     fn open_prompt(&self, kind: PromptKind) -> Result<PendingPrompt, SignError> {
@@ -213,10 +241,13 @@ impl Job {
         };
         let wait_deadline = self.soon(self.config.device_wait);
         let mut waiting: Option<PendingPrompt> = None;
+        let mut changed = true;
         loop {
-            let probe_deadline = self.soon(self.config.probe_timeout);
-            if let Some(found) = locate(self.source.open(probe_deadline), probe_deadline) {
-                return Ok(found);
+            if changed {
+                let probe_deadline = self.soon(self.config.probe_timeout);
+                if let Some(found) = locate(self.source.open(probe_deadline), probe_deadline) {
+                    return Ok(found);
+                }
             }
             let Some(hotplug) = hotplug.as_ref().filter(|_| Instant::now() < wait_deadline) else {
                 let notice = match waiting.take() {
@@ -239,10 +270,10 @@ impl Job {
             {
                 return Err(SignError::Declined);
             }
-            if self.client.as_ref().is_some_and(client_gone) {
+            if self.client_gone() {
                 return Err(SignError::Declined);
             }
-            hotplug
+            changed = hotplug
                 .wait(wait_deadline.min(Instant::now() + WAIT_SLICE))
                 .map_err(CtapError::Io)?;
         }
@@ -264,9 +295,8 @@ impl Job {
             let kind = PromptKind::Pin {
                 retries: retries.map(|retries| u32::try_from(retries).unwrap_or(u32::MAX)),
             };
-            let answer = self
-                .registry
-                .prompt(self.prompt(kind), self.soon(self.config.pin_timeout));
+            let mut pending = self.open_prompt(kind)?;
+            let answer = self.answer(&mut pending, self.soon(self.config.pin_timeout))?;
             let pin = match answer {
                 Answer::Pin(pin) => pin,
                 Answer::Unavailable => return Err(SignError::NotShown),
@@ -289,8 +319,9 @@ impl Job {
             ) {
                 Ok(token) => return Ok((agreement, token)),
                 Err(CtapError::Status(STATUS_PIN_INVALID)) => {}
-                Err(CtapError::Status(STATUS_PIN_BLOCKED | STATUS_PIN_AUTH_BLOCKED)) => {
-                    return Err(SignError::PinBlocked);
+                Err(CtapError::Status(STATUS_PIN_BLOCKED)) => return Err(SignError::PinBlocked),
+                Err(CtapError::Status(STATUS_PIN_AUTH_BLOCKED)) => {
+                    return Err(SignError::PinAuthBlocked);
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -304,15 +335,36 @@ impl Job {
         {
             return Ok(candidate);
         }
-        let _selection = self.open_prompt(PromptKind::Touch)?;
+        let mut selection = self.open_prompt(PromptKind::Touch)?;
         let mut labels = Vec::with_capacity(candidates.len());
         let mut pairs = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             labels.push(candidate.label);
             pairs.push((candidate.device, candidate.info));
         }
-        let never = AtomicBool::new(false);
-        let index = select::touch_race(&mut pairs, self.soon(self.config.touch_timeout), &never)?;
+        let cancelled = AtomicBool::new(false);
+        let finished = AtomicBool::new(false);
+        let deadline = self.soon(self.config.touch_timeout);
+        let raced = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !finished.load(Ordering::SeqCst) {
+                    let declined = selection
+                        .answer_before(Instant::now() + CANCEL_CHECK_INTERVAL)
+                        .is_some_and(|answer| answer != Answer::Approved);
+                    if declined || self.client_gone() {
+                        cancelled.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            });
+            let raced = select::touch_race(&mut pairs, deadline, &cancelled);
+            finished.store(true, Ordering::SeqCst);
+            raced
+        });
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(SignError::Declined);
+        }
+        let index = raced?;
         let (device, info) = pairs.swap_remove(index);
         Ok(Candidate {
             label: labels.swap_remove(index),
@@ -431,10 +483,7 @@ impl Job {
         if pin_wraps.is_empty() {
             return None;
         }
-        remaining.retain(|candidate| {
-            candidate.info.client_pin == OptionState::Enabled
-                || candidate.info.user_verification == OptionState::Enabled
-        });
+        remaining.retain(can_verify_user);
         (!remaining.is_empty()).then_some(Located::PinProtected {
             candidates: remaining,
             wraps: pin_wraps,
@@ -471,9 +520,16 @@ impl Job {
         Ok(key::signature_blob(composite::ALGORITHM, &signature[..]))
     }
 
-    fn sign_sk(&self, sk: &SkKey, public_key: &PublicKey) -> Result<Vec<u8>, SignError> {
-        let labels = [self.template.key.comment.clone()];
-        let mut candidate = self.locate(&labels, |candidates, deadline| {
+    fn locate_sk(&self, sk: &SkKey, uv_required: bool) -> Result<Candidate, SignError> {
+        if uv_required {
+            let candidates = self.locate(&[], |candidates, _| {
+                let usable: Vec<Candidate> =
+                    candidates.into_iter().filter(can_verify_user).collect();
+                (!usable.is_empty()).then_some(usable)
+            })?;
+            return self.choose(candidates);
+        }
+        self.locate(&[], |candidates, deadline| {
             candidates.into_iter().find_map(|mut candidate| {
                 let found = select::find_credential(
                     &mut candidate.device,
@@ -485,12 +541,17 @@ impl Job {
                 );
                 matches!(found, Ok(Some(_))).then_some(candidate)
             })
-        })?;
+        })
+    }
+
+    fn sign_sk(&self, sk: &SkKey, public_key: &PublicKey) -> Result<Vec<u8>, SignError> {
+        let uv_required = sk.flags & SK_USER_VERIFICATION_REQUIRED != 0;
+        let mut candidate = self.locate_sk(sk, uv_required)?;
         let presence = sk.flags & SK_USER_PRESENCE_REQUIRED != 0;
-        let plan = if sk.flags & SK_USER_VERIFICATION_REQUIRED == 0 {
-            UvPlan::Presence
-        } else {
+        let plan = if uv_required {
             select::verification_plan(&candidate.info, true)?
+        } else {
+            UvPlan::Presence
         };
         let token = match plan {
             UvPlan::Pin(protocol) => {
@@ -504,7 +565,7 @@ impl Job {
             _ => Verification::Presence,
         };
         let client_data_hash: [u8; CLIENT_DATA_HASH_LENGTH] = Sha256::digest(&self.data).into();
-        let mut touch = if presence {
+        let mut touch = if presence || verification.verifies_user() {
             Some(self.open_prompt(PromptKind::Touch)?)
         } else {
             None
@@ -526,6 +587,7 @@ impl Job {
         ) {
             Ok(assertion) => assertion,
             Err(_) if observer.stopped => return Err(SignError::Declined),
+            Err(CtapError::Status(STATUS_NO_CREDENTIALS)) => return Err(SignError::NoDevice),
             Err(error) => return Err(error.into()),
         };
         if presence && !assertion.user_present() {
@@ -551,6 +613,9 @@ impl Job {
     }
 
     fn sign(&self) -> Result<Vec<u8>, SignError> {
+        if self.client_gone() {
+            return Err(SignError::Declined);
+        }
         match &self.key.stored {
             StoredKey::Composite(file) => self.sign_composite(file),
             StoredKey::Sk(sk) => self.sign_sk(sk, &self.key.public_key),
@@ -584,6 +649,11 @@ impl FidoSigner {
     }
 }
 
+fn can_verify_user(candidate: &Candidate) -> bool {
+    candidate.info.client_pin == OptionState::Enabled
+        || candidate.info.user_verification == OptionState::Enabled
+}
+
 const fn needs_prompt(key: &LoadedKey) -> bool {
     match &key.stored {
         StoredKey::Composite(_) => true,
@@ -603,7 +673,10 @@ impl Signer for FidoSigner {
             ));
             return None;
         }
-        let deadline = Instant::now() + self.config.request_timeout();
+        let Some(deadline) = Instant::now().checked_add(self.config.request_timeout()) else {
+            log::error(format_args!("the configured timeouts are too long"));
+            return None;
+        };
         let job = Job {
             source: Arc::clone(&self.source),
             registry: Arc::clone(&self.registry),

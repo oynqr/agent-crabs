@@ -22,17 +22,19 @@ Options:
   -V, --version  Show the version.
 
 Options of the daemon command:
-  --agent-socket <path>     Make the agent socket at this path.
-  --prompt-socket <path>    Make the prompt socket at this path.
-  --state-directory <path>  Keep the keys and the salt secret in this
-                            directory.
-  --touch-timeout <seconds> Wait this number of seconds for a touch on the
-                            security key. The default is 30.
-  --device-wait <seconds>   Wait this number of seconds for a security key
-                            that is not connected. The default is 0.
-  --log-level <level>       Write only the messages of this level or of a
-                            higher level: error, warning, notice, info or
-                            debug.
+  --agent-socket <path>      Make the agent socket at this path.
+  --prompt-socket <path>     Make the prompt socket at this path.
+  --state-directory <path>   Keep the keys and the salt secret in this
+                             directory.
+  --touch-timeout <seconds>  Wait this number of seconds for a touch on the
+                             security key. The default is 30. The maximum
+                             is 3600.
+  --device-wait <seconds>    Wait this number of seconds for a security key
+                             that is not connected. The default is 0. The
+                             maximum is 3600.
+  --log-level <level>        Write only the messages of this level or of a
+                             higher level: error, warning, notice, info or
+                             debug.
 
 Without the two socket options, the daemon command uses the sockets that it
 gets from systemd.
@@ -45,6 +47,20 @@ pub enum Command {
     Daemon(DaemonOptions),
 }
 
+pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
+
+fn seconds(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
+    use lexopt::ValueExt as _;
+
+    let value: u64 = parser.value()?.parse()?;
+    if value > MAXIMUM_WAIT_SECONDS {
+        return Err(lexopt::Error::Custom(
+            format!("the maximum is {MAXIMUM_WAIT_SECONDS} seconds").into(),
+        ));
+    }
+    Ok(value)
+}
+
 fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, lexopt::Error> {
     use lexopt::prelude::*;
 
@@ -55,8 +71,8 @@ fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, le
             Long("agent-socket") => options.agent_socket = Some(parser.value()?.into()),
             Long("prompt-socket") => options.prompt_socket = Some(parser.value()?.into()),
             Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
-            Long("touch-timeout") => options.touch_timeout = Some(parser.value()?.parse()?),
-            Long("device-wait") => options.device_wait = Some(parser.value()?.parse()?),
+            Long("touch-timeout") => options.touch_timeout = Some(seconds(parser)?),
+            Long("device-wait") => options.device_wait = Some(seconds(parser)?),
             Long("log-level") => {
                 let name = parser.value()?.string()?;
                 let level = Level::from_name(&name)
@@ -192,6 +208,8 @@ mod tests {
             })
         );
         assert!(parse(["daemon", "--touch-timeout", "soon"]).is_err());
+        assert!(parse(["daemon", "--touch-timeout", "3601"]).is_err());
+        assert!(parse(["daemon", "--device-wait", "18446744073709551615"]).is_err());
         assert!(parse(["daemon", "--agent-socket"]).is_err());
         assert!(parse(["daemon", "extra"]).is_err());
         assert_eq!(parse(["daemon", "--help"]).unwrap(), Command::Help);

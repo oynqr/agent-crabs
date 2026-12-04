@@ -254,6 +254,25 @@ impl PendingPrompt {
         }
     }
 
+    pub fn answer_before(&mut self, deadline: Instant) -> Option<Answer> {
+        if self.finished {
+            return None;
+        }
+        let receiver = self.receiver.as_ref()?;
+        let result = match remaining(deadline) {
+            Some(timeout) => receiver.recv_timeout(timeout),
+            None => receiver.try_recv().map_err(|error| match error {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            }),
+        };
+        match result {
+            Ok(message) => Some(self.finish(Ok(message))),
+            Err(RecvTimeoutError::Disconnected) => Some(self.finish(Err(()))),
+            Err(RecvTimeoutError::Timeout) => None,
+        }
+    }
+
     pub fn wait(mut self, deadline: Instant) -> Answer {
         let Some(receiver) = self.receiver.take() else {
             return Answer::Unavailable;

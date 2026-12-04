@@ -181,6 +181,7 @@ fn the_daemon_makes_a_salt_secret_and_needs_both_sockets() {
 }
 
 const MAXIMUM_CONNECTIONS: usize = 128;
+const MINIMUM_IDLE_TIME: Duration = Duration::from_secs(1);
 const REQUEST_IDENTITIES: [u8; 5] = [0, 0, 0, 1, 11];
 const IDENTITIES_ANSWER: u8 = 12;
 
@@ -307,7 +308,7 @@ fn idle_connections_do_not_lock_out_new_clients() {
     let idle: Vec<UnixStream> = (0..MAXIMUM_CONNECTIONS + 8)
         .map(|_| UnixStream::connect(&socket).unwrap())
         .collect();
-    thread::sleep(Duration::from_millis(200));
+    thread::sleep(MINIMUM_IDLE_TIME + Duration::from_millis(200));
     let mut client = UnixStream::connect(&socket).unwrap();
     client.set_read_timeout(Some(START_TIMEOUT)).unwrap();
     client.write_all(&REQUEST_IDENTITIES).unwrap();
