@@ -158,13 +158,34 @@ impl CompositeSeed {
         key
     }
 
+    pub fn signing_key(&self) -> CompositeSigningKey {
+        CompositeSigningKey {
+            mldsa44: Box::new(self.mldsa44_key()),
+            ed25519: self.ed25519_key(),
+        }
+    }
+
+    pub fn public_key(&self) -> CompositePublicKey {
+        self.signing_key().public_key()
+    }
+
+    pub fn sign(&self, message: &[u8]) -> Result<Box<Signature>, CompositeError> {
+        self.signing_key().sign(message)
+    }
+}
+
+pub struct CompositeSigningKey {
+    mldsa44: Box<SigningKey<MlDsa44>>,
+    ed25519: ed25519_dalek::SigningKey,
+}
+
+impl CompositeSigningKey {
     pub fn public_key(&self) -> CompositePublicKey {
         let mut bytes = Box::new([0; PUBLIC_KEY_LENGTH]);
         let (mldsa44, ed25519) = bytes.split_at_mut(MLDSA44_PUBLIC_KEY_LENGTH);
-        let mldsa44_key = self.mldsa44_key();
-        let verifying_key: &VerifyingKey<MlDsa44> = mldsa44_key.as_ref();
+        let verifying_key: &VerifyingKey<MlDsa44> = self.mldsa44.as_ref().as_ref();
         mldsa44.copy_from_slice(&verifying_key.encode());
-        ed25519.copy_from_slice(self.ed25519_key().verifying_key().as_bytes());
+        ed25519.copy_from_slice(self.ed25519.verifying_key().as_bytes());
         CompositePublicKey(bytes)
     }
 
@@ -173,13 +194,19 @@ impl CompositeSeed {
         let mut signature = Box::new([0; SIGNATURE_LENGTH]);
         let (mldsa44, ed25519) = signature.split_at_mut(MLDSA44_SIGNATURE_LENGTH);
         let mldsa44_signature = self
-            .mldsa44_key()
+            .mldsa44
             .expanded_key()
             .sign_randomized(&representative, LABEL, &mut getrandom::SysRng)
             .map_err(|_| CompositeError::Signing)?;
         mldsa44.copy_from_slice(&mldsa44_signature.encode());
-        ed25519.copy_from_slice(&self.ed25519_key().sign(&representative).to_bytes());
+        ed25519.copy_from_slice(&self.ed25519.sign(&representative).to_bytes());
         Ok(signature)
+    }
+}
+
+impl fmt::Debug for CompositeSigningKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CompositeSigningKey(..)")
     }
 }
 

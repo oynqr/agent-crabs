@@ -8,7 +8,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::armor;
-use crate::composite::{self, CompositePublicKey, CompositeSeed};
+use crate::composite::{self, CompositePublicKey, CompositeSeed, CompositeSigningKey};
 use crate::key::PublicKey;
 use crate::wire::{FormatError, Reader, Writer};
 
@@ -551,14 +551,23 @@ impl KeyFile {
         Ok(seed)
     }
 
-    pub fn decrypt_seed(&self, dek: &Dek) -> Result<CompositeSeed, KeyFileError> {
-        let opened = self.open_payload(dek)?;
-        let seed = CompositeSeed::from_bytes(&opened);
-        if seed.public_key() == self.public_key {
-            Ok(seed)
+    fn checked_signing_key(
+        &self,
+        seed: &CompositeSeed,
+    ) -> Result<CompositeSigningKey, KeyFileError> {
+        let signing_key = seed.signing_key();
+        if signing_key.public_key() == self.public_key {
+            Ok(signing_key)
         } else {
             Err(KeyFileError::DecryptionFailed)
         }
+    }
+
+    pub fn decrypt_seed(&self, dek: &Dek) -> Result<CompositeSeed, KeyFileError> {
+        let opened = self.open_payload(dek)?;
+        let seed = CompositeSeed::from_bytes(&opened);
+        self.checked_signing_key(&seed)?;
+        Ok(seed)
     }
 
     pub fn decrypt(
@@ -567,6 +576,15 @@ impl KeyFile {
         output: &HmacSecretOutput,
     ) -> Result<CompositeSeed, KeyFileError> {
         self.decrypt_seed(&self.unwrap_dek(index, output)?)
+    }
+
+    pub fn decrypt_signing_key(
+        &self,
+        index: usize,
+        output: &HmacSecretOutput,
+    ) -> Result<CompositeSigningKey, KeyFileError> {
+        let opened = self.open_payload(&self.unwrap_dek(index, output)?)?;
+        self.checked_signing_key(&CompositeSeed::from_bytes(&opened))
     }
 
     pub fn add_wrap(
@@ -879,6 +897,23 @@ mod tests {
             let decrypted = decrypt_with(&file, &salt_secret, index, device).unwrap();
             assert_eq!(decrypted.as_bytes(), seed.as_bytes());
         }
+    }
+
+    #[test]
+    fn the_decrypted_signing_key_signs_for_the_public_key() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let mut devices = two_devices();
+        let (seed, file) = make_file(&salt_secret, &mut devices);
+        let (_, output) = unlock(&file, &salt_secret, &mut devices[0]);
+        let signing_key = file.decrypt_signing_key(0, &output).unwrap();
+        assert_eq!(signing_key.public_key(), seed.public_key());
+        let signature = signing_key.sign(b"message").unwrap();
+        seed.public_key().verify(b"message", &signature).unwrap();
+        let wrong = HmacSecretOutput::from_bytes(&[9; 32]);
+        assert_eq!(
+            file.decrypt_signing_key(0, &wrong).unwrap_err(),
+            KeyFileError::DecryptionFailed
+        );
     }
 
     #[test]

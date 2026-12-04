@@ -78,6 +78,13 @@ fn key_files(criterion: &mut Criterion) {
             black_box(seed.sign(MESSAGE).unwrap())
         });
     });
+    criterion.bench_function("keyfile/load_and_sign_once_expanded", |bench| {
+        bench.iter(|| {
+            let file = KeyFile::from_armored(&armored).unwrap();
+            let signing_key = file.decrypt_signing_key(0, &output).unwrap();
+            black_box(signing_key.sign(MESSAGE).unwrap())
+        });
+    });
 }
 
 criterion_group!(benches, composite, key_files);
