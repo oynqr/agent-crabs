@@ -57,7 +57,7 @@ struct Job {
     request: Request,
 }
 
-struct Worker {
+pub(super) struct Worker {
     requests: SyncSender<Job>,
     busy_since: Arc<Mutex<Option<Instant>>>,
 }
@@ -79,7 +79,7 @@ impl Drop for Running {
     }
 }
 
-fn spawn_worker(threads: &Arc<AtomicUsize>) -> io::Result<Worker> {
+pub(super) fn spawn_worker(threads: &Arc<AtomicUsize>) -> io::Result<Worker> {
     let (requests, receiver) = mpsc::sync_channel(QUEUE_LENGTH);
     let busy_since = Arc::new(Mutex::new(None));
     let busy = Arc::clone(&busy_since);

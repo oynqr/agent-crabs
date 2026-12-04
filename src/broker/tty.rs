@@ -226,7 +226,7 @@ pub fn read_secret(
                     continue;
                 }
                 (_, CARRIAGE_RETURN | LINE_FEED | INTERRUPT | END_OF_TEXT) => {
-                    escape = Escape::None;
+                    return Ok(None);
                 }
                 (Escape::Started, byte) => {
                     escape = if matches!(byte, CONTROL_SEQUENCE | SINGLE_SHIFT) {

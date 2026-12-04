@@ -1071,9 +1071,15 @@ fn a_lone_escape_cancels_and_escape_sequences_restart() {
     let pty = pty();
     let terminal = tty::open(&pty.path).unwrap();
     let typing = type_later(&pty.master, b"12\x1b");
+    let start = Instant::now();
     let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG)).unwrap();
     typing.join().unwrap();
     assert!(pin.is_none());
+    assert!(
+        start.elapsed() < TYPING_DELAY + SHORT,
+        "{:?}",
+        start.elapsed()
+    );
 
     let typing = type_later(&pty.master, b"12\x1b\x1b[A34\r");
     let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
@@ -1083,11 +1089,9 @@ fn a_lone_escape_cancels_and_escape_sequences_restart() {
     assert_eq!(&pin[..], b"1234");
 
     let typing = type_later(&pty.master, b"56\x1b[1;\r");
-    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
-        .unwrap()
-        .unwrap();
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG)).unwrap();
     typing.join().unwrap();
-    assert_eq!(&pin[..], b"56");
+    assert!(pin.is_none());
 }
 
 #[test]
@@ -1142,4 +1146,61 @@ fn the_window_child_reports_when_the_window_is_visible() {
         Answer::Pin(Zeroizing::new(b"1357".to_vec()))
     );
     assert!(!reported.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_failed_window_does_not_decline_a_request_without_input() {
+    for (kind, answered) in [
+        (PromptKind::NoDevice { labels: Vec::new() }, false),
+        (PromptKind::Touch, false),
+        (PromptKind::Pin { retries: None }, true),
+    ] {
+        let (shown, mut peer) = presenter(
+            Arc::new(FailingWindow { opens: false }),
+            Arc::new(NoNotifier),
+        );
+        let state = super::PromptState::default();
+        shown.present(&test_prompt(kind, None, false), None, &state);
+        peer.set_nonblocking(true).unwrap();
+        let mut buffer = [0; 16];
+        assert_eq!(peer.read(&mut buffer).is_ok(), answered);
+    }
+}
+
+#[test]
+fn a_ticket_line_waits_for_a_busy_terminal_without_blocking() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let (shown, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    let mut used = ticket(Some(pty.path.clone()));
+    used.requester.pid = holder.pid();
+    let terminal_lock = shown.terminal_lock(&pty.path);
+    let guard = terminal_lock.lock().unwrap();
+    let start = Instant::now();
+    shown.ticket_used(&used);
+    assert!(start.elapsed() < SHORT);
+    drop(guard);
+    shown.flush_pending(&pty.path);
+    let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
+    assert!(text.contains("agent-crabs: the key"), "{text}");
+}
+
+#[test]
+fn a_repeated_connection_report_is_written_once() {
+    let mut reports = super::Reports::default();
+    assert!(reports.is_new("refused", false));
+    assert!(!reports.is_new("refused", false));
+    assert!(reports.is_new("closed", false));
+    assert!(reports.is_new("refused", false));
+    assert!(reports.is_new("refused", true));
+    assert!(!reports.is_new("refused", false));
+}
+
+#[test]
+fn a_finished_dbus_worker_is_not_counted() {
+    let threads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker = super::dbus::spawn_worker(&threads).unwrap();
+    assert_eq!(threads.load(Ordering::SeqCst), 1);
+    drop(worker);
+    wait_until(|| threads.load(Ordering::SeqCst) == 0);
 }

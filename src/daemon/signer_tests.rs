@@ -858,3 +858,24 @@ fn every_prompt_carries_the_pidfd_of_the_requester() {
         assert_eq!(descriptors, vec![Some(std::process::id())]);
     }
 }
+
+#[test]
+fn a_missing_security_key_leaves_its_notice_detached() {
+    let enrolled = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = loaded(key_file(&enrolled, &salt_secret, false));
+    let setup = setup(vec![soft(Config::default())]);
+    let broker = connect(&setup.registry, silent());
+    assert!(sign(&setup.signer, &key).is_none());
+    let deadline = Instant::now() + TIMEOUT;
+    while broker.received().len() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let received = broker.received();
+    let DaemonMessage::Prompt(notice) = &received[0] else {
+        panic!("{received:?}");
+    };
+    assert_eq!(received[1..], [DaemonMessage::Detach { id: notice.id }]);
+}

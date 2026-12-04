@@ -252,13 +252,31 @@ fn read_messages(
     Ok(())
 }
 
+#[derive(Default)]
+pub struct Reports {
+    last: Option<String>,
+}
+
+impl Reports {
+    pub fn is_new(&mut self, report: &str, after_stable_connection: bool) -> bool {
+        if after_stable_connection {
+            self.last = None;
+        }
+        if self.last.as_deref() == Some(report) {
+            return false;
+        }
+        self.last = Some(report.to_owned());
+        true
+    }
+}
+
 pub fn serve_forever(
     connect: &mut dyn FnMut() -> io::Result<UnixStream>,
     window: &Arc<dyn Window>,
     notifier: &Arc<dyn Notifier>,
 ) -> ! {
     let mut delay = FIRST_RETRY_DELAY;
-    let mut last_report: Option<String> = None;
+    let mut reports = Reports::default();
     loop {
         let started = Instant::now();
         let report = match connect()
@@ -267,13 +285,12 @@ pub fn serve_forever(
             Ok(()) => "the agent closed the prompt connection".to_owned(),
             Err(error) => format!("the prompt connection failed: {error}"),
         };
-        if started.elapsed() >= STABLE_CONNECTION {
+        let stable = started.elapsed() >= STABLE_CONNECTION;
+        if stable {
             delay = FIRST_RETRY_DELAY;
-            last_report = None;
         }
-        if last_report.as_ref() != Some(&report) {
+        if reports.is_new(&report, stable) {
             log::warning(format_args!("{report}"));
-            last_report = Some(report);
         }
         thread::sleep(delay);
         delay = (delay * RETRY_FACTOR).min(MAXIMUM_RETRY_DELAY);

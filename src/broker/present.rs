@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use super::dbus::Bus;
@@ -122,6 +122,7 @@ pub struct Presenter {
     pub writer: Arc<Writer>,
     pub notice_timeout: Duration,
     terminals: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    pending: Mutex<HashMap<String, Vec<(u32, String)>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -136,10 +137,11 @@ impl Presenter {
             writer,
             notice_timeout: NOTICE_TIMEOUT,
             terminals: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
         }
     }
 
-    fn terminal_lock(&self, path: &str) -> Arc<Mutex<()>> {
+    pub(super) fn terminal_lock(&self, path: &str) -> Arc<Mutex<()>> {
         Arc::clone(lock(&self.terminals).entry(path.to_owned()).or_default())
     }
 
@@ -148,6 +150,47 @@ impl Presenter {
             let terminal_lock = self.terminal_lock(path);
             let _guard = lock(&terminal_lock);
             let _ = tty::write_line(&terminal, line);
+        }
+    }
+
+    fn tell_terminal_when_free(&self, pid: u32, path: &str, line: String) {
+        let terminal_lock = self.terminal_lock(path);
+        let mut pending = lock(&self.pending);
+        let guard = match terminal_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                pending
+                    .entry(path.to_owned())
+                    .or_default()
+                    .push((pid, line));
+                return;
+            }
+        };
+        drop(pending);
+        if let Ok(terminal) = tty::open_for(pid, path) {
+            let _ = tty::write_line(&terminal, &line);
+        }
+        drop(guard);
+    }
+
+    pub(super) fn flush_pending(&self, path: &str) {
+        let terminal_lock = self.terminal_lock(path);
+        let guard = lock(&terminal_lock);
+        loop {
+            let mut pending = lock(&self.pending);
+            let lines = pending.remove(path).unwrap_or_default();
+            if lines.is_empty() {
+                drop(guard);
+                drop(pending);
+                return;
+            }
+            drop(pending);
+            for (pid, line) in lines {
+                if let Ok(terminal) = tty::open_for(pid, path) {
+                    let _ = tty::write_line(&terminal, &line);
+                }
+            }
         }
     }
 
@@ -177,7 +220,7 @@ impl Presenter {
             window_available && alive && describe::environment_has_display(pid),
             requested.terminal,
         );
-        let answer = match presentation {
+        let answer = match presentation.clone() {
             Presentation::Window => {
                 let announced = Cell::new(false);
                 let answer = self.in_window(&requested, &stopped, &announced);
@@ -196,6 +239,11 @@ impl Presenter {
             }
             Presentation::Unavailable => Some(Answer::Unavailable),
         };
+        let answer = answer.filter(|answer| {
+            presentation == Presentation::Unavailable
+                || needs_input(&prompt.kind)
+                || *answer != Answer::Unavailable
+        });
         if let Some(answer) = answer
             && !stopped()
         {
@@ -222,6 +270,18 @@ impl Presenter {
     }
 
     fn on_terminal(
+        &self,
+        path: &str,
+        requested: &Requested<'_>,
+        stopped: &dyn Fn() -> bool,
+        window_available: bool,
+    ) -> Option<Answer> {
+        let answer = self.use_terminal(path, requested, stopped, window_available);
+        self.flush_pending(path);
+        answer
+    }
+
+    fn use_terminal(
         &self,
         path: &str,
         requested: &Requested<'_>,
@@ -284,7 +344,7 @@ impl Presenter {
             return;
         }
         if let Some(path) = &ticket.requester.tty {
-            self.tell_terminal(ticket.requester.pid, path, &format!("{NAME}: {body}"));
+            self.tell_terminal_when_free(ticket.requester.pid, path, format!("{NAME}: {body}"));
         }
     }
 }
