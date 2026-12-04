@@ -18,11 +18,14 @@ pub const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
 pub const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
 pub const POLL_SLICE: Duration = Duration::from_millis(100);
 pub const WINDOW_COMMAND: &str = "prompt-window";
+pub const ANSWER_GRACE: Duration = Duration::from_millis(200);
 pub const CACHE_VARIABLE: &str = "XDG_CACHE_HOME";
 pub const CACHE_DIRECTORY_VARIABLE: &str = "CACHE_DIRECTORY";
+pub const OWN_VARIABLES: [&str; 2] = ["HOME", "XDG_CONFIG_HOME"];
 const SELF_EXECUTABLE: &str = "/proc/self/exe";
 const READ_CHUNK: usize = 4096;
 const FRAME_HEADER_LENGTH: usize = 4;
+const OUTPUT_CAPACITY: usize = MAXIMUM_FRAME_LENGTH + FRAME_HEADER_LENGTH;
 
 pub trait EnvironmentSource: Send + Sync {
     fn environment(&self) -> Option<Environment>;
@@ -72,8 +75,19 @@ pub struct ChildWindow {
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
     pub source: Arc<dyn EnvironmentSource>,
-    pub cache_directory: Option<OsString>,
+    pub own_environment: Vec<(OsString, OsString)>,
     pub timeout: Duration,
+}
+
+pub fn own_environment() -> Vec<(OsString, OsString)> {
+    let mut environment: Vec<(OsString, OsString)> = OWN_VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
+        .collect();
+    if let Some(cache) = std::env::var_os(CACHE_DIRECTORY_VARIABLE) {
+        environment.push((CACHE_VARIABLE.into(), cache));
+    }
+    environment
 }
 
 impl ChildWindow {
@@ -82,7 +96,7 @@ impl ChildWindow {
             program: PathBuf::from(SELF_EXECUTABLE),
             arguments: vec![WINDOW_COMMAND.into()],
             source,
-            cache_directory: std::env::var_os(CACHE_DIRECTORY_VARIABLE),
+            own_environment: own_environment(),
             timeout: WINDOW_TIMEOUT,
         }
     }
@@ -99,12 +113,14 @@ impl ChildWindow {
             .args(&self.arguments)
             .env_clear()
             .envs(environment)
+            .envs(
+                self.own_environment
+                    .iter()
+                    .map(|(name, value)| (name, value)),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if let Some(cache) = &self.cache_directory {
-            command.env(CACHE_VARIABLE, cache);
-        }
         command.spawn()
     }
 }
@@ -138,14 +154,20 @@ fn read_output(
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
 ) -> io::Result<Output> {
-    let mut output = Zeroizing::new(Vec::new());
+    let mut output = Zeroizing::new(Vec::with_capacity(OUTPUT_CAPACITY));
     let mut chunk = Zeroizing::new([0; READ_CHUNK]);
+    let mut complete_at: Option<Instant> = None;
     loop {
         if stopped() {
             return Ok(Output::Stopped);
         }
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            return Ok(Output::Stopped);
+        let limit = complete_at.map_or(deadline, |complete| complete + ANSWER_GRACE);
+        let Some(left) = limit.checked_duration_since(Instant::now()) else {
+            return Ok(if complete_at.is_some() {
+                Output::Complete(output)
+            } else {
+                Output::Stopped
+            });
         };
         if !wait_readable(stdout, left.min(POLL_SLICE))? {
             continue;
@@ -158,14 +180,27 @@ fn read_output(
         if count == 0 {
             return Ok(Output::Complete(output));
         }
-        if output.len() + count > MAXIMUM_FRAME_LENGTH + FRAME_HEADER_LENGTH {
+        if output.len() + count > OUTPUT_CAPACITY {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the prompt window wrote too much data",
             ));
         }
         output.extend_from_slice(&chunk[..count]);
+        if complete_at.is_some() {
+            return Ok(Output::Complete(output));
+        }
+        if frame_complete(&output) {
+            complete_at = Some(Instant::now());
+        }
     }
+}
+
+fn frame_complete(output: &[u8]) -> bool {
+    output
+        .first_chunk::<FRAME_HEADER_LENGTH>()
+        .and_then(|header| usize::try_from(u32::from_be_bytes(*header)).ok())
+        .is_some_and(|length| output.len() >= FRAME_HEADER_LENGTH + length)
 }
 
 fn decode_answer(id: u32, output: &[u8]) -> Answer {

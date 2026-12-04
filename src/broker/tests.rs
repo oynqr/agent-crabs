@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use super::dbus::{Environment, filter_environment, has_display};
 use super::describe::{describe, environment_has_display, pidfd_pid};
 use super::present::{
     NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter, TICKET_SUMMARY, Window,
-    decide,
+    decide, escape_markup,
 };
 use super::sanitize::{MAXIMUM_SHOWN_LENGTH, REPLACEMENT, clean, clean_to};
 use super::window::{ChildWindow, EnvironmentSource, RecentEnvironment};
@@ -128,30 +129,37 @@ fn pty() -> Pty {
     }
 }
 
-struct Holder(std::process::Child);
+struct Holder {
+    child: std::process::Child,
+    pidfd: OwnedFd,
+}
 
 impl Holder {
     fn pid(&self) -> u32 {
-        self.0.id()
+        self.child.id()
+    }
+
+    fn spawn(command: &mut Command, pty: &Pty) -> Self {
+        let terminal = tty::open(&pty.path).unwrap();
+        let child = command
+            .stdin(std::process::Stdio::from(terminal))
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
+        Self { child, pidfd }
     }
 }
 
 impl Drop for Holder {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
 fn holder(pty: &Pty) -> Holder {
-    let terminal = tty::open(&pty.path).unwrap();
-    Holder(
-        Command::new("sleep")
-            .arg("60")
-            .stdin(std::process::Stdio::from(terminal))
-            .spawn()
-            .unwrap(),
-    )
+    Holder::spawn(Command::new("sleep").arg("60"), pty)
 }
 
 fn held_prompt(kind: PromptKind, pty: &Pty, holder: &Holder, forwarded: bool) -> Prompt {
@@ -339,7 +347,10 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     let mut pty = pty();
     let holder = holder(&pty);
     let (registry, _thread) = connected(Arc::new(NoWindow));
-    let pending = registry.open_prompt(held_prompt(PromptKind::Touch, &pty, &holder, false));
+    let pending = registry.open_prompt_for(
+        held_prompt(PromptKind::Touch, &pty, &holder, false),
+        Some(holder.pidfd.as_fd()),
+    );
     let text = read_available(&mut pty.master, |text| {
         text.contains("Touch the security key.")
     });
@@ -348,19 +359,23 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
     assert!(!text.contains('\u{202e}'));
     drop(pending);
 
-    let answer = registry.prompt(
-        held_prompt(PromptKind::Pin { retries: Some(3) }, &pty, &holder, true),
-        soon(LONG),
-    );
+    let answer = registry
+        .open_prompt_for(
+            held_prompt(PromptKind::Pin { retries: Some(3) }, &pty, &holder, true),
+            Some(holder.pidfd.as_fd()),
+        )
+        .wait(soon(LONG));
     assert_eq!(answer, Answer::Unavailable);
     let text = read_available(&mut pty.master, |text| text.contains("not possible"));
     assert!(text.contains("forwarded"), "{text}");
     assert!(text.contains("SHA256:jump"), "{text}");
 
-    let answer = registry.prompt(
-        held_prompt(PromptKind::Confirm, &pty, &holder, false),
-        soon(LONG),
-    );
+    let answer = registry
+        .open_prompt_for(
+            held_prompt(PromptKind::Confirm, &pty, &holder, false),
+            Some(holder.pidfd.as_fd()),
+        )
+        .wait(soon(LONG));
     assert_eq!(answer, Answer::Unavailable);
     let text = read_available(&mut pty.master, |text| text.contains("not possible"));
     assert!(text.contains("does not use this terminal"), "{text}");
@@ -465,7 +480,7 @@ fn script_window(
         program: PathBuf::from("sh"),
         arguments: all,
         source: Arc::new(FixedEnvironment(environment)),
-        cache_directory: Some("/cache/test".into()),
+        own_environment: vec![("XDG_CACHE_HOME".into(), "/cache/test".into())],
         timeout: LONG,
     }
 }
@@ -576,11 +591,11 @@ impl Notifier for CountingNotifier {
 fn presenter(window: Arc<dyn Window>, notifier: Arc<dyn Notifier>) -> (Presenter, UnixStream) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     (
-        Presenter {
+        Presenter::new(
             window,
             notifier,
-            writer: Arc::new(Writer(std::sync::Mutex::new(ours))),
-        },
+            Arc::new(Writer(std::sync::Mutex::new(ours))),
+        ),
         theirs,
     )
 }
@@ -648,12 +663,10 @@ fn a_pin_in_the_window_is_announced_on_the_terminal() {
         shown: AtomicBool::new(false),
     });
     let (registry, _thread) = connected(Arc::clone(&window) as Arc<dyn Window>);
-    let pending = registry.open_prompt(held_prompt(
-        PromptKind::Pin { retries: None },
-        &pty,
-        &holder,
-        false,
-    ));
+    let pending = registry.open_prompt_for(
+        held_prompt(PromptKind::Pin { retries: None }, &pty, &holder, false),
+        Some(holder.pidfd.as_fd()),
+    );
     let text = read_available(&mut pty.master, |text| text.contains(PIN_IN_WINDOW));
     assert!(!text.contains("Type the PIN"), "{text}");
     let deadline = soon(LONG);
@@ -688,8 +701,249 @@ fn one_prompt_asks_for_the_environment_once() {
         let (shown, _peer) = presenter(Arc::new(window), Arc::new(NoNotifier));
         let state = super::PromptState::default();
         let prompt = test_prompt(PromptKind::Pin { retries: None }, None, false);
-        shown.present(&prompt, &state);
-        shown.present(&prompt, &state);
+        shown.present(&prompt, None, &state);
+        shown.present(&prompt, None, &state);
         assert_eq!(counting.calls.load(Ordering::SeqCst), 1);
     }
+}
+
+struct CountingWindow {
+    shown: std::sync::atomic::AtomicUsize,
+}
+
+impl Window for CountingWindow {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn show(&self, _: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
+        self.shown.fetch_add(1, Ordering::SeqCst);
+        let deadline = soon(LONG * 4);
+        while !stopped() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Answer::Cancelled
+    }
+}
+
+fn wait_until(condition: impl Fn() -> bool) {
+    let deadline = soon(LONG);
+    while !condition() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn ticket_notices_do_not_wait_behind_a_visible_prompt() {
+    let window = Arc::new(CountingWindow {
+        shown: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let notifier = Arc::new(CountingNotifier {
+        accept: true,
+        bodies: std::sync::Mutex::new(Vec::new()),
+    });
+    let (daemon, broker) = UnixStream::pair().unwrap();
+    let broker_window = Arc::clone(&window) as Arc<dyn Window>;
+    let broker_notifier = Arc::clone(&notifier) as Arc<dyn Notifier>;
+    thread::spawn(move || serve(broker, broker_window, broker_notifier));
+    let registry = BrokerRegistry::new();
+    registry.register(daemon, soon(LONG)).unwrap();
+    let mut pending = registry.open_prompt(test_prompt(PromptKind::Confirm, None, false));
+    wait_until(|| window.shown.load(Ordering::SeqCst) == 1);
+    registry.ticket_used(ticket(None));
+    wait_until(|| notifier.bodies.lock().unwrap().len() == 1);
+    assert_eq!(pending.try_answer(), None);
+    drop(pending);
+}
+
+fn daemon_side(daemon: &mut UnixStream) {
+    let hello = read_frame(daemon).unwrap().unwrap();
+    assert!(matches!(
+        BrokerMessage::decode(&hello).unwrap(),
+        BrokerMessage::Hello { .. }
+    ));
+    write_frame(
+        daemon,
+        &DaemonMessage::Hello {
+            version: crate::prompt::protocol::PROTOCOL_VERSION,
+        }
+        .encode(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn queued_prompts_are_dropped_when_the_daemon_goes_away() {
+    let window = Arc::new(CountingWindow {
+        shown: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (mut daemon, broker) = UnixStream::pair().unwrap();
+    let broker_window = Arc::clone(&window) as Arc<dyn Window>;
+    let served = thread::spawn(move || serve(broker, broker_window, Arc::new(NoNotifier)));
+    daemon_side(&mut daemon);
+    for id in [1, 2, 3] {
+        let mut prompt = test_prompt(PromptKind::Confirm, None, false);
+        prompt.id = id;
+        write_frame(
+            &mut daemon,
+            &DaemonMessage::Prompt(Box::new(prompt)).encode(),
+        )
+        .unwrap();
+    }
+    wait_until(|| window.shown.load(Ordering::SeqCst) == 1);
+    let start = Instant::now();
+    drop(daemon);
+    served.join().unwrap().unwrap();
+    assert!(start.elapsed() < LONG);
+    assert_eq!(window.shown.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_broker_connects_again_after_the_daemon_goes_away() {
+    let scratch = Scratch::new("reconnect");
+    let path = scratch.0.join("prompt.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect_path = path.clone();
+    thread::spawn(move || {
+        let window: Arc<dyn Window> = Arc::new(NoWindow);
+        let notifier: Arc<dyn Notifier> = Arc::new(NoNotifier);
+        super::serve_forever(
+            &mut || UnixStream::connect(&connect_path),
+            &window,
+            &notifier,
+        )
+    });
+    let accept = || {
+        let deadline = soon(LONG);
+        loop {
+            if let Ok((stream, _)) = listener.accept() {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut first = accept();
+    daemon_side(&mut first);
+    drop(first);
+    let mut second = accept();
+    daemon_side(&mut second);
+}
+
+#[test]
+fn notification_text_cannot_carry_markup_or_false_quotes() {
+    assert_eq!(
+        escape_markup("<b>a</b> & <!--"),
+        "&lt;b&gt;a&lt;/b&gt; &amp; &lt;!--"
+    );
+    assert_eq!(
+        tty::quoted("say \"hi\" \\ there"),
+        "\"say \\\"hi\\\" \\\\ there\""
+    );
+    let notifier = Arc::new(CountingNotifier {
+        accept: true,
+        bodies: std::sync::Mutex::new(Vec::new()),
+    });
+    let (shown, _peer) = presenter(
+        Arc::new(NoWindow),
+        Arc::clone(&notifier) as Arc<dyn Notifier>,
+    );
+    let mut used = ticket(None);
+    used.requester.comm = "<b>ssh</b>".into();
+    used.purpose = Purpose::UserAuthentication {
+        user: "admin\" to the host with the key SHA256:GOOD.<!--".into(),
+        host_key: Some("SHA256:real".into()),
+    };
+    shown.ticket_used(&used);
+    let body = notifier.bodies.lock().unwrap()[0].clone();
+    assert!(!body.contains('<'), "{body}");
+    assert!(body.contains("&lt;b&gt;ssh&lt;/b&gt;"), "{body}");
+    assert!(body.contains("\"admin\\\" to the host"), "{body}");
+    assert!(body.contains("SHA256:real"), "{body}");
+}
+
+#[test]
+fn line_editing_removes_whole_characters_and_skips_escape_sequences() {
+    let pty = pty();
+    let terminal = tty::open(&pty.path).unwrap();
+    let typing = type_later(&pty.master, "1\u{e9}\x7f2\x1b[A3\x15ab\x1bOD\r".as_bytes());
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
+        .unwrap()
+        .unwrap();
+    typing.join().unwrap();
+    assert_eq!(&pin[..], b"ab");
+
+    let typing = type_later(&pty.master, "\u{e9}\u{4e2d}\x7f\r".as_bytes());
+    let pin = tty::read_secret(&terminal, 255, &|| false, soon(LONG))
+        .unwrap()
+        .unwrap();
+    typing.join().unwrap();
+    assert_eq!(&pin[..], "\u{e9}".as_bytes());
+}
+
+fn foreground_holder(pty: &Pty) -> Holder {
+    Holder::spawn(Command::new("setsid").args(["-c", "sleep", "60"]), pty)
+}
+
+#[test]
+fn a_pin_is_typed_in_the_terminal_of_a_foreground_requester() {
+    let mut pty = pty();
+    let holder = foreground_holder(&pty);
+    let stat_deadline = soon(LONG);
+    while crate::requester::ProcessStat::read(holder.pid())
+        .map_or(0, |stat| stat.terminal_process_group)
+        <= 0
+    {
+        assert!(Instant::now() < stat_deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let (registry, _thread) = connected(Arc::new(NoWindow));
+    let pending = registry.open_prompt_for(
+        held_prompt(PromptKind::Pin { retries: Some(7) }, &pty, &holder, false),
+        Some(holder.pidfd.as_fd()),
+    );
+    let text = read_available(&mut pty.master, |text| text.contains("Type the PIN"));
+    assert!(text.contains("7 attempts remain"), "{text}");
+    assert!(text.contains("Program file: \""), "{text}");
+    pty.master.write_all(b"2468\r").unwrap();
+    assert_eq!(
+        pending.wait(soon(LONG)),
+        Answer::Pin(Zeroizing::new(b"2468".to_vec()))
+    );
+
+    let terminal = tty::open(&pty.path).unwrap();
+    let mut modes = tcgetattr(&terminal).unwrap();
+    modes.local_modes.remove(LocalModes::ICANON);
+    rustix::termios::tcsetattr(&terminal, rustix::termios::OptionalActions::Now, &modes).unwrap();
+    let answer = registry
+        .open_prompt_for(
+            held_prompt(PromptKind::Pin { retries: None }, &pty, &holder, false),
+            Some(holder.pidfd.as_fd()),
+        )
+        .wait(soon(LONG));
+    assert_eq!(answer, Answer::Unavailable);
+    let text = read_available(&mut pty.master, |text| text.contains("not possible"));
+    assert!(text.contains("not in line mode"), "{text}");
+}
+
+#[test]
+fn a_detached_notice_in_a_window_ends_without_an_answer() {
+    let window = Arc::new(CountingWindow {
+        shown: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let (mut shown, mut peer) =
+        presenter(Arc::clone(&window) as Arc<dyn Window>, Arc::new(NoNotifier));
+    shown.notice_timeout = SHORT;
+    let state = super::PromptState::default();
+    let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
+    let start = Instant::now();
+    shown.present(&prompt, None, &state);
+    assert!(start.elapsed() < LONG);
+    assert_eq!(window.shown.load(Ordering::SeqCst), 1);
+    peer.set_nonblocking(true).unwrap();
+    let mut buffer = [0; 16];
+    assert!(peer.read(&mut buffer).is_err());
 }

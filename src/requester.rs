@@ -224,11 +224,22 @@ impl Requester {
     }
 
     pub fn describe(pid: u32, uid: u32, client: Option<BorrowedFd<'_>>) -> Self {
-        let unknown = Self {
-            pid,
-            uid,
-            ..Self::default()
-        };
+        Self::describe_with_pidfd(pid, uid, client).0
+    }
+
+    pub fn describe_with_pidfd(
+        pid: u32,
+        uid: u32,
+        client: Option<BorrowedFd<'_>>,
+    ) -> (Self, Option<OwnedFd>) {
+        let unknown = (
+            Self {
+                pid,
+                uid,
+                ..Self::default()
+            },
+            None,
+        );
         if pid == UNKNOWN_PID {
             return unknown;
         }
@@ -247,7 +258,8 @@ impl Requester {
         if !is_alive(&pidfd) {
             return unknown;
         }
-        Self {
+        let kept = pidfd.try_clone().ok();
+        let requester = Self {
             pid,
             uid,
             comm,
@@ -255,7 +267,8 @@ impl Requester {
             arguments_truncated,
             ancestors: ancestors(pid, pidfd, stat.ppid),
             tty: tty_name(stat.tty),
-        }
+        };
+        (requester, kept)
     }
 }
 

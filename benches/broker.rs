@@ -90,7 +90,13 @@ fn texts(criterion: &mut Criterion) {
         bench.iter(|| black_box(clean(black_box(&request.requester.argv[4]))));
     });
     criterion.bench_function("broker/request_text", |bench| {
-        bench.iter(|| black_box(tty::request_text(black_box(&request))));
+        bench.iter(|| {
+            black_box(tty::request_text(
+                black_box(&request),
+                Some("/run/current-system/sw/bin/git"),
+                1,
+            ))
+        });
     });
     let mut entries: Vec<String> = (0..ENVIRONMENT_ENTRIES)
         .map(|index| format!("VARIABLE_{index}=/some/value/{index}"))

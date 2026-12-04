@@ -1,12 +1,17 @@
+use std::fs;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::dbus::Bus;
 use super::sanitize::clean;
+use super::tty::quoted;
 use super::{PromptState, Writer, describe, tty};
 use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
+use crate::requester::is_alive;
 
 pub const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
+pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
 const NAME: &str = "agent-crabs";
 pub const TICKET_SUMMARY: &str = "agent-crabs: a key signed without a prompt";
 pub const PIN_IN_WINDOW: &str = "agent-crabs: type the PIN in the window, not in this terminal.";
@@ -76,37 +81,92 @@ const fn needs_input(kind: &PromptKind) -> bool {
     matches!(kind, PromptKind::Pin { .. } | PromptKind::Confirm)
 }
 
+const fn is_notice(kind: &PromptKind) -> bool {
+    matches!(
+        kind,
+        PromptKind::NoDevice { .. } | PromptKind::Notice { .. }
+    )
+}
+
+pub fn escape_markup(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+pub struct Requested<'prompt> {
+    pub prompt: &'prompt Prompt,
+    pub terminal: Option<&'prompt str>,
+    pub text: String,
+}
+
+fn program_file(pid: u32, pidfd: &OwnedFd) -> Option<String> {
+    let exe = fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned));
+    is_alive(pidfd).then_some(exe).flatten()
+}
+
 pub struct Presenter {
     pub window: Arc<dyn Window>,
     pub notifier: Arc<dyn Notifier>,
     pub writer: Arc<Writer>,
-}
-
-fn tell_terminal(prompt: &Prompt, line: &str) {
-    if let Some(path) = &prompt.requester.tty
-        && let Ok(terminal) = tty::open_for(prompt.requester.pid, path)
-    {
-        let _ = tty::write_line(&terminal, line);
-    }
+    pub notice_timeout: Duration,
 }
 
 impl Presenter {
-    pub fn present(&self, prompt: &Prompt, state: &PromptState) {
+    pub fn new(window: Arc<dyn Window>, notifier: Arc<dyn Notifier>, writer: Arc<Writer>) -> Self {
+        Self {
+            window,
+            notifier,
+            writer,
+            notice_timeout: NOTICE_TIMEOUT,
+        }
+    }
+
+    pub fn present(&self, prompt: &Prompt, pidfd: Option<&OwnedFd>, state: &PromptState) {
         let id = prompt.id;
-        let stopped = || state.is_closed(id);
+        let notice_deadline = is_notice(&prompt.kind).then(|| Instant::now() + self.notice_timeout);
+        let stopped = || {
+            state.is_closed(id)
+                || notice_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        };
         if stopped() {
             return;
         }
+        let pid = prompt.requester.pid;
+        let alive = pidfd.is_some_and(is_alive);
+        let exe = pidfd.and_then(|pidfd| program_file(pid, pidfd));
+        let requested = Requested {
+            prompt,
+            terminal: prompt.requester.tty.as_deref().filter(|_| alive),
+            text: tty::request_text(prompt, exe.as_deref(), state.waiting().saturating_sub(1)),
+        };
         let window_available = self.window.available();
         let presentation = decide(
             window_available,
-            window_available && describe::environment_has_display(prompt.requester.pid),
-            prompt.requester.tty.as_deref(),
+            window_available && alive && describe::environment_has_display(pid),
+            requested.terminal,
         );
         let answer = match presentation {
-            Presentation::Window => Some(self.in_window(prompt, &stopped)),
+            Presentation::Window => {
+                let answer = self.in_window(&requested, &stopped);
+                match requested.terminal {
+                    Some(path) if answer == Answer::Unavailable && !stopped() => {
+                        self.on_terminal(path, &requested, &stopped, false)
+                    }
+                    _ => Some(answer),
+                }
+            }
             Presentation::Terminal(path) => {
-                self.on_terminal(&path, prompt, &stopped, window_available)
+                self.on_terminal(&path, &requested, &stopped, window_available)
             }
             Presentation::Unavailable => Some(Answer::Unavailable),
         };
@@ -117,20 +177,23 @@ impl Presenter {
         }
     }
 
-    fn in_window(&self, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
-        if matches!(prompt.kind, PromptKind::Pin { .. }) {
-            tell_terminal(prompt, PIN_IN_WINDOW);
+    fn in_window(&self, requested: &Requested<'_>, stopped: &dyn Fn() -> bool) -> Answer {
+        if matches!(requested.prompt.kind, PromptKind::Pin { .. })
+            && let Some(path) = requested.terminal
+        {
+            tell_terminal(requested.prompt.requester.pid, path, PIN_IN_WINDOW);
         }
-        self.window.show(prompt, stopped)
+        self.window.show(requested.prompt, stopped)
     }
 
     fn on_terminal(
         &self,
         path: &str,
-        prompt: &Prompt,
+        requested: &Requested<'_>,
         stopped: &dyn Fn() -> bool,
         window_available: bool,
     ) -> Option<Answer> {
+        let prompt = requested.prompt;
         let Ok(terminal) = tty::open_for(prompt.requester.pid, path) else {
             return Some(if window_available {
                 self.window.show(prompt, stopped)
@@ -138,7 +201,7 @@ impl Presenter {
                 Answer::Unavailable
             });
         };
-        let request = tty::request_text(prompt);
+        let request = &requested.text;
         let instruction = tty::instruction(&prompt.kind);
         if !needs_input(&prompt.kind) {
             let _ = tty::write_line(&terminal, &format!("{request}\n{instruction}"));
@@ -146,7 +209,7 @@ impl Presenter {
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
             if window_available {
-                return Some(self.in_window(prompt, stopped));
+                return Some(self.in_window(requested, stopped));
             }
             let _ = tty::write_line(
                 &terminal,
@@ -179,25 +242,27 @@ impl Presenter {
 
     pub fn ticket_used(&self, ticket: &TicketUse) {
         let body = ticket_text(ticket);
-        if self.notifier.notify(TICKET_SUMMARY, &body) {
+        if self.notifier.notify(TICKET_SUMMARY, &escape_markup(&body)) {
             return;
         }
-        let Some(path) = &ticket.requester.tty else {
-            return;
-        };
-        let Ok(terminal) = tty::open_for(ticket.requester.pid, path) else {
-            return;
-        };
-        let _ = tty::write_line(&terminal, &format!("{NAME}: {body}"));
+        if let Some(path) = &ticket.requester.tty {
+            tell_terminal(ticket.requester.pid, path, &format!("{NAME}: {body}"));
+        }
+    }
+}
+
+fn tell_terminal(pid: u32, path: &str, line: &str) {
+    if let Ok(terminal) = tty::open_for(pid, path) {
+        let _ = tty::write_line(&terminal, line);
     }
 }
 
 pub fn ticket_text(ticket: &TicketUse) -> String {
     format!(
-        "the key \"{}\" ({}) signed without a prompt for the program \"{}\" (process {}), for {}.",
-        clean(&ticket.key.comment),
+        "the key {} ({}) signed without a prompt for the program {} (process {}), for {}.",
+        quoted(&ticket.key.comment),
         clean(&ticket.key.fingerprint),
-        clean(&ticket.requester.comm),
+        quoted(&ticket.requester.comm),
         ticket.requester.pid,
         tty::purpose_text(&ticket.purpose),
     )

@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;

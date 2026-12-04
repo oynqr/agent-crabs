@@ -23,6 +23,14 @@ const NAME: &str = "agent-crabs";
 const INTERRUPT: u8 = 0x03;
 const END_OF_TEXT: u8 = 0x04;
 const BACKSPACE: u8 = 0x08;
+const KILL_LINE: u8 = 0x15;
+const ESCAPE: u8 = 0x1b;
+const CONTROL_SEQUENCE: u8 = b'[';
+const SINGLE_SHIFT: u8 = b'O';
+const SEQUENCE_FINAL_FIRST: u8 = 0x40;
+const SEQUENCE_FINAL_LAST: u8 = 0x7e;
+const CONTINUATION_MASK: u8 = 0b1100_0000;
+const CONTINUATION: u8 = 0b1000_0000;
 const DELETE: u8 = 0x7f;
 const CARRIAGE_RETURN: u8 = b'\r';
 const LINE_FEED: u8 = b'\n';
@@ -82,8 +90,10 @@ pub fn open_for(pid: u32, path: &str) -> io::Result<File> {
     let terminal = open(path)?;
     let metadata = terminal.metadata()?;
     let held = STANDARD_DESCRIPTORS.iter().any(|descriptor| {
-        fs::metadata(format!("/proc/{pid}/fd/{descriptor}"))
-            .is_ok_and(|held| held.dev() == metadata.dev() && held.ino() == metadata.ino())
+        let link = format!("/proc/{pid}/fd/{descriptor}");
+        fs::read_link(&link).is_ok_and(|target| target.as_os_str() == path)
+            && fs::metadata(&link)
+                .is_ok_and(|held| held.dev() == metadata.dev() && held.ino() == metadata.ino())
     });
     if !held {
         return Err(io::Error::new(
@@ -137,6 +147,35 @@ fn wait_readable(terminal: impl AsFd, timeout: Duration) -> io::Result<bool> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Escape {
+    None,
+    Started,
+    Sequence,
+}
+
+fn remove_character(secret: &mut Vec<u8>) {
+    while let Some(byte) = secret.pop() {
+        if byte & CONTINUATION_MASK != CONTINUATION {
+            break;
+        }
+    }
+}
+
+pub fn quoted(text: &str) -> String {
+    let cleaned = clean(text);
+    let mut quoted = String::with_capacity(cleaned.len() + 2);
+    quoted.push('"');
+    for character in cleaned.chars() {
+        if matches!(character, '"' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
+}
+
 pub fn read_secret(
     mut terminal: &File,
     maximum_length: usize,
@@ -154,6 +193,7 @@ pub fn read_secret(
     let _restore = Restore { terminal, original };
     let mut secret = Zeroizing::new(Vec::with_capacity(maximum_length));
     let mut chunk = Zeroizing::new([0; READ_CHUNK]);
+    let mut escape = Escape::None;
     loop {
         if stopped() {
             return Ok(None);
@@ -178,12 +218,29 @@ pub fn read_secret(
             Err(error) => return Err(error),
         };
         for byte in &chunk[..count] {
+            match escape {
+                Escape::Started => {
+                    escape = if matches!(*byte, CONTROL_SEQUENCE | SINGLE_SHIFT) {
+                        Escape::Sequence
+                    } else {
+                        Escape::None
+                    };
+                    continue;
+                }
+                Escape::Sequence => {
+                    if (SEQUENCE_FINAL_FIRST..=SEQUENCE_FINAL_LAST).contains(byte) {
+                        escape = Escape::None;
+                    }
+                    continue;
+                }
+                Escape::None => {}
+            }
             match *byte {
                 INTERRUPT | END_OF_TEXT => return Ok(None),
                 CARRIAGE_RETURN | LINE_FEED => return Ok(Some(secret)),
-                BACKSPACE | DELETE => {
-                    secret.pop();
-                }
+                BACKSPACE | DELETE => remove_character(&mut secret),
+                KILL_LINE => secret.clear(),
+                ESCAPE => escape = Escape::Started,
                 byte if secret.len() < maximum_length => secret.push(byte),
                 _ => {}
             }
@@ -229,34 +286,37 @@ pub fn purpose_text(purpose: &Purpose) -> String {
         Purpose::Unknown => "an unknown purpose".into(),
         Purpose::UserAuthentication { user, host_key } => match host_key {
             Some(host_key) => format!(
-                "SSH login as \"{}\" to the host with the key {}",
-                clean(user),
+                "SSH login as {} to the host with the key {}",
+                quoted(user),
                 clean(host_key)
             ),
-            None => format!("SSH login as \"{}\"", clean(user)),
+            None => format!("SSH login as {}", quoted(user)),
         },
         Purpose::Signature { namespace } => {
-            format!("a signature in the namespace \"{}\"", clean(namespace))
+            format!("a signature in the namespace {}", quoted(namespace))
         }
-        Purpose::Management { operation } => format!("the operation \"{}\"", clean(operation)),
+        Purpose::Management { operation } => format!("the operation {}", quoted(operation)),
     }
 }
 
-pub fn request_text(prompt: &Prompt) -> String {
+pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> String {
     let requester = &prompt.requester;
     let mut text = format!(
-        "{NAME}: the program \"{}\" (process {}) asks to use the key \"{}\" ({}, {})\nfor {}.",
-        clean(&requester.comm),
+        "{NAME}: the program {} (process {}) asks to use the key {} ({}, {})\nfor {}.",
+        quoted(&requester.comm),
         requester.pid,
-        clean(&prompt.key.comment),
+        quoted(&prompt.key.comment),
         clean(&prompt.key.algorithm),
         clean(&prompt.key.fingerprint),
         purpose_text(&prompt.purpose),
     );
+    if let Some(exe) = exe {
+        let _ = write!(text, "\nProgram file: {}", quoted(exe));
+    }
     if let Some(command) = requester.argv.first() {
-        let _ = write!(text, "\nCommand: \"{}\"", clean(command));
+        let _ = write!(text, "\nCommand: {}", quoted(command));
         for argument in requester.argv.iter().skip(1) {
-            let _ = write!(text, " \"{}\"", clean(argument));
+            let _ = write!(text, " {}", quoted(argument));
         }
         if requester.arguments_truncated {
             text.push_str(" (the list of arguments is not complete)");
@@ -269,6 +329,21 @@ pub fn request_text(prompt: &Prompt) -> String {
             "\nThe request comes through the forwarded agent of: {}.",
             hops.join(", ")
         );
+    }
+    if !requester.ancestors.is_empty() {
+        let parents: Vec<String> = requester
+            .ancestors
+            .iter()
+            .map(|ancestor| format!("{} (process {})", quoted(&ancestor.comm), ancestor.pid))
+            .collect();
+        let _ = write!(text, "\nStarted by: {}.", parents.join(", "));
+    }
+    match waiting {
+        0 => {}
+        1 => text.push_str("\n1 more request is waiting."),
+        waiting => {
+            let _ = write!(text, "\n{waiting} more requests are waiting.");
+        }
     }
     text
 }
@@ -283,7 +358,7 @@ pub fn instruction(kind: &PromptKind) -> String {
         }
         PromptKind::Pin { retries: None } => "Type the PIN of the security key: ".into(),
         PromptKind::NoDevice { labels } => {
-            let labels: Vec<String> = labels.iter().map(|label| clean(label)).collect();
+            let labels: Vec<String> = labels.iter().map(|label| quoted(label)).collect();
             if labels.is_empty() {
                 "Connect a security key.".into()
             } else {

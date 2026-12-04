@@ -397,14 +397,22 @@ impl BrokerRegistry {
         Ok(())
     }
 
-    pub fn open_prompt(&self, mut prompt: Prompt) -> PendingPrompt {
+    pub fn open_prompt(&self, prompt: Prompt) -> PendingPrompt {
+        self.open_prompt_for(prompt, None)
+    }
+
+    pub fn open_prompt_for(
+        &self,
+        mut prompt: Prompt,
+        requester: Option<BorrowedFd<'_>>,
+    ) -> PendingPrompt {
         let Some(connection) = self.connection() else {
             return PendingPrompt::unavailable();
         };
         let (id, receiver) = connection.expect(&self.next_id, Expected::Answer);
         prompt.id = id;
         if connection
-            .send(&DaemonMessage::Prompt(Box::new(prompt)), None)
+            .send(&DaemonMessage::Prompt(Box::new(prompt)), requester)
             .is_err()
         {
             connection.forget(id);

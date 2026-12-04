@@ -1,5 +1,5 @@
 use std::fmt;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -185,6 +185,7 @@ struct Job {
     key: Arc<LoadedKey>,
     data: Vec<u8>,
     template: Prompt,
+    requester: Option<OwnedFd>,
     client: Option<OwnedFd>,
     deadline: Instant,
 }
@@ -222,8 +223,13 @@ impl Job {
         }
     }
 
+    fn show(&self, kind: PromptKind) -> PendingPrompt {
+        self.registry
+            .open_prompt_for(self.prompt(kind), self.requester.as_ref().map(AsFd::as_fd))
+    }
+
     fn open_prompt(&self, kind: PromptKind) -> Result<PendingPrompt, SignError> {
-        let pending = self.registry.open_prompt(self.prompt(kind));
+        let pending = self.show(kind);
         if pending.id() == 0 {
             return Err(SignError::NotShown);
         }
@@ -263,17 +269,17 @@ impl Job {
             if self.config.device_wait.is_zero() || Instant::now() >= wait_deadline {
                 let notice = match waiting.take() {
                     Some(pending) => pending,
-                    None => self.registry.open_prompt(self.prompt(PromptKind::NoDevice {
+                    None => self.show(PromptKind::NoDevice {
                         labels: labels.to_vec(),
-                    })),
+                    }),
                 };
                 notice.detach();
                 return Err(SignError::NoDevice);
             }
             let pending = waiting.get_or_insert_with(|| {
-                self.registry.open_prompt(self.prompt(PromptKind::NoDevice {
+                self.show(PromptKind::NoDevice {
                     labels: labels.to_vec(),
-                }))
+                })
             });
             if pending
                 .try_answer()
@@ -709,6 +715,8 @@ impl Signer for FidoSigner {
             log::error(format_args!("the configured timeouts are too long"));
             return None;
         };
+        let (requester, requester_pidfd) =
+            Requester::describe_with_pidfd(pid, request.peer.uid, request.client);
         let job = Job {
             source: Arc::clone(&self.source),
             registry: Arc::clone(&self.registry),
@@ -724,10 +732,11 @@ impl Signer for FidoSigner {
                     fingerprint: fingerprint.to_string(),
                     algorithm: request.key.public_key.algorithm().into(),
                 },
-                requester: Requester::describe(pid, request.peer.uid, request.client),
+                requester,
                 purpose: request.purpose.describe(),
                 forwarded_via: request.forwarded_via.clone(),
             },
+            requester: requester_pidfd,
             client: request
                 .client
                 .and_then(|client| client.try_clone_to_owned().ok()),

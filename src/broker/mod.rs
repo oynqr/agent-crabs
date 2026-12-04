@@ -10,13 +10,19 @@ mod tests;
 
 use std::collections::HashSet;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::prompt::frame::{receive_frame, write_frame};
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+
+use crate::daemon::log;
+use crate::prompt::frame::{ReceivedFrame, receive_frame, write_frame};
 use crate::prompt::protocol::{
     BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt, TicketUse,
 };
@@ -24,6 +30,10 @@ use present::{Notifier, Presenter, Window};
 
 pub const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
 pub const SOCKET_NAME: &str = "prompt.sock";
+pub const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
+pub const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
+pub const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+const RETRY_FACTOR: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokerOptions {
@@ -55,6 +65,7 @@ struct Ids {
 #[derive(Default)]
 pub struct PromptState {
     ids: Mutex<Ids>,
+    disconnected: AtomicBool,
 }
 
 impl PromptState {
@@ -74,7 +85,11 @@ impl PromptState {
     }
 
     pub fn is_closed(&self, id: u32) -> bool {
-        self.ids().closed.contains(&id)
+        self.disconnected.load(Ordering::Acquire) || self.ids().closed.contains(&id)
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.ids().waiting.len()
     }
 
     fn finished(&self, id: u32) {
@@ -82,9 +97,13 @@ impl PromptState {
         ids.waiting.remove(&id);
         ids.closed.remove(&id);
     }
+
+    fn disconnect(&self) {
+        self.disconnected.store(true, Ordering::Release);
+    }
 }
 
-pub struct Writer(Mutex<UnixStream>);
+pub struct Writer(pub Mutex<UnixStream>);
 
 impl Writer {
     pub fn send(&self, message: &BrokerMessage) -> io::Result<()> {
@@ -93,26 +112,31 @@ impl Writer {
     }
 }
 
-enum Work {
-    Prompt(Box<Prompt>),
-    TicketUsed(Box<TicketUse>),
+pub struct QueuedPrompt {
+    pub prompt: Box<Prompt>,
+    pub pidfd: Option<OwnedFd>,
 }
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn present_all(work: &Receiver<Work>, presenter: &Presenter, state: &PromptState) {
-    for item in work {
-        match item {
-            Work::Prompt(prompt) => {
-                let id = prompt.id;
-                presenter.present(&prompt, state);
-                state.finished(id);
-            }
-            Work::TicketUsed(ticket) => presenter.ticket_used(&ticket),
-        }
+fn present_all(work: &Receiver<QueuedPrompt>, presenter: &Presenter, state: &PromptState) {
+    for queued in work {
+        let id = queued.prompt.id;
+        presenter.present(&queued.prompt, queued.pidfd.as_ref(), state);
+        state.finished(id);
     }
+}
+
+fn announce_all(tickets: &Receiver<Box<TicketUse>>, presenter: &Presenter) {
+    for ticket in tickets {
+        presenter.ticket_used(&ticket);
+    }
+}
+
+pub fn harden() -> io::Result<()> {
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(io::Error::from)
 }
 
 pub fn serve(
@@ -138,22 +162,29 @@ pub fn serve(
         }
     }
     let state = Arc::new(PromptState::default());
-    let presenter = Presenter {
-        window,
-        notifier,
-        writer: Arc::clone(&writer),
-    };
+    let presenter = Arc::new(Presenter::new(window, notifier, Arc::clone(&writer)));
     let (queue, work) = mpsc::channel();
-    let presenter_state = Arc::clone(&state);
+    let (notices, tickets) = mpsc::channel();
+    let presentation_state = Arc::clone(&state);
+    let presentation_presenter = Arc::clone(&presenter);
     let presentation = thread::Builder::new()
         .name("presentation".into())
-        .spawn(move || present_all(&work, &presenter, &presenter_state))?;
-    let result = read_messages(&mut reader, &writer, &state, &queue);
+        .spawn(move || present_all(&work, &presentation_presenter, &presentation_state))?;
+    let announcer = thread::Builder::new()
+        .name("ticket-notices".into())
+        .spawn(move || announce_all(&tickets, &presenter))?;
+    let result = read_messages(&mut reader, &writer, &state, &queue, &notices);
+    state.disconnect();
     drop(queue);
+    drop(notices);
     let _ = reader.shutdown(std::net::Shutdown::Both);
-    presentation
-        .join()
-        .map_err(|_| io::Error::other("the presentation thread stopped unexpectedly"))?;
+    let presentation_ended = presentation.join().is_ok();
+    let announcer_ended = announcer.join().is_ok();
+    if !(presentation_ended && announcer_ended) {
+        return Err(io::Error::other(
+            "a thread of the prompt broker stopped unexpectedly",
+        ));
+    }
     result
 }
 
@@ -161,14 +192,20 @@ fn read_messages(
     reader: &mut UnixStream,
     writer: &Writer,
     state: &PromptState,
-    queue: &mpsc::Sender<Work>,
+    queue: &Sender<QueuedPrompt>,
+    notices: &Sender<Box<TicketUse>>,
 ) -> io::Result<()> {
-    while let Some(frame) = receive_frame(reader)? {
-        let message = DaemonMessage::decode(&frame.payload)
+    while let Some(ReceivedFrame {
+        payload,
+        descriptors,
+    }) = receive_frame(reader)?
+    {
+        let message = DaemonMessage::decode(&payload)
             .map_err(|_| invalid("the daemon sent a message with an unknown format"))?;
+        let descriptor = descriptors.into_iter().next();
         match message {
             DaemonMessage::Describe { id } => {
-                let description = frame.descriptors.first().map_or(
+                let description = descriptor.as_ref().map_or(
                     Description {
                         id,
                         exe: None,
@@ -181,14 +218,18 @@ fn read_messages(
             }
             DaemonMessage::Prompt(prompt) => {
                 state.queued(prompt.id);
-                if queue.send(Work::Prompt(prompt)).is_err() {
+                let queued = QueuedPrompt {
+                    prompt,
+                    pidfd: descriptor,
+                };
+                if queue.send(queued).is_err() {
                     return Err(io::Error::other("the presentation thread stopped"));
                 }
             }
             DaemonMessage::Close { id } => state.close(id),
             DaemonMessage::TicketUsed(ticket) => {
-                if queue.send(Work::TicketUsed(ticket)).is_err() {
-                    return Err(io::Error::other("the presentation thread stopped"));
+                if notices.send(ticket).is_err() {
+                    return Err(io::Error::other("the notice thread stopped"));
                 }
             }
             DaemonMessage::Hello { .. } => return Err(invalid("the daemon sent a second hello")),
@@ -197,19 +238,46 @@ fn read_messages(
     Ok(())
 }
 
+pub fn serve_forever(
+    connect: &mut dyn FnMut() -> io::Result<UnixStream>,
+    window: &Arc<dyn Window>,
+    notifier: &Arc<dyn Notifier>,
+) -> ! {
+    let mut delay = FIRST_RETRY_DELAY;
+    loop {
+        let started = Instant::now();
+        match connect().and_then(|stream| serve(stream, Arc::clone(window), Arc::clone(notifier))) {
+            Ok(()) => log::warning(format_args!("the agent closed the prompt connection")),
+            Err(error) => log::warning(format_args!("the prompt connection failed: {error}")),
+        }
+        if started.elapsed() >= STABLE_CONNECTION {
+            delay = FIRST_RETRY_DELAY;
+        }
+        thread::sleep(delay);
+        delay = (delay * RETRY_FACTOR).min(MAXIMUM_RETRY_DELAY);
+    }
+}
+
 pub fn run(options: &BrokerOptions) -> io::Result<()> {
+    harden()?;
     let socket = match &options.socket {
         Some(socket) => socket.clone(),
         None => default_socket()?,
     };
-    let stream = UnixStream::connect(&socket).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot connect to {}: {error}", socket.display()),
-        )
-    })?;
     let bus = Arc::new(dbus::Bus::start()?);
     let environment = window::RecentEnvironment::new(Arc::clone(&bus));
-    let window = window::ChildWindow::new(Arc::new(environment));
-    serve(stream, Arc::new(window), bus)
+    let window: Arc<dyn Window> = Arc::new(window::ChildWindow::new(Arc::new(environment)));
+    let notifier: Arc<dyn Notifier> = bus;
+    serve_forever(
+        &mut || {
+            UnixStream::connect(&socket).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot connect to {}: {error}", socket.display()),
+                )
+            })
+        },
+        &window,
+        &notifier,
+    )
 }

@@ -57,6 +57,7 @@ let
         nativeBuildInputs = testArgs.nativeBuildInputs ++ [
           pkgs.openssh
           pkgs.systemd
+          pkgs.util-linux
         ];
       }
     );

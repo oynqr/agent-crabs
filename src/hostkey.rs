@@ -702,6 +702,45 @@ mod tests {
         assert_eq!(HostKey::parse(&nested).err(), Some(NESTED_CERTIFICATE));
     }
 
+    #[test]
+    fn certificates_are_fingerprinted_by_their_plain_key() {
+        let authority = ed25519_key(2);
+        let hosts = [
+            ed25519_key(1),
+            composite_key(),
+            p256_key(),
+            p384_key(),
+            p521_key(),
+            rsa_key(RSA_SHA256_ALGORITHM),
+        ];
+        for host in &hosts {
+            let base = Reader::new(&host.blob).str().unwrap().to_owned();
+            let algorithm = certificate_base_name(&base);
+            let blob = certificate(&algorithm, &host.blob, &authority);
+            let expected = Fingerprint(Sha256::digest(&host.blob).into());
+            assert_eq!(
+                HostKey::parse(&blob).unwrap().fingerprint(),
+                expected,
+                "{base}"
+            );
+            assert_eq!(plain_fingerprint(&blob), expected, "{base}");
+            assert_eq!(plain_fingerprint(&host.blob), expected, "{base}");
+            assert_eq!(HostKey::parse(&host.blob).unwrap().fingerprint(), expected);
+        }
+        assert_eq!(
+            plain_fingerprint(b"not a key"),
+            Fingerprint(Sha256::digest(b"not a key").into())
+        );
+    }
+
+    fn certificate_base_name(base: &str) -> String {
+        if base == composite::ALGORITHM {
+            COMPOSITE_CERTIFICATE_ALGORITHM.to_owned()
+        } else {
+            format!("{base}{CERTIFICATE_SUFFIX}")
+        }
+    }
+
     const SK_APPLICATION: &str = "ssh:";
     const SK_FLAGS: u8 = 1;
     const SK_COUNTER: u32 = 7;
