@@ -3,7 +3,7 @@ jobserverSetup() {
         return 0
     fi
     local node="${jobserverPath:-/dev/steve}"
-    if [[ ! ( -c "$node" || -p "$node" ) || ! -r "$node" || ! -w "$node" ]]; then
+    if [[ ! (-c "$node" || -p "$node") || ! -r "$node" || ! -w "$node" ]]; then
         echo "jobserverHook: $node not usable, falling back to -j${NIX_BUILD_CORES:-1}"
         return 0
     fi
@@ -28,7 +28,8 @@ _jobserverRun() {
     while (($#)); do
         case "$1" in
             -j | -l | --jobs | --load-average | --max-load)
-                if [[ "${2-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then shift; fi ;;
+                if [[ "${2-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then shift; fi
+                ;;
             -j* | -l[0-9]* | --jobs=* | --load-average=* | --max-load=*) ;;
             *) args+=("$1") ;;
         esac

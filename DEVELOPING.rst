@@ -24,7 +24,8 @@ that start Cargo do not make a ``target`` directory.
 Each Nix derivation of the project uses the jobserver hook in
 ``nix/jobserver``. The hook uses ``/dev/steve`` if it is available. If it is
 not available, the build uses the usual number of jobs. The ``jobserver``
-check fails if a derivation does not use the hook.
+check fails if a derivation does not use the hook. The hook itself and the
+ninja package of the hook do not use the hook, because they supply it.
 
 Dependencies
 ------------
@@ -52,14 +53,17 @@ Safety rules
 ------------
 
 Cargo forbids unsafe Rust code in all targets of this package. The
-``repository-rules`` check reads all files that Git knows. It finds files
-that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,
-comments and characters that are not ASCII. In Nix strings, a ``#`` after
-a space, a tab, a new line or one of ``;&|()`` is a comment. Put input data
-and binary test files in ``tests/data`` or ``benches/data``. The check does
-not examine the contents of these directories. The ``toolchain`` check makes
-sure that Cargo, rustc, Clippy and rustfmt have the version in
-``rustVersion`` of ``flake.nix``.
+``repository-rules`` check reads all files that Git knows. It finds files that
+must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files, comments
+and characters that are not ASCII. The check reads each Nix string and each
+``run`` value of a workflow as shell code. Thus a ``#`` that starts a shell
+word is a comment, but a ``#!`` line at the start of the text is not. The check
+also reads the literal blocks of the ``.rst`` files. A literal block without a
+language is shell code. Put input data and binary test files in ``tests/data``
+or ``benches/data``. The check does not examine the text of these files, but
+source files are not permitted there. The ``toolchain`` check makes sure that
+Cargo, rustc, Clippy and rustfmt have the version in ``rustVersion`` of
+``flake.nix``.
 
 Performance
 -----------

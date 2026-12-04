@@ -1,3 +1,4 @@
+import ast
 import io
 import pathlib
 import re
@@ -5,6 +6,7 @@ import sys
 import tokenize
 import tomllib
 
+import yaml
 from docutils import nodes
 from docutils.core import publish_doctree
 
@@ -99,29 +101,83 @@ def rust_tokens(text):
         index += 1
 
 
-SHELL_SEPARATORS = " \t\n;&|()"
+SHELL_SEPARATORS = " \t\n;&|()`"
 DATA_PATH = re.compile(r"(tests|benches)/data/.+")
+SOURCE_SUFFIXES = {".rs", ".nix", ".sh", ".py", ".toml", ".yml", ".rst"}
 FILES_WITHOUT_COMMENTS = {"LICENSE", "flake.lock", "Cargo.lock"}
 GITIGNORE = "/result\n/target\n"
+NIX_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+INTERPOLATION_PLACEHOLDER = "x"
 
 
-def is_comment_start(text, index, content_start):
-    if index != content_start and text[index - 1] not in SHELL_SEPARATORS:
+def shell_comments(text):
+    quote = None
+    index = 0
+    length = len(text)
+    while index < length:
+        character = text[index]
+        if quote == "'":
+            if character == "'":
+                quote = None
+            index += 1
+        elif quote is not None:
+            if character == "\\":
+                index += 2
+                continue
+            if character == quote[-1]:
+                quote = None
+            index += 1
+        elif character == "\\":
+            index += 2
+        elif text.startswith("$'", index):
+            quote = "$'"
+            index += 2
+        elif character in "'\"":
+            quote = character
+            index += 1
+        elif character == "#" and (index == 0 or text[index - 1] in SHELL_SEPARATORS):
+            shebang = text.startswith("#!", index) and text[:index].strip() == ""
+            if not shebang:
+                yield index
+            end = text.find("\n", index)
+            index = length if end < 0 else end
+        else:
+            index += 1
+
+
+class NixString:
+    def __init__(self, kind):
+        self.kind = kind
+        self.characters = []
+        self.positions = []
+
+    def add(self, characters, position):
+        for character in characters:
+            self.characters.append(character)
+            self.positions.append(position)
+
+    def comments(self):
+        for index in shell_comments("".join(self.characters)):
+            yield self.positions[index]
+
+
+def starts_indented_string(text, index):
+    if not text.startswith("''", index):
         return False
-    line_start = max(text.rfind("\n", 0, index) + 1, content_start)
-    at_line_start = text[line_start:index].strip(" \t") == ""
-    return not (at_line_start and text.startswith("#!", index))
+    if index == 0:
+        return True
+    previous = text[index - 1]
+    return not (previous.isalnum() or previous in "_'-")
 
 
 def nix_comments(text):
     stack = ["code"]
-    content_start = 0
     index = 0
     length = len(text)
     while index < length:
-        state = stack[-1]
+        top = stack[-1]
         character = text[index]
-        if state in ("code", "brace", "interpolation"):
+        if isinstance(top, str):
             if character == "#":
                 yield index
                 end = text.find("\n", index)
@@ -131,13 +187,11 @@ def nix_comments(text):
                 end = text.find("*/", index + 2)
                 index = length if end < 0 else end + 2
             elif character == '"':
-                stack.append("string")
+                stack.append(NixString("string"))
                 index += 1
-                content_start = index
-            elif text.startswith("''", index):
-                stack.append("indented")
+            elif starts_indented_string(text, index):
+                stack.append(NixString("indented"))
                 index += 2
-                content_start = index
             elif text.startswith("${", index):
                 stack.append("interpolation")
                 index += 2
@@ -151,67 +205,56 @@ def nix_comments(text):
             else:
                 index += 1
             continue
-        if state == "string":
-            if character == "\\":
+        if top.kind == "string":
+            if character == "\\" and index + 1 < length:
+                following = text[index + 1]
+                top.add(NIX_ESCAPES.get(following, following), index)
                 index += 2
                 continue
             if character == '"':
+                yield from top.comments()
                 stack.pop()
                 index += 1
                 continue
         else:
-            if text.startswith("''$", index) or text.startswith("'''", index):
+            if text.startswith("''$", index):
+                top.add("$", index)
                 index += 3
                 continue
-            if text.startswith("''\\", index):
+            if text.startswith("'''", index):
+                top.add("''", index)
+                index += 3
+                continue
+            if text.startswith("''\\", index) and index + 3 < length:
+                following = text[index + 3]
+                top.add(NIX_ESCAPES.get(following, following), index)
                 index += 4
                 continue
             if text.startswith("''", index):
+                yield from top.comments()
                 stack.pop()
                 index += 2
                 continue
         if text.startswith("$${", index):
+            top.add("$${", index)
             index += 3
         elif text.startswith("${", index):
+            top.add(INTERPOLATION_PLACEHOLDER, index)
             stack.append("interpolation")
             index += 2
         else:
-            if character == "#" and is_comment_start(text, index, content_start):
-                yield index
-            index += 1
-
-
-def shell_comments(text):
-    quote = None
-    index = 0
-    length = len(text)
-    while index < length:
-        character = text[index]
-        if quote == "'":
-            if character == "'":
-                quote = None
-            index += 1
-        elif quote == '"':
-            if character == "\\":
-                index += 2
-                continue
-            if character == '"':
-                quote = None
-            index += 1
-        elif character == "\\":
-            index += 2
-        elif character in "'\"":
-            quote = character
-            index += 1
-        elif character == "#" and is_comment_start(text, index, 0):
-            yield index
-            end = text.find("\n", index)
-            index = length if end < 0 else end
-        else:
+            top.add(character, index)
             index += 1
 
 
 TOML_MULTILINE_DELIMITERS = ('"""', "'''")
+
+
+def escaped(text, index):
+    backslashes = 0
+    while index - backslashes > 0 and text[index - backslashes - 1] == "\\":
+        backslashes += 1
+    return backslashes % 2 == 1
 
 
 def toml_comments(text):
@@ -226,7 +269,7 @@ def toml_comments(text):
             end = index + len(delimiter)
             while True:
                 end = text.find(delimiter, end)
-                if end < 0 or delimiter == "'''" or text[end - 1] != "\\":
+                if end < 0 or delimiter == "'''" or not escaped(text, end):
                     break
                 end += 1
             index = length if end < 0 else end + len(delimiter)
@@ -247,35 +290,52 @@ def toml_comments(text):
 
 
 def yaml_comments(text):
-    for line_number, line in enumerate(text.split("\n"), start=1):
-        quote = None
-        column = 0
-        while column < len(line):
-            character = line[column]
-            if quote == '"':
-                if character == "\\":
-                    column += 2
-                    continue
-                if character == '"':
-                    quote = None
-            elif quote == "'":
-                if line.startswith("''", column):
-                    column += 2
-                    continue
-                if character == "'":
-                    quote = None
-            elif character in "'\"" and (column == 0 or line[column - 1] in " :[{,-"):
-                quote = character
-            elif character == "#" and (column == 0 or line[column - 1] in " \t"):
-                yield line_number
-                break
-            column += 1
+    tokens = list(yaml.scan(text, Loader=yaml.SafeLoader))
+    scalars = [token for token in tokens if isinstance(token, yaml.ScalarToken)]
+    spans = [(token.start_mark.index, token.end_mark.index) for token in scalars]
+    for match in re.finditer("#", text):
+        index = match.start()
+        if index > 0 and text[index - 1] not in " \t\n":
+            continue
+        if any(start <= index < end for start, end in spans):
+            continue
+        yield index
+    for key, separator, value in zip(tokens, tokens[1:], tokens[2:]):
+        if (
+            isinstance(key, yaml.ScalarToken)
+            and key.value == "run"
+            and isinstance(separator, yaml.ValueToken)
+            and isinstance(value, yaml.ScalarToken)
+        ) and next(shell_comments(value.value), None) is not None:
+            yield value.start_mark.index
 
 
 def python_comments(text):
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.COMMENT:
             yield token.start[0]
+    for node in ast.walk(ast.parse(text)):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            yield node.lineno
+
+
+def rust_problems(text):
+    for token, index in rust_tokens(text):
+        if token is None:
+            yield index, "comments are not permitted"
+        elif token == "unsafe":
+            yield index, "unsafe code is not permitted"
+        elif token == "include" and text.startswith("!", index + len(token)):
+            yield index, "the include macro is not permitted"
+        elif token == "doc":
+            before = text[:index].rstrip()
+            after = text[index + len(token) :].lstrip()
+            if before.endswith(("[", "(", ",")) and after.startswith(("=", "(")):
+                yield index, "documentation attributes are not permitted"
 
 
 def offsets(scanner):
@@ -286,50 +346,63 @@ def offsets(scanner):
     return lines
 
 
+def python_block_comments(text):
+    try:
+        return list(python_comments(text))
+    except (SyntaxError, tokenize.TokenError):
+        return list(shell_comments(text))
+
+
+def rust_block_comments(text):
+    return [index for index, _ in rust_problems(text)]
+
+
+SHELL_LANGUAGES = {"bash", "console", "fish", "sh", "shell", "shell-session", "zsh"}
 LITERAL_BLOCK_SCANNERS = {
-    "bash": shell_comments,
-    "console": shell_comments,
-    "shell": shell_comments,
-    "sh": shell_comments,
+    **dict.fromkeys(SHELL_LANGUAGES, shell_comments),
+    "json": rust_block_comments,
     "nix": nix_comments,
+    "python": python_block_comments,
+    "rust": rust_block_comments,
     "toml": toml_comments,
+    "yaml": yaml_comments,
 }
 
 
-def rst_comments(path, text):
+def rst_problems(path, text):
     tree = publish_doctree(
         text,
         source_path=str(path),
         settings_overrides={"halt_level": 5, "report_level": 5},
     )
     for comment in tree.findall(nodes.comment):
-        yield comment.line or 0
+        yield comment.line or 0, "comments are not permitted"
+    for raw in tree.findall(nodes.raw):
+        yield raw.line or 0, "raw blocks are not permitted"
     for block in tree.findall(nodes.literal_block):
-        for language in block["classes"]:
-            scanner = LITERAL_BLOCK_SCANNERS.get(language)
-            if scanner is not None and next(scanner(block.astext()), None) is not None:
-                yield block.line or 0
+        languages = [name.lower() for name in block["classes"] if name != "code"]
+        language = languages[0] if languages else "shell"
+        scanner = LITERAL_BLOCK_SCANNERS.get(language)
+        if scanner is None:
+            yield block.line or 0, f"the check does not know the language {language}"
+        elif next(iter(scanner(block.astext())), None) is not None:
+            yield block.line or 0, "comments are not permitted"
 
 
 COMMENT_SCANNERS = {
     ".nix": offsets(nix_comments),
     ".toml": offsets(toml_comments),
     ".sh": offsets(shell_comments),
-    ".yml": yaml_comments,
+    ".yml": offsets(yaml_comments),
     ".py": python_comments,
 }
 
 
-def check_rust(relative, text, problems):
-    for token, index in rust_tokens(text):
-        if token is None:
-            problems.add(relative, line_of(text, index), "comments are not permitted")
-        elif token == "unsafe":
-            problems.add(relative, line_of(text, index), "unsafe code is not permitted")
-
-
 def check_file(path, relative, problems):
+    suffix = path.suffix
     if DATA_PATH.fullmatch(relative):
+        if suffix in SOURCE_SUFFIXES:
+            problems.add(relative, 0, "source files are not permitted in data")
         return
     data = path.read_bytes()
     if any(byte > 0x7F for byte in data):
@@ -341,17 +414,17 @@ def check_file(path, relative, problems):
         )
         return
     text = data.decode("ascii")
-    suffix = path.suffix
     if relative in FILES_WITHOUT_COMMENTS:
         return
     if relative == ".gitignore":
         if text != GITIGNORE:
             problems.add(relative, 1, ".gitignore must have only /result and /target")
     elif suffix == ".rs":
-        check_rust(relative, text, problems)
+        for index, message in rust_problems(text):
+            problems.add(relative, line_of(text, index), message)
     elif suffix == ".rst":
-        for line in rst_comments(path, text):
-            problems.add(relative, line, "comments are not permitted")
+        for line, message in rst_problems(path, text):
+            problems.add(relative, line, message)
     elif suffix in COMMENT_SCANNERS:
         for line in COMMENT_SCANNERS[suffix](text):
             problems.add(relative, line, "comments are not permitted")

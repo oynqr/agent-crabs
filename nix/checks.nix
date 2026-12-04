@@ -17,8 +17,6 @@ let
     testArtifacts
     ;
 
-  hostTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-
   runCheck =
     name: inputs: script:
     pkgs.runCommand "agent-crabs-${name}" {
@@ -55,7 +53,7 @@ let
         nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.python3 ];
         buildPhaseCargoCommand = ''
           cargo tree --locked --offline --duplicates \
-            --edges normal,build,dev --target ${hostTarget} \
+            --edges normal,build,dev --target all \
             --depth 0 --prefix none --format '{p}' >cargo-tree-duplicates
           python3 ${./duplicates.py} cargo-tree-duplicates ${lib.escapeShellArg (builtins.toJSON duplicateExceptions)}
         '';
@@ -66,7 +64,13 @@ let
     );
 
     repository-rules =
-      runCheck "repository-rules" [ (pkgs.python3.withPackages (python: [ python.docutils ])) ]
+      runCheck "repository-rules"
+        [
+          (pkgs.python3.withPackages (python: [
+            python.docutils
+            python.pyyaml
+          ]))
+        ]
         ''
           python3 ${./rules.py} ${repository}
           touch "$out"
@@ -130,6 +134,8 @@ let
           pkgs.nixfmt
           pkgs.prettier
           pkgs.ruff
+          pkgs.shellcheck
+          pkgs.shfmt
           pkgs.statix
           pkgs.taplo
         ]
@@ -144,6 +150,8 @@ let
           actionlint .github/workflows/*.yml
           find . -name '*.py' -exec ruff format --check --no-cache {} +
           find . -name '*.py' -exec ruff check --no-cache {} +
+          find . -name '*.sh' -exec shfmt --diff --indent 4 --case-indent {} +
+          find . -name '*.sh' -exec shellcheck --shell bash {} +
           touch "$out"
         '';
 

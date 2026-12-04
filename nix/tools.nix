@@ -107,6 +107,7 @@ let
         pkgs.nixfmt
         pkgs.prettier
         pkgs.ruff
+        pkgs.shfmt
         pkgs.taplo
         project.craneLib.rustfmt
       ]
@@ -124,6 +125,7 @@ let
         files '*.py' | xargs -0 -r ruff format --no-cache
         files '*.toml' | xargs -0 -r taplo fmt
         files '*.yml' | xargs -0 -r prettier --write --log-level warn
+        files '*.sh' | xargs -0 -r shfmt --write --indent 4 --case-indent
       '';
 in
 {
