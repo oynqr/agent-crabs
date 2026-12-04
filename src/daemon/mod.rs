@@ -1,10 +1,14 @@
 pub mod activation;
+pub mod fido;
 pub mod keys;
 pub mod log;
 pub mod peer;
 pub mod salt;
 pub mod server;
+pub mod signer;
 
+#[cfg(test)]
+mod signer_tests;
 #[cfg(test)]
 mod tests;
 
@@ -14,15 +18,19 @@ use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 use crate::prompt::BrokerRegistry;
 use activation::{ActivationError, Listeners};
+use fido::{FidoManager, HidrawSource};
 use log::Level;
 use peer::socket_owner;
 use salt::SaltSource;
-use server::{Daemon, UnavailableSigner};
+use server::Daemon;
+use signer::{FidoSigner, SignerConfig};
 
 pub const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
 pub const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
@@ -34,6 +42,23 @@ pub struct DaemonOptions {
     pub prompt_socket: Option<PathBuf>,
     pub state_directory: Option<PathBuf>,
     pub log_level: Option<Level>,
+    pub touch_timeout: Option<u64>,
+    pub device_wait: Option<u64>,
+}
+
+impl DaemonOptions {
+    pub fn signer_config(&self) -> SignerConfig {
+        let defaults = SignerConfig::default();
+        SignerConfig {
+            touch_timeout: self
+                .touch_timeout
+                .map_or(defaults.touch_timeout, Duration::from_secs),
+            device_wait: self
+                .device_wait
+                .map_or(defaults.device_wait, Duration::from_secs),
+            ..defaults
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -133,12 +158,16 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
         "started for uid {owner} with {} keys",
         keys.keys().len()
     ));
-    let daemon = Daemon::new(
-        owner,
-        keys,
-        BrokerRegistry::new(),
-        Box::new(UnavailableSigner),
+    let registry = BrokerRegistry::new();
+    let manager = FidoManager::start().map_err(failed("the security key thread cannot start"))?;
+    let signer = FidoSigner::new(
+        manager,
+        Arc::new(HidrawSource),
+        Arc::clone(&registry),
+        Arc::new(salt_secret),
+        options.signer_config(),
     );
+    let daemon = Daemon::new(owner, keys, registry, Box::new(signer));
     daemon
         .run(listeners)
         .map_err(failed("the daemon cannot start"))

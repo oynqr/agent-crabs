@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::io;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,7 +22,8 @@ pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub struct SignRequest<'a> {
-    pub key: &'a LoadedKey,
+    pub key: &'a Arc<LoadedKey>,
+    pub client: Option<BorrowedFd<'a>>,
     pub data: &'a [u8],
     pub flags: u32,
     pub purpose: &'a SignPurpose<'a>,
@@ -98,7 +100,12 @@ impl Daemon {
         &self.registry
     }
 
-    pub fn dispatch(&self, message: &[u8], peer: Peer) -> Cow<'_, [u8]> {
+    pub fn dispatch(
+        &self,
+        message: &[u8],
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+    ) -> Cow<'_, [u8]> {
         match Request::parse(message) {
             Ok(Request::RequestIdentities) => Cow::Borrowed(self.keys.identities().answer()),
             Ok(Request::Sign {
@@ -106,13 +113,20 @@ impl Daemon {
                 data,
                 flags,
             }) => self
-                .sign(key_blob, data, flags, peer)
+                .sign(key_blob, data, flags, peer, client)
                 .map_or(Cow::Borrowed(&FAILURE_REPLY[..]), Cow::Owned),
             Ok(Request::Other { .. }) | Err(_) => Cow::Borrowed(&FAILURE_REPLY[..]),
         }
     }
 
-    fn sign(&self, key_blob: &[u8], data: &[u8], flags: u32, peer: Peer) -> Option<Vec<u8>> {
+    fn sign(
+        &self,
+        key_blob: &[u8],
+        data: &[u8],
+        flags: u32,
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+    ) -> Option<Vec<u8>> {
         let key = self.keys.find(key_blob)?;
         let purpose = SignPurpose::parse(data, key_blob);
         if let StoredKey::Sk(sk) = &key.stored
@@ -128,6 +142,7 @@ impl Daemon {
         }
         let signature = self.signer.sign(&SignRequest {
             key,
+            client,
             data,
             flags,
             purpose: &purpose,
@@ -138,7 +153,7 @@ impl Daemon {
 
     fn serve(&self, mut stream: UnixStream, peer: Peer) {
         while let Ok(Some(message)) = read_message(&mut stream) {
-            let reply = self.dispatch(&message, peer);
+            let reply = self.dispatch(&message, peer, Some(stream.as_fd()));
             if write_reply(&mut stream, &reply).is_err() {
                 break;
             }

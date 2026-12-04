@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::agent::{Identities, IdentityError};
 use crate::key::PublicKey;
@@ -44,14 +45,14 @@ pub struct LoadedKey {
 
 #[derive(Debug, Default)]
 pub struct KeyStore {
-    keys: Vec<LoadedKey>,
+    keys: Vec<Arc<LoadedKey>>,
     identities: Identities,
 }
 
 impl KeyStore {
     pub fn push(&mut self, key: LoadedKey) -> Result<(), IdentityError> {
         self.identities.push(key.public_key.clone(), &key.comment)?;
-        self.keys.push(key);
+        self.keys.push(Arc::new(key));
         Ok(())
     }
 
@@ -59,13 +60,13 @@ impl KeyStore {
         &self.identities
     }
 
-    pub fn find(&self, blob: &[u8]) -> Option<&LoadedKey> {
+    pub fn find(&self, blob: &[u8]) -> Option<&Arc<LoadedKey>> {
         self.identities
             .position(blob)
             .and_then(|index| self.keys.get(index))
     }
 
-    pub fn keys(&self) -> &[LoadedKey] {
+    pub fn keys(&self) -> &[Arc<LoadedKey>] {
         &self.keys
     }
 }

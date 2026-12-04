@@ -230,6 +230,10 @@ impl PendingPrompt {
         self.id
     }
 
+    pub fn detach(mut self) {
+        self.finished = true;
+    }
+
     fn finish(&mut self, message: Result<BrokerMessage, ()>) -> Answer {
         self.finished = true;
         match message {

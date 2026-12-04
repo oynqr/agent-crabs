@@ -39,6 +39,16 @@ pub trait Transport {
     fn receive(&mut self, deadline: Instant) -> io::Result<Option<Packet>>;
 }
 
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn send(&mut self, packet: &Packet) -> io::Result<()> {
+        (**self).send(packet)
+    }
+
+    fn receive(&mut self, deadline: Instant) -> io::Result<Option<Packet>> {
+        (**self).receive(deadline)
+    }
+}
+
 #[derive(Debug)]
 pub enum CtapError {
     Io(io::Error),

@@ -35,6 +35,14 @@ Commands
   ``--state-directory <path>``
     Keep the keys and the salt secret in this directory.
 
+  ``--touch-timeout <seconds>``
+    Wait this number of seconds for a touch on the security key. The default
+    is 30.
+
+  ``--device-wait <seconds>``
+    Wait this number of seconds for a security key that is not connected.
+    The default is 0.
+
   ``--log-level <level>``
     Write only the messages of this level or of a higher level: error,
     warning, notice, info or debug.

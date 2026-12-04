@@ -351,15 +351,15 @@ fn the_daemon_answers_and_checks_sign_requests() {
         gid: 0,
     };
 
-    let answer = daemon.dispatch(&[REQUEST_IDENTITIES], peer);
+    let answer = daemon.dispatch(&[REQUEST_IDENTITIES], peer, None);
     assert_eq!(&answer[..], daemon_answer(&daemon));
 
     let unknown = sign_message(&web_key, b"arbitrary data");
-    assert_eq!(&daemon.dispatch(&unknown, peer)[..], FAILURE_REPLY);
+    assert_eq!(&daemon.dispatch(&unknown, peer, None)[..], FAILURE_REPLY);
     assert!(signer.purposes.lock().unwrap().is_empty());
 
     let data = sshsig::signed_data_for_message("git", HashAlgorithm::Sha512, b"commit");
-    let reply = daemon.dispatch(&sign_message(&web_key, &data), peer);
+    let reply = daemon.dispatch(&sign_message(&web_key, &data), peer, None);
     let mut reader = Reader::new(&reply[4..]);
     assert_eq!(reader.u8(), Ok(SIGN_RESPONSE));
     assert_eq!(reader.string(), Ok(FAKE_SIGNATURE));
@@ -372,11 +372,11 @@ fn the_daemon_answers_and_checks_sign_requests() {
 
     let absent = PublicKey::Ed25519([3; 32]);
     assert_eq!(
-        &daemon.dispatch(&sign_message(&absent, &data), peer)[..],
+        &daemon.dispatch(&sign_message(&absent, &data), peer, None)[..],
         FAILURE_REPLY
     );
-    assert_eq!(&daemon.dispatch(&[22], peer)[..], FAILURE_REPLY);
-    assert_eq!(&daemon.dispatch(&[], peer)[..], FAILURE_REPLY);
+    assert_eq!(&daemon.dispatch(&[22], peer, None)[..], FAILURE_REPLY);
+    assert_eq!(&daemon.dispatch(&[], peer, None)[..], FAILURE_REPLY);
 }
 
 fn daemon_answer(daemon: &Daemon) -> Vec<u8> {
@@ -404,7 +404,7 @@ fn ssh_keys_skip_the_websafe_check() {
         uid: current_uid(),
         gid: 0,
     };
-    let reply = daemon.dispatch(&sign_message(&ssh_key, b"arbitrary data"), peer);
+    let reply = daemon.dispatch(&sign_message(&ssh_key, b"arbitrary data"), peer, None);
     assert_ne!(&reply[..], FAILURE_REPLY);
     assert_eq!(*signer.purposes.lock().unwrap(), [Purpose::Unknown]);
 }

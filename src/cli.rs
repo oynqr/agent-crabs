@@ -26,6 +26,10 @@ Options of the daemon command:
   --prompt-socket <path>    Make the prompt socket at this path.
   --state-directory <path>  Keep the keys and the salt secret in this
                             directory.
+  --touch-timeout <seconds> Wait this number of seconds for a touch on the
+                            security key. The default is 30.
+  --device-wait <seconds>   Wait this number of seconds for a security key
+                            that is not connected. The default is 0.
   --log-level <level>       Write only the messages of this level or of a
                             higher level: error, warning, notice, info or
                             debug.
@@ -50,6 +54,8 @@ fn parse_daemon(parser: &mut lexopt::Parser) -> Result<DaemonOptions, lexopt::Er
             Long("agent-socket") => options.agent_socket = Some(parser.value()?.into()),
             Long("prompt-socket") => options.prompt_socket = Some(parser.value()?.into()),
             Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
+            Long("touch-timeout") => options.touch_timeout = Some(parser.value()?.parse()?),
+            Long("device-wait") => options.device_wait = Some(parser.value()?.parse()?),
             Long("log-level") => {
                 let name = parser.value()?.string()?;
                 let level = Level::from_name(&name)
@@ -168,9 +174,20 @@ mod tests {
                 prompt_socket: Some("/p".into()),
                 state_directory: Some("/s".into()),
                 log_level: Some(Level::Debug),
+                touch_timeout: None,
+                device_wait: None,
             })
         );
         assert!(parse(["daemon", "--log-level", "loud"]).is_err());
+        assert_eq!(
+            parse(["daemon", "--touch-timeout", "10", "--device-wait", "5"]).unwrap(),
+            Command::Daemon(DaemonOptions {
+                touch_timeout: Some(10),
+                device_wait: Some(5),
+                ..DaemonOptions::default()
+            })
+        );
+        assert!(parse(["daemon", "--touch-timeout", "soon"]).is_err());
         assert!(parse(["daemon", "--agent-socket"]).is_err());
         assert!(parse(["daemon", "extra"]).is_err());
     }
