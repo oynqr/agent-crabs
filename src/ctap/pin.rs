@@ -29,14 +29,14 @@ const HKDF_SALT: [u8; KEY_LENGTH] = [0; KEY_LENGTH];
 const HMAC_KEY_INFO: &[u8] = b"CTAP2 HMAC key";
 const AES_KEY_INFO: &[u8] = b"CTAP2 AES key";
 
-const COSE_KEY_TYPE: i64 = 1;
-const COSE_ALGORITHM: i64 = 3;
-const COSE_CURVE: i64 = -1;
-const COSE_X: i64 = -2;
-const COSE_Y: i64 = -3;
-const COSE_KEY_TYPE_EC2: i64 = 2;
-const COSE_ALGORITHM_ECDH_ES_HKDF_256: i64 = -25;
-const COSE_CURVE_P256: i64 = 1;
+pub const COSE_KEY_TYPE: i64 = 1;
+pub const COSE_ALGORITHM: i64 = 3;
+pub const COSE_CURVE: i64 = -1;
+pub const COSE_X: i64 = -2;
+pub const COSE_Y: i64 = -3;
+pub const COSE_KEY_TYPE_EC2: i64 = 2;
+pub const COSE_ALGORITHM_ECDH_ES_HKDF_256: i64 = -25;
+pub const COSE_CURVE_P256: i64 = 1;
 
 pub const PARAMETER_PROTOCOL: u64 = 0x01;
 pub const PARAMETER_SUBCOMMAND: u64 = 0x02;
@@ -268,7 +268,7 @@ pub fn new_key_agreement_secret() -> Result<EphemeralSecret, CtapError> {
     EphemeralSecret::try_generate_from_rng(&mut SysRng).map_err(randomness_error)
 }
 
-fn randomness_error(error: getrandom::Error) -> CtapError {
+pub(crate) fn randomness_error(error: getrandom::Error) -> CtapError {
     CtapError::Io(std::io::Error::other(error.to_string()))
 }
 

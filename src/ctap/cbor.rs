@@ -193,11 +193,16 @@ fn decode_value(decoder: &mut Decoder<'_>, depth: usize, remaining: &mut u64) ->
     })
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Value> {
+pub fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize)> {
     let mut decoder = Decoder::new(bytes);
     let mut remaining = MAXIMUM_ITEMS;
     let value = decode_value(&mut decoder, 0, &mut remaining)?;
-    if decoder.position() != bytes.len() {
+    Ok((value, decoder.position()))
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Value> {
+    let (value, length) = decode_prefix(bytes)?;
+    if length != bytes.len() {
         return Err(CborError("the data has bytes after the end"));
     }
     Ok(value)

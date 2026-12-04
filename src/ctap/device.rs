@@ -16,6 +16,21 @@ pub const STATUS_SUCCESS: u8 = 0x00;
 pub const STATUS_KEEPALIVE_CANCEL: u8 = 0x2d;
 pub const STATUS_ACTION_TIMEOUT: u8 = 0x2f;
 pub const STATUS_USER_ACTION_TIMEOUT: u8 = 0x3a;
+pub const STATUS_UNSUPPORTED_EXTENSION: u8 = 0x16;
+pub const STATUS_CREDENTIAL_EXCLUDED: u8 = 0x19;
+pub const STATUS_UNSUPPORTED_ALGORITHM: u8 = 0x26;
+pub const STATUS_OPERATION_DENIED: u8 = 0x27;
+pub const STATUS_UNSUPPORTED_OPTION: u8 = 0x2b;
+pub const STATUS_NO_CREDENTIALS: u8 = 0x2e;
+pub const STATUS_PIN_INVALID: u8 = 0x31;
+pub const STATUS_PIN_BLOCKED: u8 = 0x32;
+pub const STATUS_PIN_AUTH_INVALID: u8 = 0x33;
+pub const STATUS_PIN_AUTH_BLOCKED: u8 = 0x34;
+pub const STATUS_PIN_NOT_SET: u8 = 0x35;
+pub const STATUS_PIN_REQUIRED: u8 = 0x36;
+pub const STATUS_PIN_POLICY_VIOLATION: u8 = 0x37;
+pub const STATUS_UV_BLOCKED: u8 = 0x3c;
+pub const STATUS_UV_INVALID: u8 = 0x3f;
 const HID_ERROR_CHANNEL_BUSY: u8 = 0x06;
 
 pub trait Transport {
@@ -46,10 +61,13 @@ impl fmt::Display for CtapError {
             Self::Cancelled => formatter.write_str("the request was cancelled"),
             Self::Busy => formatter.write_str("the security key is busy with another program"),
             Self::Hid(code) => write!(formatter, "the security key sent the HID error {code:#04x}"),
-            Self::Status(code) => write!(
-                formatter,
-                "the security key sent the CTAP error {code:#04x}"
-            ),
+            Self::Status(code) => match status_message(*code) {
+                Some(message) => formatter.write_str(message),
+                None => write!(
+                    formatter,
+                    "the security key sent the CTAP error {code:#04x}"
+                ),
+            },
             Self::Framing(error) => error.fmt(formatter),
             Self::Cbor(error) => error.fmt(formatter),
             Self::Protocol(message) => write!(
@@ -62,6 +80,32 @@ impl fmt::Display for CtapError {
 }
 
 impl std::error::Error for CtapError {}
+
+const fn status_message(code: u8) -> Option<&'static str> {
+    Some(match code {
+        STATUS_UNSUPPORTED_EXTENSION => "the security key does not support a necessary extension",
+        STATUS_CREDENTIAL_EXCLUDED => "the key already uses this security key",
+        STATUS_UNSUPPORTED_ALGORITHM => "the security key does not support the algorithm",
+        STATUS_OPERATION_DENIED => "the user refused the request on the security key",
+        STATUS_UNSUPPORTED_OPTION => "the security key does not support a necessary option",
+        STATUS_NO_CREDENTIALS => "the security key does not have the credential of the key",
+        STATUS_PIN_INVALID => "the PIN is not correct",
+        STATUS_PIN_BLOCKED => "the PIN is blocked; reset the security key",
+        STATUS_PIN_AUTH_INVALID => "the PIN authentication is not valid",
+        STATUS_PIN_AUTH_BLOCKED => {
+            "too many incorrect PINs; remove the security key and insert it again"
+        }
+        STATUS_PIN_NOT_SET => "the security key has no PIN; set a PIN first",
+        STATUS_PIN_REQUIRED => "the security key requires a PIN",
+        STATUS_PIN_POLICY_VIOLATION => "the PIN does not obey the policy of the security key",
+        STATUS_UV_BLOCKED => "user verification is blocked; use the PIN",
+        STATUS_UV_INVALID => "user verification failed",
+        STATUS_ACTION_TIMEOUT | STATUS_USER_ACTION_TIMEOUT => {
+            "the security key was not touched in time"
+        }
+        _ => return None,
+    })
+}
 
 impl From<io::Error> for CtapError {
     fn from(error: io::Error) -> Self {

@@ -3,14 +3,12 @@ use std::io;
 use std::time::Instant;
 
 use super::cbor::{self, Value};
-use super::device::{STATUS_KEEPALIVE_CANCEL, STATUS_SUCCESS, Transport};
+use super::device::{STATUS_KEEPALIVE_CANCEL, Transport};
+pub use super::emulator::SOFT_AAGUID;
+use super::emulator::{Config, Emulator, STATUS_INVALID_COMMAND};
 use super::hid::{self, BROADCAST_CHANNEL, Command, Packet, Reassembler};
-use super::info::{AAGUID_LENGTH, COMMAND_GET_INFO};
 
-pub const SOFT_AAGUID: [u8; AAGUID_LENGTH] = *b"agent-crabs-soft";
 pub const SOFT_CHANNEL: u32 = 0x1234_5678;
-const STATUS_INVALID_COMMAND: u8 = 0x01;
-const STATUS_INVALID_CBOR: u8 = 0x12;
 const HID_ERROR_CHANNEL_BUSY: u8 = 0x06;
 const KEEPALIVE_USER_PRESENCE_NEEDED: u8 = 2;
 const PROTOCOL_VERSION: u8 = 2;
@@ -29,7 +27,7 @@ pub enum Behaviour {
 #[derive(Debug)]
 pub struct SoftAuthenticator {
     pub behaviour: Behaviour,
-    pub info: Value,
+    pub emulator: Emulator,
     reassembler: Reassembler,
     outgoing: VecDeque<Packet>,
     waiting: bool,
@@ -42,29 +40,15 @@ impl Default for SoftAuthenticator {
     }
 }
 
-fn texts(items: &[&str]) -> Value {
-    Value::Array(items.iter().map(|item| Value::text(item)).collect())
-}
-
 impl SoftAuthenticator {
     pub fn new(behaviour: Behaviour) -> Self {
+        Self::with_config(behaviour, Config::default())
+    }
+
+    pub fn with_config(behaviour: Behaviour, config: Config) -> Self {
         Self {
             behaviour,
-            info: Value::Map(vec![
-                (Value::Unsigned(1), texts(&["FIDO_2_0", "FIDO_2_1"])),
-                (Value::Unsigned(2), texts(&["credProtect", "hmac-secret"])),
-                (Value::Unsigned(3), Value::Bytes(SOFT_AAGUID.to_vec())),
-                (
-                    Value::Unsigned(4),
-                    Value::Map(vec![
-                        (Value::text("rk"), Value::Bool(false)),
-                        (Value::text("up"), Value::Bool(true)),
-                        (Value::text("clientPin"), Value::Bool(false)),
-                    ]),
-                ),
-                (Value::Unsigned(5), Value::Unsigned(1200)),
-                (Value::Unsigned(6), Value::Array(vec![Value::Unsigned(2)])),
-            ]),
+            emulator: Emulator::new(config),
             reassembler: Reassembler::default(),
             outgoing: VecDeque::new(),
             waiting: false,
@@ -90,16 +74,8 @@ impl SoftAuthenticator {
             self.reply_status(STATUS_INVALID_COMMAND, None);
             return;
         };
-        if !parameters.is_empty() && cbor::decode(parameters).is_err() {
-            self.reply_status(STATUS_INVALID_CBOR, None);
-            return;
-        }
-        if command == COMMAND_GET_INFO {
-            let info = self.info.clone();
-            self.reply_status(STATUS_SUCCESS, Some(&info));
-        } else {
-            self.reply_status(STATUS_INVALID_COMMAND, None);
-        }
+        let (status, body) = self.emulator.handle(command, parameters);
+        self.reply_status(status, body.as_ref());
     }
 
     fn handle(&mut self, channel: u32, message: &hid::Message) {

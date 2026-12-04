@@ -1,5 +1,8 @@
 pub mod cbor;
+pub mod credential;
 pub mod device;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub mod emulator;
 pub mod hid;
 pub mod hidraw;
 pub mod info;
@@ -22,5 +25,7 @@ pub fn get_info<T: Transport>(
     Info::parse(&response)
 }
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod tests;
