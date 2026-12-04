@@ -62,9 +62,12 @@ let
           cp -r "$directory" "$work/"
         fi
       done
-      CARGO_HOME="$work/cargo-home" CARGO_TARGET_DIR="$work/target" \
-        cargo update --manifest-path "$work/Cargo.toml" "$@"
-      cp "$work/Cargo.lock" Cargo.lock
+      repository=$(pwd)
+      (
+        cd "$work"
+        CARGO_HOME="$work/cargo-home" CARGO_TARGET_DIR="$work/target" cargo update "$@"
+      )
+      cp "$work/Cargo.lock" "$repository/Cargo.lock"
     '';
 
     bench =
@@ -96,14 +99,27 @@ let
         '';
   };
 
-  formatter = script "format" [ pkgs.findutils pkgs.nixfmt project.craneLib.rustfmt ] ''
-    find . -name '*.nix' -not -path './.git/*' -exec nixfmt {} +
-    for directory in src tests benches; do
-      if [ -d "$directory" ]; then
-        find "$directory" -name '*.rs' -exec rustfmt --edition 2024 {} +
-      fi
-    done
-  '';
+  formatter =
+    script "format"
+      [
+        pkgs.findutils
+        pkgs.git
+        pkgs.nixfmt
+        pkgs.prettier
+        pkgs.ruff
+        pkgs.taplo
+        project.craneLib.rustfmt
+      ]
+      ''
+        files() {
+          git ls-files -z --cached --others --exclude-standard -- "$@"
+        }
+        files '*.nix' | xargs -0 -r nixfmt
+        files '*.rs' | xargs -0 -r rustfmt --edition 2024
+        files '*.py' | xargs -0 -r ruff format --no-cache
+        files '*.toml' | xargs -0 -r taplo fmt
+        files '*.yml' | xargs -0 -r prettier --write --log-level warn
+      '';
 in
 {
   inherit formatter scripts;

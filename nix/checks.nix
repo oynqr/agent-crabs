@@ -4,6 +4,7 @@
   tools,
   repository,
   duplicateExceptions,
+  rustVersion,
 }:
 let
   inherit (pkgs) lib;
@@ -50,18 +51,12 @@ let
         pnameSuffix = "-duplicates";
         cargoArtifacts = null;
         doInstallCargoArtifacts = false;
-        expectedDuplicates = lib.concatStringsSep "\n" (lib.attrNames duplicateExceptions);
+        nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.python3 ];
         buildPhaseCargoCommand = ''
           cargo tree --locked --offline --duplicates \
             --edges normal,build,dev --target ${hostTarget} \
             --depth 0 --prefix none --format '{p}' >cargo-tree-duplicates
-          awk 'NF { print $1 }' cargo-tree-duplicates | sort -u >found-duplicates
-          printf '%s\n' "$expectedDuplicates" | awk 'NF' | sort -u >expected-duplicates
-          if ! diff -u expected-duplicates found-duplicates; then
-            echo "The duplicate dependencies are not the same as the exceptions in flake.nix:"
-            cat cargo-tree-duplicates
-            exit 1
-          fi
+          python3 ${./duplicates.py} cargo-tree-duplicates ${lib.escapeShellArg (builtins.toJSON duplicateExceptions)}
         '';
         installPhaseCommand = ''
           touch "$out"
@@ -69,43 +64,47 @@ let
       }
     );
 
-    repository-rules = runCheck "repository-rules" [ ] ''
-      cd ${repository}
-      status=0
-      fail() {
-        echo "$1"
-        status=1
-      }
-      if LC_ALL=C grep -rlP '[^\x00-\x7F]' .; then
-        fail "These files have characters that are not ASCII."
-      fi
-      if find . -name '*[^ -~]*' | grep .; then
-        fail "These file names have characters that are not ASCII."
-      fi
-      if find . -name '*.rs' -exec grep -nHE '^\s*(//|/\*)' {} +; then
-        fail "These Rust lines are comments."
-      fi
-      if find . \( -name '*.nix' -o -name '*.toml' -o -name '*.yml' -o -name '*.sh' -o -name .gitignore \) -exec grep -nHE '^\s*#' {} +; then
-        fail "These lines are comments."
-      fi
-      if find . -name build.rs | grep .; then
-        fail "A build.rs file is not permitted."
-      fi
-      if ! grep -qx 'build = false' Cargo.toml; then
-        fail "Cargo.toml must have build = false."
-      fi
-      if ! grep -qx 'unsafe_code = "forbid"' Cargo.toml; then
-        fail "Cargo.toml must forbid unsafe code."
-      fi
-      if find . -name '*.rs' -exec grep -nHw unsafe {} +; then
-        fail "Unsafe code is not permitted."
-      fi
-      if [ "$(cat .gitignore)" != "$(printf '/result\n/target')" ]; then
-        fail ".gitignore must have only /result and /target."
-      fi
-      [ "$status" = 0 ]
-      touch "$out"
-    '';
+    repository-rules =
+      runCheck "repository-rules" [ (pkgs.python3.withPackages (python: [ python.docutils ])) ]
+        ''
+          python3 ${./rules.py} ${repository}
+          touch "$out"
+        '';
+
+    toolchain =
+      let
+        components = {
+          inherit (craneLib)
+            cargo
+            clippy
+            rustc
+            rustfmt
+            ;
+        };
+        wrongVersions = lib.filterAttrs (
+          _: component: lib.versions.majorMinor component.version != rustVersion
+        ) components;
+      in
+      runCheck "toolchain"
+        [
+          craneLib.cargo
+          craneLib.clippy
+          craneLib.rustc
+        ]
+        (
+          if wrongVersions != { } then
+            ''
+              echo "These toolchain parts are not version ${rustVersion}: ${lib.concatStringsSep ", " (lib.attrNames wrongVersions)}"
+              exit 1
+            ''
+          else
+            ''
+              cargo --version | grep -F " ${rustVersion}."
+              rustc --version | grep -F " ${rustVersion}."
+              clippy-driver --version | grep -F " 0.1.${lib.versions.minor rustVersion}"
+              touch "$out"
+            ''
+        );
 
     single-binary =
       runCheck "single-binary"
@@ -129,6 +128,7 @@ let
           pkgs.deadnix
           pkgs.nixfmt
           pkgs.prettier
+          pkgs.ruff
           pkgs.statix
           pkgs.taplo
         ]
@@ -141,6 +141,8 @@ let
           taplo fmt --check Cargo.toml .cargo/config.toml
           prettier --check .github/dependabot.yml .github/workflows/*.yml
           actionlint .github/workflows/*.yml
+          ruff format --check --no-cache nix
+          ruff check --no-cache nix
           touch "$out"
         '';
 
@@ -215,7 +217,9 @@ let
 
   withoutJobserver = lib.attrNames (
     lib.filterAttrs (
-      _: derivation: !(lib.elem jobserver (derivation.nativeBuildInputs or [ ]))
+      _: derivation:
+      !(lib.elem jobserver (derivation.nativeBuildInputs or [ ]))
+      || (derivation.dontUseJobserver or false)
     ) ownDerivations
   );
 in

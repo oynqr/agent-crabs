@@ -14,8 +14,8 @@ shell, and do not make a ``target`` directory:
   nix build .#checks.x86_64-linux.clippy
   nix build .#checks.x86_64-linux.tests
 
-Use ``nix fmt`` to format the Nix files. The ``format`` check shows the
-necessary changes to the Rust code.
+Use ``nix fmt`` to format the Nix, Rust, Python, TOML and YAML files that
+Git knows. The ``format`` and ``lint`` checks show the necessary changes.
 
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
@@ -44,14 +44,18 @@ the directory when it stops:
 The ``duplicates`` check fails if two versions of a dependency are in the
 dependency tree. Only the exceptions in ``duplicateExceptions`` of
 ``flake.nix`` are permitted. Each exception gives the dependency chain that
-forces the second version.
+forces the second version. The check compares compatible versions: the
+major version, or the minor version for ``0.x`` versions.
 
 Safety rules
 ------------
 
 Cargo forbids unsafe Rust code in all targets of this package. The
-``repository-rules`` check also finds the ``unsafe`` keyword, ``build.rs``
-files, comments and characters that are not ASCII.
+``repository-rules`` check reads all files that Git knows. It finds files
+that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,
+comments and characters that are not ASCII. The ``toolchain`` check makes
+sure that Cargo, rustc, Clippy and rustfmt have the version in
+``rustVersion`` of ``flake.nix``.
 
 Performance
 -----------

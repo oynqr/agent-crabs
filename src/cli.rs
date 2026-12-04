@@ -46,8 +46,8 @@ where
         },
         _ => return Err(argument.unexpected()),
     };
-    if let Some(extra) = parser.next()? {
-        return Err(extra.unexpected());
+    if parser.next()?.is_some() {
+        return Err("only one command or option is permitted".into());
     }
     Ok(command)
 }
@@ -98,8 +98,12 @@ mod tests {
 
     #[test]
     fn extra_argument_is_an_error() {
-        assert!(parse(["version", "extra"]).is_err());
-        assert!(parse(["--version", "--help"]).is_err());
+        for arguments in [["version", "extra"], ["--version", "--help"], ["-h", "-V"]] {
+            assert_eq!(
+                parse(arguments).unwrap_err().to_string(),
+                "only one command or option is permitted"
+            );
+        }
     }
 
     #[test]

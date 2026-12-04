@@ -7,7 +7,12 @@
   };
 
   outputs =
-    { nixpkgs, crane, ... }:
+    {
+      self,
+      nixpkgs,
+      crane,
+      ...
+    }:
     let
       inherit (nixpkgs) lib;
 
@@ -36,34 +41,15 @@
         );
       };
 
-      repositorySource = lib.fileset.toSource {
-        root = ./.;
-        fileset = lib.fileset.unions (
-          [
-            ./flake.nix
-            ./flake.lock
-            ./.gitignore
-            ./Cargo.toml
-            ./Cargo.lock
-            ./.cargo
-            ./src
-            ./nix
-            ./README.rst
-            ./DEVELOPING.rst
-            ./LICENSE
-            ./.github
-          ]
-          ++ optionalDirectories
-        );
-      };
-
       duplicateExceptions = { };
+
+      rustVersion = "1.100";
 
       projectFor =
         pkgs:
         import ./nix/package.nix {
           inherit pkgs crane;
-          rustPackages = pkgs.rustPackages_1_100;
+          rustPackages = pkgs."rustPackages_${lib.replaceStrings [ "." ] [ "_" ] rustVersion}";
           src = cargoSource;
         };
 
@@ -92,10 +78,10 @@
       checks = forAllSystems (
         pkgs:
         import ./nix/checks.nix {
-          inherit pkgs duplicateExceptions;
+          inherit pkgs duplicateExceptions rustVersion;
           project = projectFor pkgs;
           tools = toolsFor pkgs;
-          repository = repositorySource;
+          repository = self;
         }
       );
 
