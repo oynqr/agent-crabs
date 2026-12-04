@@ -17,6 +17,15 @@ shell, and do not make a ``target`` directory:
 Use ``nix fmt`` to format the Nix, Rust, Python, TOML, YAML and shell files
 that Git knows. The ``format`` and ``lint`` checks show the necessary changes.
 
+The ``vm-ctap`` check starts a NixOS virtual machine with an emulated CanoKey
+security key. It runs the tests in ``tests/hardware.rs`` against the security
+key. These tests are ignored in the ``tests`` check. The check needs the
+``kvm`` and ``nixos-test`` system features:
+
+.. code-block:: bash
+
+  nix build .#checks.x86_64-linux.vm-ctap
+
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
 that start Cargo do not make a ``target`` directory.

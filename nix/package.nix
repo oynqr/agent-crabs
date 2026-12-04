@@ -69,6 +69,26 @@ let
     }
   );
 
+  hardwareTests = craneLib.mkCargoDerivation (
+    testArgs
+    // {
+      pnameSuffix = "-hardware-tests";
+      cargoArtifacts = testArtifacts;
+      doInstallCargoArtifacts = false;
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
+      buildPhaseCargoCommand = ''
+        cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
+        cargoWithProfile test --locked --test hardware --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
+      '';
+      installPhaseCommand = ''
+        mkdir -p "$out/bin"
+        executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "hardware" and .executable != null) | .executable' "$cargoBuildLog")
+        install -m 755 "$executable" "$out/bin/agent-crabs-hardware-tests"
+      '';
+      meta.mainProgram = "agent-crabs-hardware-tests";
+    }
+  );
+
   devShell = craneLib.devShell {
     packages = [
       pkgs.hyperfine
@@ -89,6 +109,7 @@ in
     commonArgs
     craneLib
     devShell
+    hardwareTests
     jobserver
     package
     testArgs

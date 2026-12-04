@@ -36,6 +36,11 @@ let
 
     format = craneLib.cargoFmt commonArgs;
 
+    vm-ctap = import ./vm-ctap.nix {
+      inherit pkgs jobserver;
+      inherit (project) hardwareTests;
+    };
+
     tests = craneLib.cargoTest (
       testArgs
       // {
@@ -221,7 +226,7 @@ let
     // toolChecks
     // {
       inherit cargoArtifacts testArtifacts;
-      inherit (project) benchArtifacts benches;
+      inherit (project) benchArtifacts benches hardwareTests;
     };
 
   jobserverSettings = [
@@ -232,7 +237,10 @@ let
 
   withoutJobserver = lib.attrNames (
     lib.filterAttrs (
-      _: derivation:
+      _: candidate:
+      let
+        derivation = candidate.config.rawTestDerivation or candidate;
+      in
       !(lib.elem jobserver (derivation.nativeBuildInputs or [ ]))
       || lib.any (
         value: builtins.isString value && lib.any (name: lib.hasInfix name value) jobserverSettings
