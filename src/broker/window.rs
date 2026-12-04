@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::{self, Read as _};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use crate::prompt::protocol::{Answer, BrokerMessage, DaemonMessage, Prompt};
 
 pub const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
+pub const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
 pub const POLL_SLICE: Duration = Duration::from_millis(100);
 pub const WINDOW_COMMAND: &str = "prompt-window";
 pub const CACHE_VARIABLE: &str = "XDG_CACHE_HOME";
@@ -27,9 +28,43 @@ pub trait EnvironmentSource: Send + Sync {
     fn environment(&self) -> Option<Environment>;
 }
 
+impl<Source: EnvironmentSource + ?Sized> EnvironmentSource for Arc<Source> {
+    fn environment(&self) -> Option<Environment> {
+        Source::environment(self)
+    }
+}
+
 impl EnvironmentSource for Bus {
     fn environment(&self) -> Option<Environment> {
         self.graphical_environment()
+    }
+}
+
+pub struct RecentEnvironment<Source> {
+    source: Source,
+    recent: Mutex<Option<(Instant, Option<Environment>)>>,
+}
+
+impl<Source: EnvironmentSource> RecentEnvironment<Source> {
+    pub const fn new(source: Source) -> Self {
+        Self {
+            source,
+            recent: Mutex::new(None),
+        }
+    }
+}
+
+impl<Source: EnvironmentSource> EnvironmentSource for RecentEnvironment<Source> {
+    fn environment(&self) -> Option<Environment> {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((fetched, environment)) = recent.as_ref()
+            && fetched.elapsed() < ENVIRONMENT_REUSE
+        {
+            return environment.clone();
+        }
+        let environment = self.source.environment();
+        *recent = Some((Instant::now(), environment.clone()));
+        environment
     }
 }
 

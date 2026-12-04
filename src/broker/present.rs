@@ -97,14 +97,17 @@ impl Presenter {
         if stopped() {
             return;
         }
+        let window_available = self.window.available();
         let presentation = decide(
-            self.window.available(),
-            describe::environment_has_display(prompt.requester.pid),
+            window_available,
+            window_available && describe::environment_has_display(prompt.requester.pid),
             prompt.requester.tty.as_deref(),
         );
         let answer = match presentation {
             Presentation::Window => Some(self.in_window(prompt, &stopped)),
-            Presentation::Terminal(path) => self.on_terminal(&path, prompt, &stopped),
+            Presentation::Terminal(path) => {
+                self.on_terminal(&path, prompt, &stopped, window_available)
+            }
             Presentation::Unavailable => Some(Answer::Unavailable),
         };
         if let Some(answer) = answer
@@ -121,22 +124,19 @@ impl Presenter {
         self.window.show(prompt, stopped)
     }
 
-    fn without_terminal(&self, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
-        if self.window.available() {
-            self.window.show(prompt, stopped)
-        } else {
-            Answer::Unavailable
-        }
-    }
-
     fn on_terminal(
         &self,
         path: &str,
         prompt: &Prompt,
         stopped: &dyn Fn() -> bool,
+        window_available: bool,
     ) -> Option<Answer> {
         let Ok(terminal) = tty::open_for(prompt.requester.pid, path) else {
-            return Some(self.without_terminal(prompt, stopped));
+            return Some(if window_available {
+                self.window.show(prompt, stopped)
+            } else {
+                Answer::Unavailable
+            });
         };
         let request = tty::request_text(prompt);
         let instruction = tty::instruction(&prompt.kind);
@@ -145,7 +145,7 @@ impl Presenter {
             return None;
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
-            if self.window.available() {
+            if window_available {
                 return Some(self.in_window(prompt, stopped));
             }
             let _ = tty::write_line(

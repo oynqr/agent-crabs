@@ -25,7 +25,7 @@ use super::present::{
     decide,
 };
 use super::sanitize::{MAXIMUM_SHOWN_LENGTH, REPLACEMENT, clean, clean_to};
-use super::window::{ChildWindow, EnvironmentSource};
+use super::window::{ChildWindow, EnvironmentSource, RecentEnvironment};
 use super::{Writer, serve, tty};
 use crate::prompt::BrokerRegistry;
 use crate::prompt::frame::{read_frame, write_frame};
@@ -662,4 +662,34 @@ fn a_pin_in_the_window_is_announced_on_the_terminal() {
         thread::sleep(Duration::from_millis(10));
     }
     drop(pending);
+}
+
+struct CountingEnvironment {
+    environment: Option<Environment>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl EnvironmentSource for CountingEnvironment {
+    fn environment(&self) -> Option<Environment> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.environment.clone()
+    }
+}
+
+#[test]
+fn one_prompt_asks_for_the_environment_once() {
+    for environment in [None, Some(graphical())] {
+        let counting = Arc::new(CountingEnvironment {
+            environment,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut window = script_window("cat > /dev/null", &[], None);
+        window.source = Arc::new(RecentEnvironment::new(Arc::clone(&counting)));
+        let (shown, _peer) = presenter(Arc::new(window), Arc::new(NoNotifier));
+        let state = super::PromptState::default();
+        let prompt = test_prompt(PromptKind::Pin { retries: None }, None, false);
+        shown.present(&prompt, &state);
+        shown.present(&prompt, &state);
+        assert_eq!(counting.calls.load(Ordering::SeqCst), 1);
+    }
 }

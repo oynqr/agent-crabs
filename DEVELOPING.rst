@@ -139,3 +139,8 @@ session bind for each host key type.
 
 The ``requester`` benchmark measures how fast the agent reads the data of
 the requesting process from ``/proc``.
+
+The ``broker`` benchmark measures the prompt broker: a prompt and a
+``Describe`` request through the prompt socket, the text cleaning and the
+environment filter. If a session bus is available, it also measures the
+request for the environment of the systemd user manager.

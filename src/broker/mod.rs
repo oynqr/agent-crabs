@@ -209,6 +209,7 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
         )
     })?;
     let bus = Arc::new(dbus::Bus::start()?);
-    let window = window::ChildWindow::new(Arc::clone(&bus) as Arc<dyn window::EnvironmentSource>);
+    let environment = window::RecentEnvironment::new(Arc::clone(&bus));
+    let window = window::ChildWindow::new(Arc::new(environment));
     serve(stream, Arc::new(window), bus)
 }
