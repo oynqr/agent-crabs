@@ -14,6 +14,9 @@ shell, and do not make a ``target`` directory:
   nix build .#checks.x86_64-linux.clippy
   nix build .#checks.x86_64-linux.tests
 
+The ``clippy`` check examines all targets with all features. The
+``clippy-default`` check examines all targets with the default features.
+
 Use ``nix fmt`` to format the Nix, Rust, Python, TOML, YAML and shell files
 that Git knows. The ``format`` and ``lint`` checks show the necessary changes.
 
@@ -66,24 +69,37 @@ Cargo forbids unsafe Rust code in all targets of this package. The
 ``repository-rules`` check reads all files that Git knows. It finds files that
 must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files, comments
 and characters that are not ASCII. The check reads each Nix string and each
-``run`` value of a workflow as shell code. Thus a ``#`` that starts a shell
-word is a comment, but a ``#!/`` line at the start of the text is not. The
-check reads the text of a heredoc as Python code if the command is ``python``
-or ``python3``, and as shell code if the command is a shell. For other
-commands, a ``#`` at the start of a word is a comment. The check reads the
-quoted program of ``awk``, ``jq``, ``perl``, ``sed`` and ``python -c`` in the
-same way. The check also reads the literal blocks of the ``.rst`` files. A
-literal block without a language is shell code. The check does not read a
-``text`` block. Each substitution and each target in a ``.rst`` file must have
-a reference, and the ``meta`` directive is not permitted. Put input data and
-binary test files in ``tests/data`` or ``benches/data``. The check does not
-examine the text of these files, but each file must have no suffix or one of
-the suffixes ``.bin``, ``.fp``, ``.json``, ``.pub``, ``.sig`` and ``.txt``, and
-a file must not start with ``#!``. ``LICENSE`` must have the text of the GNU
-Affero General Public License, version 3. Only the two lines of the Cargo
-header at the start of ``Cargo.lock`` can be comments. The ``toolchain`` check
-makes sure that Cargo, rustc, Clippy and rustfmt have the version in
-``rustVersion`` of ``flake.nix``.
+``run`` value of a workflow as shell code. It removes the indentation of a Nix
+string in the same way as Nix. Thus a ``#`` that starts a shell word is a
+comment, but a ``#!/`` line at the start of the text is not. The check reads
+the ``testScript`` string of a NixOS test as Python code.
+
+The check reads the text of a heredoc as Python code if the command is
+``python`` or ``python3`` (also with a minor version), and as shell code if
+the command is a shell. The command can continue on the next line with a
+backslash, and the heredoc can go to the command through a pipe. For other
+commands, a ``#`` at the start of a word or after ``;``, ``&``, ``|``, ``(``
+or a backtick is a comment. The check reads the quoted program of ``awk``,
+``jq``, ``perl``, ``sed`` and ``python -c`` in the same way, in single and in
+double quotes. The check does not read the quoted value of an option such as
+``-F`` or ``--arg``. A ``#`` after a space in an arithmetic expression is a
+comment.
+
+The check also reads the literal blocks of the ``.rst`` files. A literal block
+without a language is shell code. The check does not read a ``text`` block.
+Each substitution and each target in a ``.rst`` file must have a reference,
+and the ``meta`` directive is not permitted. Each action in a workflow must
+be a local action or have a full commit pin.
+
+Put input data and binary test files in ``tests/data`` or ``benches/data``.
+The check does not examine the text of these files, but each file must have no
+suffix or one of the suffixes ``.bin``, ``.cbor``, ``.fp``, ``.hex``,
+``.json``, ``.pem``, ``.pub``, ``.sig`` and ``.txt``, and a file must not
+start with ``#!``. ``LICENSE`` must have the text of the GNU Affero General
+Public License, version 3. Only the two lines of the Cargo header at the start
+of ``Cargo.lock`` can be comments. The ``toolchain`` check makes sure that
+Cargo, rustc, Clippy and rustfmt have the version in ``rustVersion`` of
+``flake.nix``.
 
 Performance
 -----------

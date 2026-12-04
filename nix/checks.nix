@@ -34,6 +34,15 @@ let
       }
     );
 
+    clippy-default = craneLib.cargoClippy (
+      commonArgs
+      // {
+        inherit cargoArtifacts;
+        pnameSuffix = "-clippy-default";
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
+      }
+    );
+
     format = craneLib.cargoFmt commonArgs;
 
     vm-ctap = import ./vm-ctap.nix {

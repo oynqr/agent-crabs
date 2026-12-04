@@ -45,7 +45,12 @@ _jobserverPreferNinja() {
 jobserverAcquirePhase() {
     [[ -n "${_jobserverNode-}" ]] || return 0
     exec {_jobserverFd}<>"$_jobserverNode"
-    IFS= read -r -d '' -n1 -u "$_jobserverFd" _jobserverToken || true
+    if ! IFS= read -r -d '' -n1 -u "$_jobserverFd" _jobserverToken; then
+        echo "jobserverHook: could not get a token, continuing without one"
+        exec {_jobserverFd}>&-
+        unset _jobserverFd _jobserverToken
+        return 0
+    fi
     echo "jobserverHook: holding one token for the builder"
     exitHooks+=(_jobserverRelease)
     failureHooks+=(_jobserverRelease)

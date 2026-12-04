@@ -17,7 +17,11 @@ def main():
     exceptions = json.loads(sys.argv[2])
     found = {}
     for line in tree.splitlines():
-        fields = [field for field in line.split() if field != "(*)"]
+        fields = [
+            field
+            for field in line.replace("(proc-macro)", "").split()
+            if field != "(*)"
+        ]
         if len(fields) >= 2 and fields[1].startswith("v"):
             version = compatible_version(fields[1])
             source = " ".join(fields[2:])
