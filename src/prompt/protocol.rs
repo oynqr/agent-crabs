@@ -35,6 +35,7 @@ const ANSWER_PIN: u8 = 3;
 const ANSWER_CANCELLED: u8 = 4;
 const ANSWER_UNAVAILABLE: u8 = 5;
 
+const TYPICAL_MESSAGE_LENGTH: usize = 512;
 const ABSENT: u8 = 0;
 const PRESENT: u8 = 1;
 
@@ -325,7 +326,7 @@ fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
 
 impl DaemonMessage {
     pub fn encode(&self) -> Vec<u8> {
-        let mut output = Vec::new();
+        let mut output = Vec::with_capacity(TYPICAL_MESSAGE_LENGTH);
         match self {
             Self::Hello { version } => {
                 output.put_u8(DAEMON_HELLO);
