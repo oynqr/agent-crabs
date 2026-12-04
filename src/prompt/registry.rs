@@ -4,8 +4,9 @@ use std::io::{self, Read};
 use std::net::Shutdown;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -99,10 +100,12 @@ impl Expected {
 struct Outgoing {
     payload: Vec<u8>,
     descriptor: Option<OwnedFd>,
+    counted: bool,
 }
 
 struct Connection {
-    queue: SyncSender<Outgoing>,
+    queue: Sender<Outgoing>,
+    queued: Arc<AtomicUsize>,
     control: UnixStream,
     waiters: Mutex<HashMap<u32, (Expected, SyncSender<BrokerMessage>)>>,
     closed: AtomicBool,
@@ -139,14 +142,29 @@ impl Connection {
         let descriptor = descriptor
             .map(|descriptor| descriptor.try_clone_to_owned())
             .transpose()?;
-        match self.queue.try_send(Outgoing {
+        let counted = !matches!(message, DaemonMessage::Close { .. });
+        if counted
+            && self
+                .queued
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < QUEUE_LENGTH).then_some(count + 1)
+                })
+                .is_err()
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let outgoing = Outgoing {
             payload,
             descriptor,
-        }) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(io::ErrorKind::WouldBlock.into()),
-            Err(TrySendError::Disconnected(_)) => Err(io::ErrorKind::NotConnected.into()),
+            counted,
+        };
+        if self.queue.send(outgoing).is_err() {
+            if counted {
+                self.queued.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err(io::ErrorKind::NotConnected.into());
         }
+        Ok(())
     }
 
     fn close(&self) {
@@ -167,7 +185,7 @@ impl Connection {
     }
 }
 
-fn write_messages(receiver: &Receiver<Outgoing>, mut stream: UnixStream) {
+fn write_messages(receiver: &Receiver<Outgoing>, queued: &AtomicUsize, mut stream: UnixStream) {
     while let Ok(outgoing) = receiver.recv() {
         let deadline = Instant::now() + WRITE_TIMEOUT;
         let result = send_frame_before(
@@ -176,6 +194,9 @@ fn write_messages(receiver: &Receiver<Outgoing>, mut stream: UnixStream) {
             outgoing.descriptor.as_ref().map(OwnedFd::as_fd),
             deadline,
         );
+        if outgoing.counted {
+            queued.fetch_sub(1, Ordering::AcqRel);
+        }
         if result.is_err() {
             let _ = stream.shutdown(Shutdown::Both);
             break;
@@ -308,16 +329,19 @@ impl BrokerRegistry {
         stream.set_read_timeout(None)?;
         let reader = stream.try_clone()?;
         let control = stream.try_clone()?;
-        let (queue, outgoing) = mpsc::sync_channel(QUEUE_LENGTH);
+        let (queue, outgoing) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let writer_queued = Arc::clone(&queued);
         let connection = Arc::new(Connection {
             queue,
+            queued,
             control,
             waiters: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
         thread::Builder::new()
             .name("prompt-writer".into())
-            .spawn(move || write_messages(&outgoing, stream))?;
+            .spawn(move || write_messages(&outgoing, &writer_queued, stream))?;
         {
             let mut current = lock(&self.current);
             if current

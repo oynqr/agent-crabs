@@ -10,6 +10,8 @@ pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
 pub const TRUNCATION_MARK: &str = "...";
+const NUL: char = '\0';
+const NUL_REPLACEMENT: &str = "?";
 pub const MAXIMUM_PIN_LENGTH: usize = 255;
 
 const DAEMON_HELLO: u8 = 1;
@@ -154,6 +156,10 @@ fn bounded_length(text: &str, limit: usize) -> usize {
 }
 
 fn put_bounded_text(output: &mut Vec<u8>, text: &str, limit: usize) {
+    if text.contains(NUL) {
+        put_bounded_text(output, &text.replace(NUL, NUL_REPLACEMENT), limit);
+        return;
+    }
     if text.len() <= limit {
         output.put_str(text);
         return;

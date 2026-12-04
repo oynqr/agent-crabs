@@ -17,7 +17,9 @@ use super::protocol::{
     MAXIMUM_LIST_TEXT_LENGTH, MAXIMUM_PIN_LENGTH, MAXIMUM_TEXT_LENGTH, PROTOCOL_VERSION, Prompt,
     PromptKind, Purpose, TRUNCATION_MARK, TicketUse,
 };
-use super::registry::{BrokerRegistry, DESCRIBE_TIMEOUT, QUEUE_LENGTH, RegisterError};
+use super::registry::{
+    BrokerRegistry, DESCRIBE_TIMEOUT, PendingPrompt, QUEUE_LENGTH, RegisterError,
+};
 use super::scripted::{Received, Responder, ScriptedBroker};
 use crate::requester::{Ancestor, Requester};
 
@@ -582,6 +584,42 @@ fn the_encoder_keeps_prompts_inside_the_limits() {
         panic!("the message is not a prompt");
     };
     assert_eq!(decoded.requester.argv.len(), MAXIMUM_LIST_LENGTH);
+}
+
+#[test]
+fn nul_characters_are_replaced() {
+    let mut with_nul = prompt(PromptKind::Touch);
+    with_nul.key.comment = "a\0b".into();
+    with_nul.requester.argv = vec!["\0".into()];
+    let encoded = DaemonMessage::Prompt(Box::new(with_nul)).encode();
+    let DaemonMessage::Prompt(decoded) = DaemonMessage::decode(&encoded).unwrap() else {
+        panic!("the message is not a prompt");
+    };
+    assert_eq!(decoded.key.comment, "a?b");
+    assert_eq!(decoded.requester.argv, ["?"]);
+}
+
+#[test]
+fn closes_are_sent_when_the_queue_is_full() {
+    let registry = BrokerRegistry::new();
+    let mut broker = stalled_broker(&registry);
+    let pending: Vec<_> = (0..QUEUE_LENGTH * 2)
+        .map(|_| registry.open_prompt(prompt(PromptKind::Touch)))
+        .filter(|pending| pending.id() != 0)
+        .collect();
+    let ids: Vec<u32> = pending.iter().map(PendingPrompt::id).collect();
+    drop(pending);
+    broker.set_read_timeout(Some(LONG)).unwrap();
+    let mut closed = Vec::new();
+    while closed.len() < ids.len() {
+        let frame = read_frame(&mut broker).unwrap().unwrap();
+        if let DaemonMessage::Close { id } = DaemonMessage::decode(&frame).unwrap() {
+            closed.push(id);
+        }
+    }
+    for id in ids {
+        assert!(closed.contains(&id), "{id}");
+    }
 }
 
 #[test]
