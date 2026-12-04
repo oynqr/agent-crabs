@@ -10,6 +10,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use zeroize::Zeroizing;
 
 use super::dbus::{Bus, Environment, has_display};
+use super::kwin::Activator;
 use super::present::Window;
 use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest};
@@ -79,6 +80,7 @@ pub struct ChildWindow {
     pub source: Arc<dyn EnvironmentSource>,
     pub own_environment: Vec<(OsString, OsString)>,
     pub timeout: Duration,
+    pub activator: Arc<dyn Activator>,
 }
 
 pub fn own_environment() -> Vec<(OsString, OsString)> {
@@ -94,13 +96,14 @@ pub fn own_environment() -> Vec<(OsString, OsString)> {
 }
 
 impl ChildWindow {
-    pub fn new(source: Arc<dyn EnvironmentSource>) -> Self {
+    pub fn new(source: Arc<dyn EnvironmentSource>, activator: Arc<dyn Activator>) -> Self {
         Self {
             program: PathBuf::from(SELF_EXECUTABLE),
             arguments: vec![WINDOW_COMMAND.into()],
             source,
             own_environment: own_environment(),
             timeout: WINDOW_TIMEOUT,
+            activator,
         }
     }
 
@@ -288,7 +291,15 @@ impl Window for ChildWindow {
         let Some(mut stdout) = child.0.stdout.take() else {
             return Answer::Unavailable;
         };
-        match read_output(&mut stdout, shown, stopped, deadline) {
+        let pid = child.0.id();
+        let activation = std::cell::RefCell::new(None);
+        let ready = || {
+            *activation.borrow_mut() = self.activator.activate(pid);
+            shown();
+        };
+        let output = read_output(&mut stdout, &ready, stopped, deadline);
+        drop(activation);
+        match output {
             Ok(Output::Complete(output)) => decode_answer(prompt.id, &output),
             Ok(Output::Stopped) => Answer::Cancelled,
             Err(_) => Answer::Unavailable,

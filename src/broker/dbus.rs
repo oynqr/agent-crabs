@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -7,6 +8,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use zbus::{Connection, OwnedVariant, Variant};
+
+use super::kwin::{
+    KWIN_SERVICE, SCRIPT_INTERFACE, SCRIPT_PATH_PREFIX, SCRIPTING_INTERFACE, SCRIPTING_PATH,
+};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub const QUEUE_LENGTH: usize = 16;
@@ -49,6 +54,13 @@ enum Request {
     },
     Environment {
         reply: SyncSender<Option<Environment>>,
+    },
+    RunScript {
+        path: PathBuf,
+        plugin: String,
+    },
+    UnloadScript {
+        plugin: String,
     },
 }
 
@@ -154,6 +166,48 @@ async fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Res
     Ok(())
 }
 
+async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus::Result<()> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| zbus::Error::Failure("the script path is not UTF-8".into()))?;
+    let reply = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "loadScript",
+            &(path, plugin),
+        )
+        .await?;
+    let id: i32 = reply.body().deserialize()?;
+    if id < 0 {
+        return Err(zbus::Error::Failure("KWin did not load the script".into()));
+    }
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            format!("{SCRIPT_PATH_PREFIX}{id}").as_str(),
+            Some(SCRIPT_INTERFACE),
+            "run",
+            &(),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn unload_script(connection: &Connection, plugin: &str) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "unloadScript",
+            &(plugin,),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn manager_environment(connection: &Connection) -> zbus::Result<Environment> {
     let reply = connection
         .call_method(
@@ -189,6 +243,7 @@ fn serve(jobs: &Receiver<Job>, busy_since: &Mutex<Option<Instant>>) {
                     Request::Environment { reply } => {
                         let _ = reply.try_send(None);
                     }
+                    Request::RunScript { .. } | Request::UnloadScript { .. } => {}
                 }
                 return;
             };
@@ -208,6 +263,14 @@ fn serve(jobs: &Receiver<Job>, busy_since: &Mutex<Option<Instant>>) {
                     let failed = matches!(&result, Err(error) if is_connection_error(error));
                     let _ = reply.try_send(result.ok());
                     failed
+                }
+                Request::RunScript { path, plugin } => {
+                    let result = run_script(current, &path, &plugin).await;
+                    matches!(&result, Err(error) if is_connection_error(error))
+                }
+                Request::UnloadScript { plugin } => {
+                    let result = unload_script(current, &plugin).await;
+                    matches!(&result, Err(error) if is_connection_error(error))
                 }
             };
             if failed {
@@ -229,6 +292,27 @@ impl Bus {
             worker: Mutex::new(spawn_worker(&threads)?),
             threads,
         })
+    }
+
+    fn tell(&self, request: Request) {
+        let job = Job {
+            deadline: Instant::now() + CALL_TIMEOUT,
+            request,
+        };
+        let _ = lock(&self.worker).requests.try_send(job);
+    }
+
+    pub fn run_script(&self, path: &Path, plugin: &str) {
+        self.tell(Request::RunScript {
+            path: path.to_owned(),
+            plugin: plugin.to_owned(),
+        });
+    }
+
+    pub fn unload_script(&self, plugin: &str) {
+        self.tell(Request::UnloadScript {
+            plugin: plugin.to_owned(),
+        });
     }
 
     fn ask<T>(&self, request: impl FnOnce(SyncSender<T>) -> Request) -> Option<T> {

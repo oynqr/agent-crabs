@@ -489,6 +489,7 @@ fn script_window(
             ("QT_PLUGIN_PATH".into(), "/plugins/test".into()),
         ],
         timeout: LONG,
+        activator: Arc::new(super::kwin::NoActivator),
     }
 }
 
@@ -1203,4 +1204,97 @@ fn a_finished_dbus_worker_is_not_counted() {
     assert_eq!(threads.load(Ordering::SeqCst), 1);
     drop(worker);
     wait_until(|| threads.load(Ordering::SeqCst) == 0);
+}
+
+struct RecordingActivator {
+    activated: std::sync::Mutex<Vec<u32>>,
+    released: Arc<AtomicBool>,
+}
+
+struct Release(Arc<AtomicBool>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl super::kwin::Activator for RecordingActivator {
+    fn activate(&self, pid: u32) -> Option<Box<dyn Send>> {
+        self.activated.lock().unwrap().push(pid);
+        Some(Box::new(Release(Arc::clone(&self.released))))
+    }
+}
+
+#[test]
+fn a_visible_window_is_activated_until_it_ends() {
+    let scratch = Scratch::new("activate");
+    let ready = scratch.0.join("ready");
+    let mut bytes = Vec::new();
+    write_frame(
+        &mut bytes,
+        &BrokerMessage::Hello {
+            version: crate::prompt::protocol::PROTOCOL_VERSION,
+        }
+        .encode(),
+    )
+    .unwrap();
+    std::fs::write(&ready, bytes).unwrap();
+    let answer = answer_file(&scratch, 44, Answer::Approved);
+    let pid_file = scratch.0.join("pid");
+    let activator = Arc::new(RecordingActivator {
+        activated: std::sync::Mutex::new(Vec::new()),
+        released: Arc::new(AtomicBool::new(false)),
+    });
+    let mut window = script_window(
+        "echo $$ > \"$3\"; cat > /dev/null; cat \"$1\"; sleep 0.2; cat \"$2\"",
+        &[&ready, &answer, &pid_file],
+        Some(graphical()),
+    );
+    window.activator = Arc::clone(&activator) as Arc<dyn super::kwin::Activator>;
+    let mut prompt = test_prompt(PromptKind::Confirm, None, false);
+    prompt.id = 44;
+    let released = Arc::clone(&activator.released);
+    let answer = window.show(
+        &prompt,
+        WINDOW_TEXT,
+        &|| assert!(!released.load(Ordering::SeqCst)),
+        &|| false,
+    );
+    assert_eq!(answer, Answer::Approved);
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(*activator.activated.lock().unwrap(), vec![pid]);
+    assert!(activator.released.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_activation_script_activates_only_the_prompt_window() {
+    let script = super::kwin::activation_script(4321);
+    assert!(script.starts_with("const target = 4321;\n"), "{script}");
+    assert!(!script.contains("PROMPT_WINDOW_PID"));
+    assert!(!super::kwin::ACTIVATION_SCRIPT.contains("//"));
+    assert!(!super::kwin::ACTIVATION_SCRIPT.contains("/*"));
+    let scratch = Scratch::new("script");
+    let directory = scratch.0.join("runtime");
+    let written = super::kwin::ScriptFile::write(&directory, 4321, 7).unwrap();
+    assert_eq!(std::fs::read_to_string(&written.path).unwrap(), script);
+    let mode = std::fs::metadata(&written.path).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    let directory_mode = std::fs::metadata(&directory).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&directory_mode) & 0o777,
+        0o700
+    );
+    assert!(written.plugin.starts_with("agent-crabs-activate-"));
+    assert!(super::kwin::ScriptFile::write(&directory, 4321, 7).is_err());
+    let path = written.path.clone();
+    drop(written);
+    assert!(!path.exists());
 }

@@ -1,5 +1,6 @@
 pub mod dbus;
 pub mod describe;
+pub mod kwin;
 pub mod present;
 pub mod sanitize;
 pub mod tty;
@@ -305,7 +306,12 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
     };
     let bus = Arc::new(dbus::Bus::start()?);
     let environment = window::RecentEnvironment::new(Arc::clone(&bus));
-    let window: Arc<dyn Window> = Arc::new(window::ChildWindow::new(Arc::new(environment)));
+    let activator: Arc<dyn kwin::Activator> = match kwin::script_directory() {
+        Some(directory) => Arc::new(kwin::KwinActivator::new(Arc::clone(&bus), directory)),
+        None => Arc::new(kwin::NoActivator),
+    };
+    let window: Arc<dyn Window> =
+        Arc::new(window::ChildWindow::new(Arc::new(environment), activator));
     let notifier: Arc<dyn Notifier> = bus;
     serve_forever(
         &mut || {

@@ -733,6 +733,23 @@ def rust_problems(text, relative=""):
                 yield index, ATTRIBUTE_PROBLEMS[token]
 
 
+ACTIVATION_SCRIPT = re.compile(r'const ACTIVATION_SCRIPT: &str = "(.*?)";', re.DOTALL)
+
+
+def activation_script_problems(relative, text):
+    if relative != "src/broker/kwin.rs":
+        return
+    match = ACTIVATION_SCRIPT.search(text)
+    if match is None:
+        yield 1, "the KWin activation script was not found"
+        return
+    script = match.group(1)
+    for marker in ("//", "/*"):
+        position = script.find(marker)
+        if position >= 0:
+            yield line_of(text, match.start(1) + position), "comments are not permitted"
+
+
 def offsets(scanner):
     def lines(text):
         for index in scanner(text):
@@ -885,6 +902,8 @@ def check_file(path, relative, problems):
     elif suffix == ".rs":
         for index, message in rust_problems(text, relative):
             problems.add(relative, line_of(text, index), message)
+        for line, message in activation_script_problems(relative, text):
+            problems.add(relative, line, message)
     elif suffix == ".rst":
         for line, message in rst_problems(path, text):
             problems.add(relative, line, message)
