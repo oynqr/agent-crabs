@@ -50,6 +50,7 @@ const NESTED_CERTIFICATE: FormatError = FormatError("a certificate authority is 
 const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type is not known");
 const TOO_MANY_PRINCIPALS: FormatError = FormatError("the certificate has too many principals");
 const BAD_PRINCIPAL: FormatError = FormatError("a certificate principal is not valid");
+const BAD_KEY_ID: FormatError = FormatError("the certificate key identifier is not valid");
 const BAD_CERTIFICATE_SIGNATURE: FormatError =
     FormatError("the certificate signature is not valid");
 
@@ -243,6 +244,12 @@ fn verify_sk_p256(
         .map_err(|_| SignatureError::Invalid)
 }
 
+fn is_c_string(text: &[u8]) -> bool {
+    text.iter()
+        .position(|byte| *byte == 0)
+        .is_none_or(|position| position + 1 == text.len())
+}
+
 fn check_principals(principals: &[u8]) -> Result<()> {
     let mut reader = Reader::new(principals);
     let mut count = 0;
@@ -250,7 +257,7 @@ fn check_principals(principals: &[u8]) -> Result<()> {
         if count >= MAXIMUM_PRINCIPALS {
             return Err(TOO_MANY_PRINCIPALS);
         }
-        if reader.string()?.contains(&0) {
+        if !is_c_string(reader.string()?) {
             return Err(BAD_PRINCIPAL);
         }
         count += 1;
@@ -340,7 +347,9 @@ impl HostKey {
         if ![USER_CERTIFICATE, HOST_CERTIFICATE].contains(&certificate_type) {
             return Err(UNKNOWN_CERTIFICATE_TYPE);
         }
-        reader.string()?;
+        if !is_c_string(reader.string()?) {
+            return Err(BAD_KEY_ID);
+        }
         check_principals(reader.string()?)?;
         read_u64(&mut reader)?;
         read_u64(&mut reader)?;
@@ -776,6 +785,16 @@ mod tests {
             &[0, 0, 0, 9, 1],
         );
         assert!(HostKey::parse(&broken).is_err());
+        let mut final_nul = Vec::new();
+        final_nul.put_string(b"host\0");
+        let with_final_nul = certificate_with(
+            algorithm,
+            &host.blob,
+            &authority,
+            HOST_CERTIFICATE,
+            &final_nul,
+        );
+        assert!(HostKey::parse(&with_final_nul).is_ok());
         let mut nul = Vec::new();
         nul.put_string(b"host\0name");
         let with_nul = certificate_with(algorithm, &host.blob, &authority, HOST_CERTIFICATE, &nul);

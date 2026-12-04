@@ -260,7 +260,7 @@ impl Job {
                     return Ok(found);
                 }
             }
-            let Some(hotplug) = hotplug.as_ref().filter(|_| Instant::now() < wait_deadline) else {
+            if self.config.device_wait.is_zero() || Instant::now() >= wait_deadline {
                 let notice = match waiting.take() {
                     Some(pending) => pending,
                     None => self.registry.open_prompt(self.prompt(PromptKind::NoDevice {
@@ -269,7 +269,7 @@ impl Job {
                 };
                 notice.detach();
                 return Err(SignError::NoDevice);
-            };
+            }
             let pending = waiting.get_or_insert_with(|| {
                 self.registry.open_prompt(self.prompt(PromptKind::NoDevice {
                     labels: labels.to_vec(),
@@ -284,10 +284,16 @@ impl Job {
             if self.client_gone() {
                 return Err(SignError::Declined);
             }
-            changed = hotplug
-                .wait(wait_deadline.min(Instant::now() + WAIT_SLICE))
-                .map_err(CtapError::Io)?
-                || last_probe.elapsed() >= REPROBE_INTERVAL;
+            let slice_end = wait_deadline.min(Instant::now() + WAIT_SLICE);
+            let plugged = if let Some(hotplug) = &hotplug {
+                hotplug.wait(slice_end).map_err(CtapError::Io)?
+            } else {
+                if let Some(rest) = slice_end.checked_duration_since(Instant::now()) {
+                    thread::sleep(rest);
+                }
+                false
+            };
+            changed = plugged || last_probe.elapsed() >= REPROBE_INTERVAL;
         }
     }
 

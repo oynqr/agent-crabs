@@ -8,7 +8,7 @@ use crate::wire::{FormatError, Reader};
 
 pub const MAXIMUM_SESSION_BINDS: usize = 16;
 pub const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
-pub const MAXIMUM_HOST_KEY_LENGTH: usize = 16 * 1024;
+pub const MAXIMUM_HOST_KEY_LENGTH: usize = 32 * 1024;
 pub const UNVERIFIED_HOST: &str = "a host that the agent did not verify";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

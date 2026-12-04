@@ -16,7 +16,7 @@ const SESSION_ID: [u8; 32] = [7; 32];
 const NEGATIVE_SIGN_BIT: u8 = 0x80;
 const HOST_CERTIFICATE_TYPE: u32 = 2;
 const RSA_SHA512_ALGORITHM: &str = "rsa-sha2-512";
-const SESSIONS_FOR_MEMORY: usize = 64;
+const SESSIONS_FOR_MEMORY: usize = 1024;
 const KIB: usize = 1024;
 const PASSPHRASE: &[u8] = b"bench passphrase";
 

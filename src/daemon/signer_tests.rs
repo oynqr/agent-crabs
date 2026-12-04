@@ -1,6 +1,7 @@
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use crate::ctap::credential::{self, GetAssertion, MakeCredential, Verification};
 use crate::ctap::emulator::Config;
 use crate::ctap::hid::Packet;
 use crate::ctap::pin::{self, PinProtocol};
+use crate::ctap::select::Hotplug;
 use crate::ctap::soft::{Behaviour, SoftAuthenticator};
 use crate::ctap::{Device, NoObserver, Transport};
 use crate::key::PublicKey;
@@ -694,4 +696,73 @@ fn a_denied_confirmation_refuses_the_signature() {
     std::thread::sleep(Duration::from_millis(100));
     let kinds = prompt_kinds(&broker);
     assert!(!kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
+}
+
+const DEVICE_WAIT: Duration = Duration::from_secs(5);
+const REPROBE_INTERVAL: Duration = Duration::from_secs(2);
+
+struct LateSource {
+    device: SharedSoft,
+    probes: AtomicUsize,
+    watched: Option<PathBuf>,
+}
+
+impl DeviceSource for LateSource {
+    fn open(&self, deadline: Instant) -> Vec<Candidate> {
+        if self.probes.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Vec::new();
+        }
+        SoftSource(vec![self.device.clone()]).open(deadline)
+    }
+
+    fn hotplug(&self) -> Option<Hotplug> {
+        self.watched
+            .as_deref()
+            .map(|directory| Hotplug::new(directory).unwrap())
+    }
+}
+
+fn sign_with_late_device(watched: Option<PathBuf>) {
+    let device = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = loaded(key_file(&device, &salt_secret, false));
+    let registry = BrokerRegistry::new();
+    let signer = FidoSigner::new(
+        FidoManager::start().unwrap(),
+        Arc::new(LateSource {
+            device,
+            probes: AtomicUsize::new(0),
+            watched,
+        }),
+        Arc::clone(&registry),
+        Arc::new(salt_secret),
+        SignerConfig {
+            touch_timeout: TIMEOUT,
+            pin_timeout: TIMEOUT,
+            device_wait: DEVICE_WAIT,
+            probe_timeout: TIMEOUT,
+        },
+    );
+    let broker = connect(&registry, silent());
+    let start = Instant::now();
+    let blob = sign(&signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    let elapsed = start.elapsed();
+    assert!(elapsed >= REPROBE_INTERVAL, "{elapsed:?}");
+    assert!(elapsed < DEVICE_WAIT, "{elapsed:?}");
+    assert!(prompt_kinds(&broker)[0].starts_with("NoDevice"));
+}
+
+#[test]
+fn a_security_key_found_later_is_used_without_a_hotplug_monitor() {
+    sign_with_late_device(None);
+}
+
+#[test]
+fn a_security_key_found_later_is_used_without_a_hotplug_event() {
+    let directory =
+        std::env::temp_dir().join(format!("agent-crabs-signer-hotplug-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    sign_with_late_device(Some(directory.clone()));
+    std::fs::remove_dir(&directory).unwrap();
 }
