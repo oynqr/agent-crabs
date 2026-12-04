@@ -1,6 +1,31 @@
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::fd::{AsFd, BorrowedFd};
 
+use nix::sys::socket::getsockopt;
+use nix::sys::socket::sockopt::PeerPidfd;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+pub const MAXIMUM_ANCESTORS: usize = 4;
+pub const MAXIMUM_ARGUMENTS: usize = 32;
+pub const MAXIMUM_ARGUMENT_LENGTH: usize = 256;
 const MAXIMUM_COMM_LENGTH: usize = 64;
+const MAXIMUM_CMDLINE_LENGTH: u64 = 8192;
+const MAXIMUM_STAT_LENGTH: u64 = 4096;
+const UNKNOWN_PID: u32 = 0;
+const INIT_PID: u32 = 1;
+const STAT_FIELDS_BETWEEN_TPGID_AND_START_TIME: usize = 13;
+const MINOR_LOW_BITS: u32 = 0xff;
+const MAJOR_BITS: u32 = 0xfff;
+const MAJOR_SHIFT: u32 = 8;
+const MINOR_HIGH_SHIFT: u32 = 12;
+const MINOR_HIGH_BITS: u32 = 0xfff00;
+const PTY_FIRST_MAJOR: u32 = 136;
+const PTY_LAST_MAJOR: u32 = 143;
+const PTY_MINORS_PER_MAJOR: u32 = 256;
+const CONSOLE_MAJOR: u32 = 4;
+const SERIAL_FIRST_MINOR: u32 = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ancestor {
@@ -18,17 +43,138 @@ pub struct Requester {
     pub tty: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessStat {
+    pub ppid: u32,
+    pub process_group: i32,
+    pub session: i32,
+    pub tty: u32,
+    pub terminal_process_group: i32,
+    pub start_time: u64,
+}
+
+impl ProcessStat {
+    pub fn parse(stat: &str) -> Option<Self> {
+        let (_, fields) = stat.rsplit_once(')')?;
+        let mut fields = fields.split_ascii_whitespace();
+        fields.next()?;
+        let ppid = fields.next()?.parse().ok()?;
+        let process_group = fields.next()?.parse().ok()?;
+        let session = fields.next()?.parse().ok()?;
+        let tty = fields.next()?.parse().ok()?;
+        let terminal_process_group = fields.next()?.parse().ok()?;
+        let start_time = fields
+            .nth(STAT_FIELDS_BETWEEN_TPGID_AND_START_TIME)?
+            .parse()
+            .ok()?;
+        Some(Self {
+            ppid,
+            process_group,
+            session,
+            tty,
+            terminal_process_group,
+            start_time,
+        })
+    }
+
+    pub fn read(pid: u32) -> io::Result<Self> {
+        let stat = read_limited(&format!("/proc/{pid}/stat"), MAXIMUM_STAT_LENGTH)?;
+        Self::parse(&String::from_utf8_lossy(&stat)).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the process status has an unknown format",
+            )
+        })
+    }
+}
+
+pub fn tty_name(tty: u32) -> Option<String> {
+    if tty == 0 {
+        return None;
+    }
+    let major = (tty >> MAJOR_SHIFT) & MAJOR_BITS;
+    let minor = (tty & MINOR_LOW_BITS) | ((tty >> MINOR_HIGH_SHIFT) & MINOR_HIGH_BITS);
+    Some(match major {
+        PTY_FIRST_MAJOR..=PTY_LAST_MAJOR => {
+            format!(
+                "/dev/pts/{}",
+                (major - PTY_FIRST_MAJOR) * PTY_MINORS_PER_MAJOR + minor
+            )
+        }
+        CONSOLE_MAJOR if minor < SERIAL_FIRST_MINOR => format!("/dev/tty{minor}"),
+        CONSOLE_MAJOR => format!("/dev/ttyS{}", minor - SERIAL_FIRST_MINOR),
+        _ => format!("device {major}:{minor}"),
+    })
+}
+
+pub fn arguments(cmdline: &[u8]) -> Vec<String> {
+    let cmdline = cmdline.strip_suffix(&[0]).unwrap_or(cmdline);
+    if cmdline.is_empty() {
+        return Vec::new();
+    }
+    cmdline
+        .split(|byte| *byte == 0)
+        .take(MAXIMUM_ARGUMENTS)
+        .map(|argument| {
+            String::from_utf8_lossy(argument)
+                .chars()
+                .take(MAXIMUM_ARGUMENT_LENGTH)
+                .collect()
+        })
+        .collect()
+}
+
+fn read_limited(path: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let mut contents = Vec::new();
+    File::open(path)?.take(limit).read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+fn read_comm(pid: u32) -> io::Result<String> {
+    let comm = read_limited(&format!("/proc/{pid}/comm"), MAXIMUM_STAT_LENGTH)?;
+    Ok(String::from_utf8_lossy(&comm)
+        .trim_end_matches('\n')
+        .chars()
+        .take(MAXIMUM_COMM_LENGTH)
+        .collect())
+}
+
+pub fn is_alive(pidfd: impl AsFd) -> bool {
+    let mut descriptors = [PollFd::new(&pidfd, PollFlags::IN)];
+    let no_wait = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    matches!(poll(&mut descriptors, Some(&no_wait)), Ok(0))
+}
+
+fn ancestors(mut parent: u32) -> Vec<Ancestor> {
+    let mut ancestors = Vec::new();
+    while ancestors.len() < MAXIMUM_ANCESTORS && parent > INIT_PID {
+        let Some(pid) = i32::try_from(parent).ok().and_then(Pid::from_raw) else {
+            break;
+        };
+        let Ok(pidfd) = pidfd_open(pid, PidfdFlags::empty()) else {
+            break;
+        };
+        let (Ok(stat), Ok(comm)) = (ProcessStat::read(parent), read_comm(parent)) else {
+            break;
+        };
+        if !is_alive(&pidfd) {
+            break;
+        }
+        ancestors.push(Ancestor { pid: parent, comm });
+        parent = stat.ppid;
+    }
+    ancestors
+}
+
 impl Requester {
     pub fn basic(pid: u32, uid: u32) -> Self {
-        let comm = if pid == 0 {
+        let comm = if pid == UNKNOWN_PID {
             String::new()
         } else {
-            fs::read_to_string(format!("/proc/{pid}/comm"))
-                .unwrap_or_default()
-                .trim_end_matches('\n')
-                .chars()
-                .take(MAXIMUM_COMM_LENGTH)
-                .collect()
+            read_comm(pid).unwrap_or_default()
         };
         Self {
             pid,
@@ -36,5 +182,128 @@ impl Requester {
             comm,
             ..Self::default()
         }
+    }
+
+    pub fn describe(pid: u32, uid: u32, client: Option<BorrowedFd<'_>>) -> Self {
+        let unknown = Self {
+            pid,
+            uid,
+            ..Self::default()
+        };
+        if pid == UNKNOWN_PID {
+            return unknown;
+        }
+        let Some(pidfd) = client.and_then(|client| getsockopt(&client, PeerPidfd).ok()) else {
+            return Self::basic(pid, uid);
+        };
+        let (Ok(stat), Ok(comm)) = (ProcessStat::read(pid), read_comm(pid)) else {
+            return unknown;
+        };
+        let argv = read_limited(&format!("/proc/{pid}/cmdline"), MAXIMUM_CMDLINE_LENGTH)
+            .map_or_else(|_| Vec::new(), |cmdline| arguments(&cmdline));
+        if !is_alive(&pidfd) {
+            return unknown;
+        }
+        Self {
+            pid,
+            uid,
+            comm,
+            argv,
+            ancestors: ancestors(stat.ppid),
+            tty: tty_name(stat.tty),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn process_status_lines_are_parsed() {
+        let line = "4242 (a) b (c)) S 17 4242 4000 34819 4242 4194560 1 2 3 4 5 6 7 8 20 0 1 0 987654 1000 10";
+        assert_eq!(
+            ProcessStat::parse(line),
+            Some(ProcessStat {
+                ppid: 17,
+                process_group: 4242,
+                session: 4000,
+                tty: 34819,
+                terminal_process_group: 4242,
+                start_time: 987_654,
+            })
+        );
+        assert_eq!(ProcessStat::parse("4242 (short) S 1 2"), None);
+        assert_eq!(ProcessStat::parse("no parenthesis"), None);
+    }
+
+    fn device(major: u32, minor: u32) -> u32 {
+        (major << MAJOR_SHIFT)
+            | (minor & MINOR_LOW_BITS)
+            | ((minor & MINOR_HIGH_BITS) << MINOR_HIGH_SHIFT)
+    }
+
+    #[test]
+    fn terminal_numbers_are_named() {
+        assert_eq!(tty_name(0), None);
+        assert_eq!(tty_name(device(136, 3)).as_deref(), Some("/dev/pts/3"));
+        assert_eq!(tty_name(device(137, 44)).as_deref(), Some("/dev/pts/300"));
+        assert_eq!(tty_name(device(136, 256)).as_deref(), Some("/dev/pts/256"));
+        assert_eq!(tty_name(device(4, 1)).as_deref(), Some("/dev/tty1"));
+        assert_eq!(tty_name(device(4, 64)).as_deref(), Some("/dev/ttyS0"));
+        assert_eq!(tty_name(device(8, 0)).as_deref(), Some("device 8:0"));
+    }
+
+    #[test]
+    fn command_lines_are_split_and_limited() {
+        assert_eq!(arguments(b"ssh\0-v\0host\0"), ["ssh", "-v", "host"]);
+        assert_eq!(arguments(b"no nul"), ["no nul"]);
+        assert_eq!(arguments(b""), Vec::<String>::new());
+        assert_eq!(arguments(b"a\0\0b\0"), ["a", "", "b"]);
+        let many = b"x\0".repeat(MAXIMUM_ARGUMENTS * 2);
+        assert_eq!(arguments(&many).len(), MAXIMUM_ARGUMENTS);
+        let long = vec![b'y'; MAXIMUM_ARGUMENT_LENGTH * 2];
+        assert_eq!(arguments(&long)[0].len(), MAXIMUM_ARGUMENT_LENGTH);
+        assert_eq!(arguments(b"\xff\0"), ["\u{fffd}"]);
+    }
+
+    #[test]
+    fn the_peer_of_a_socket_is_described() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let pid = std::process::id();
+        let uid = rustix::process::getuid().as_raw();
+        let requester = Requester::describe(pid, uid, Some(theirs.as_fd()));
+        assert_eq!(requester.pid, pid);
+        assert_eq!(requester.comm, read_comm(pid).unwrap());
+        let own_cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+        assert_eq!(requester.argv, arguments(&own_cmdline));
+        assert!(requester.ancestors.len() <= MAXIMUM_ANCESTORS);
+        let stat = ProcessStat::read(pid).unwrap();
+        assert_eq!(requester.tty, tty_name(stat.tty));
+        if let Some(parent) = requester.ancestors.first() {
+            assert_eq!(parent.pid, stat.ppid);
+        }
+        drop(ours);
+        assert_eq!(
+            Requester::describe(0, uid, None),
+            Requester {
+                uid,
+                ..Requester::default()
+            }
+        );
+    }
+
+    #[test]
+    fn ended_processes_are_not_alive() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
+        assert!(is_alive(&pidfd));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!is_alive(&pidfd));
     }
 }

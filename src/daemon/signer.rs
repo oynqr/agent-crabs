@@ -718,9 +718,9 @@ impl Signer for FidoSigner {
                     fingerprint: fingerprint.to_string(),
                     algorithm: request.key.public_key.algorithm().into(),
                 },
-                requester: Requester::basic(pid, request.peer.uid),
+                requester: Requester::describe(pid, request.peer.uid, request.client),
                 purpose: request.purpose.describe(),
-                forwarded_via: Vec::new(),
+                forwarded_via: request.forwarded_via.clone(),
             },
             client: request
                 .client

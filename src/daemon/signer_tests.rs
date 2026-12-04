@@ -184,6 +184,7 @@ fn sign(signer: &FidoSigner, key: &Arc<LoadedKey>) -> Option<Vec<u8>> {
             uid: 0,
             gid: 0,
         },
+        forwarded_via: Vec::new(),
     })
 }
 
@@ -442,6 +443,7 @@ fn sign_for(
             uid: 0,
             gid: 0,
         },
+        forwarded_via: Vec::new(),
     })
 }
 

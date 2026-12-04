@@ -1,11 +1,15 @@
 use std::fmt;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::hostkey::HostKey;
+use crate::key::Fingerprint;
 use crate::wire::{FormatError, Reader};
 
 pub const MAXIMUM_SESSION_BINDS: usize = 16;
 pub const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
 pub const MAXIMUM_HOST_KEY_LENGTH: usize = 16 * 1024;
+pub const UNVERIFIED_HOST: &str = "a host that the agent did not verify";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
@@ -106,6 +110,19 @@ impl Session {
 
     pub const fn forwarding_seen(&self) -> bool {
         self.forwarding_seen
+    }
+
+    pub fn forwarding_chain(&self) -> Vec<String> {
+        let mut chain: Vec<String> = self
+            .binds
+            .iter()
+            .filter(|bind| bind.forwarded)
+            .map(|bind| Fingerprint(Sha256::digest(bind.host_key()).into()).to_string())
+            .collect();
+        if self.bind_failed {
+            chain.push(UNVERIFIED_HOST.into());
+        }
+        chain
     }
 
     pub fn bind(&mut self, contents: &[u8]) -> Result<(BindOutcome, HostKey), BindError> {

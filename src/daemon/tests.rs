@@ -18,7 +18,7 @@ use super::salt::{self, SALT_SECRET_NAME, SaltSource};
 use super::server::{Daemon, SignRequest, Signer};
 use super::session::{
     BindError, BindOutcome, MAXIMUM_HOST_KEY_LENGTH, MAXIMUM_SESSION_BINDS,
-    MAXIMUM_SESSION_ID_LENGTH, Session,
+    MAXIMUM_SESSION_ID_LENGTH, Session, UNVERIFIED_HOST,
 };
 use super::workers::Workers;
 use crate::agent::add::{
@@ -345,6 +345,7 @@ fn missing_key_directories_are_not_problems() {
 struct RecordingSigner {
     purposes: Mutex<Vec<Purpose>>,
     confirmed: Mutex<Vec<bool>>,
+    chains: Mutex<Vec<Vec<String>>>,
 }
 
 impl Signer for Arc<RecordingSigner> {
@@ -357,6 +358,10 @@ impl Signer for Arc<RecordingSigner> {
             .lock()
             .unwrap()
             .push(request.key.constraints.confirm);
+        self.chains
+            .lock()
+            .unwrap()
+            .push(request.forwarded_via.clone());
         Some(FAKE_SIGNATURE.to_vec())
     }
 }
@@ -989,6 +994,45 @@ fn extensions_are_answered_like_openssh() {
     assert_eq!(
         &daemon.dispatch_on(&extension_message("query", &[]), peer, None, &mut bound)[..],
         FAILURE_REPLY
+    );
+}
+
+#[test]
+fn sign_requests_carry_the_forwarding_chain() {
+    let (daemon, signer) = managed_daemon();
+    let peer = peer();
+    let key = sk_key(TEST_APPLICATION).public_key;
+    let data = sshsig::signed_data_for_message("git", HashAlgorithm::Sha512, b"commit");
+    let request = sign_message(&key, &data);
+    let mut session = Session::default();
+    let first = bind_contents(&HOST_SEED, b"first hop", true);
+    let second = bind_contents(&OTHER_HOST_SEED, b"second hop", true);
+    let target = bind_contents(&HOST_SEED, b"target", false);
+    for bind in [&first, &second, &target] {
+        let message = extension_message("session-bind@openssh.com", bind);
+        assert_eq!(
+            &daemon.dispatch_on(&message, peer, None, &mut session)[..],
+            SUCCESS_REPLY
+        );
+    }
+    let reply = daemon.dispatch_on(&request, peer, None, &mut session);
+    assert_eq!(reply[4], SIGN_RESPONSE);
+    let fingerprint = |seed: &[u8; 32]| {
+        PublicKey::Ed25519(host_key(seed).verifying_key().to_bytes())
+            .fingerprint()
+            .to_string()
+    };
+    let mut failed = Session::default();
+    assert!(failed.bind(&[0]).is_err());
+    daemon.dispatch_on(&request, peer, None, &mut failed);
+    daemon.dispatch(&request, peer, None);
+    assert_eq!(
+        *signer.chains.lock().unwrap(),
+        [
+            vec![fingerprint(&HOST_SEED), fingerprint(&OTHER_HOST_SEED)],
+            vec![UNVERIFIED_HOST.to_owned()],
+            Vec::new(),
+        ]
     );
 }
 

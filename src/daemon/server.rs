@@ -56,6 +56,7 @@ pub struct SignRequest<'a> {
     pub flags: u32,
     pub purpose: &'a SignPurpose<'a>,
     pub peer: Peer,
+    pub forwarded_via: Vec<String>,
 }
 
 pub trait Signer: Send + Sync {
@@ -311,7 +312,7 @@ impl Daemon {
                 data,
                 flags,
             } => self
-                .sign(key_blob, data, flags, peer, client)
+                .sign(key_blob, data, flags, peer, client, session)
                 .map_or(status(false), Reply::Owned),
             Request::AddIdentity(add) => status(self.add(&add, peer)),
             Request::RemoveIdentity { key_blob } => status(self.remove(key_blob, peer)),
@@ -488,6 +489,7 @@ impl Daemon {
         flags: u32,
         peer: Peer,
         client: Option<BorrowedFd<'_>>,
+        session: &Session,
     ) -> Option<Vec<u8>> {
         let key = Arc::clone(self.store().find(key_blob)?);
         let purpose = SignPurpose::parse(data, key_blob);
@@ -509,6 +511,7 @@ impl Daemon {
             flags,
             purpose: &purpose,
             peer,
+            forwarded_via: session.forwarding_chain(),
         })?;
         Some(sign_response(&signature))
     }
