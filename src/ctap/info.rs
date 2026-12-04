@@ -3,15 +3,15 @@ use super::device::CtapError;
 
 pub const COMMAND_GET_INFO: u8 = 0x04;
 pub const AAGUID_LENGTH: usize = 16;
-const KEY_VERSIONS: u64 = 0x01;
-const KEY_EXTENSIONS: u64 = 0x02;
-const KEY_AAGUID: u64 = 0x03;
-const KEY_OPTIONS: u64 = 0x04;
-const KEY_MAXIMUM_MESSAGE_SIZE: u64 = 0x05;
-const KEY_PIN_PROTOCOLS: u64 = 0x06;
-const KEY_MAXIMUM_CREDENTIAL_COUNT: u64 = 0x07;
-const KEY_MAXIMUM_CREDENTIAL_ID_LENGTH: u64 = 0x08;
-const KEY_FIRMWARE_VERSION: u64 = 0x0e;
+pub const KEY_VERSIONS: u64 = 0x01;
+pub const KEY_EXTENSIONS: u64 = 0x02;
+pub const KEY_AAGUID: u64 = 0x03;
+pub const KEY_OPTIONS: u64 = 0x04;
+pub const KEY_MAXIMUM_MESSAGE_SIZE: u64 = 0x05;
+pub const KEY_PIN_PROTOCOLS: u64 = 0x06;
+pub const KEY_MAXIMUM_CREDENTIAL_COUNT: u64 = 0x07;
+pub const KEY_MAXIMUM_CREDENTIAL_ID_LENGTH: u64 = 0x08;
+pub const KEY_FIRMWARE_VERSION: u64 = 0x0e;
 const DEFAULT_MAXIMUM_MESSAGE_SIZE: u64 = 1024;
 const MAXIMUM_LIST_ENTRIES: usize = 64;
 

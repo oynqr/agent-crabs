@@ -27,7 +27,8 @@ use super::device::{
 };
 use super::info::{
     AAGUID_LENGTH, COMMAND_GET_INFO, EXTENSION_CRED_PROTECT, EXTENSION_HMAC_SECRET,
-    EXTENSION_HMAC_SECRET_MC,
+    EXTENSION_HMAC_SECRET_MC, KEY_AAGUID, KEY_EXTENSIONS, KEY_MAXIMUM_CREDENTIAL_COUNT,
+    KEY_MAXIMUM_MESSAGE_SIZE, KEY_OPTIONS, KEY_PIN_PROTOCOLS, KEY_VERSIONS,
 };
 use super::pin::{
     self, COMMAND_CLIENT_PIN, COSE_ALGORITHM, COSE_CURVE, COSE_KEY_TYPE, COSE_X, PADDED_PIN_LENGTH,
@@ -50,6 +51,8 @@ pub const STATUS_MISSING_PARAMETER: u8 = 0x14;
 pub const STATUS_INVALID_OPTION: u8 = 0x2c;
 pub const STATUS_NOT_ALLOWED: u8 = 0x30;
 pub const STATUS_INVALID_SUBCOMMAND: u8 = 0x3e;
+pub const COMMAND_SELECTION: u8 = 0x0b;
+pub const STATUS_LIMIT_EXCEEDED: u8 = 0x15;
 
 const NONCE_LENGTH: usize = 16;
 const TAG_LENGTH: usize = 16;
@@ -75,6 +78,8 @@ pub struct Config {
     pub always_uv: bool,
     pub make_credential_uv_not_required: bool,
     pub hmac_secret_mc: bool,
+    pub selection: bool,
+    pub maximum_credentials_in_list: u64,
 }
 
 impl Default for Config {
@@ -85,6 +90,8 @@ impl Default for Config {
             always_uv: false,
             make_credential_uv_not_required: true,
             hmac_secret_mc: false,
+            selection: true,
+            maximum_credentials_in_list: 4,
         }
     }
 }
@@ -216,14 +223,29 @@ impl Emulator {
         if self.config.always_uv {
             options.push((Value::text("alwaysUv"), Value::Bool(true)));
         }
+        let versions: &[&str] = if self.config.selection {
+            &["FIDO_2_0", "FIDO_2_1"]
+        } else {
+            &["FIDO_2_0"]
+        };
         Value::Map(vec![
-            (Value::Unsigned(1), texts(&["FIDO_2_0", "FIDO_2_1"])),
-            (Value::Unsigned(2), texts(&extensions)),
-            (Value::Unsigned(3), Value::Bytes(SOFT_AAGUID.to_vec())),
-            (Value::Unsigned(4), Value::Map(options)),
-            (Value::Unsigned(5), Value::Unsigned(MAXIMUM_MESSAGE_SIZE)),
+            (Value::Unsigned(KEY_VERSIONS), texts(versions)),
+            (Value::Unsigned(KEY_EXTENSIONS), texts(&extensions)),
             (
-                Value::Unsigned(6),
+                Value::Unsigned(KEY_AAGUID),
+                Value::Bytes(SOFT_AAGUID.to_vec()),
+            ),
+            (Value::Unsigned(KEY_OPTIONS), Value::Map(options)),
+            (
+                Value::Unsigned(KEY_MAXIMUM_MESSAGE_SIZE),
+                Value::Unsigned(MAXIMUM_MESSAGE_SIZE),
+            ),
+            (
+                Value::Unsigned(KEY_MAXIMUM_CREDENTIAL_COUNT),
+                Value::Unsigned(self.config.maximum_credentials_in_list),
+            ),
+            (
+                Value::Unsigned(KEY_PIN_PROTOCOLS),
                 Value::Array(
                     self.config
                         .pin_protocols
@@ -249,6 +271,7 @@ impl Emulator {
             COMMAND_CLIENT_PIN => self.client_pin(&parameters),
             COMMAND_MAKE_CREDENTIAL => self.make_credential(&parameters),
             COMMAND_GET_ASSERTION => self.get_assertion(&parameters),
+            COMMAND_SELECTION if self.config.selection => self.touch().map(|()| None),
             _ => Err(STATUS_INVALID_COMMAND),
         };
         match reply {
@@ -625,6 +648,14 @@ impl Emulator {
         }) {
             return Err(STATUS_UNSUPPORTED_ALGORITHM);
         }
+        if parameter(parameters, MAKE_CREDENTIAL_AUTH_PARAM) == Some(&Value::Bytes(Vec::new())) {
+            self.touch()?;
+            return Err(if self.pin_hash.is_some() {
+                STATUS_PIN_INVALID
+            } else {
+                STATUS_PIN_NOT_SET
+            });
+        }
         if option(parameters, MAKE_CREDENTIAL_OPTIONS, OPTION_UP)? == Some(false)
             || option(parameters, MAKE_CREDENTIAL_OPTIONS, OPTION_RK)? == Some(true)
         {
@@ -718,9 +749,15 @@ impl Emulator {
             return Err(STATUS_PIN_REQUIRED);
         }
         let user_present = option(parameters, GET_ASSERTION_OPTIONS, OPTION_UP)?.unwrap_or(true);
-        let found = parameter(parameters, GET_ASSERTION_ALLOW_LIST)
+        let allow_list = parameter(parameters, GET_ASSERTION_ALLOW_LIST)
             .and_then(Value::as_array)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if u64::try_from(allow_list.len()).unwrap_or(u64::MAX)
+            > self.config.maximum_credentials_in_list
+        {
+            return Err(STATUS_LIMIT_EXCEEDED);
+        }
+        let found = allow_list
             .iter()
             .filter_map(|entry| entry.get_text_key("id").and_then(Value::as_bytes))
             .find_map(|id| {

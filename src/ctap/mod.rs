@@ -7,6 +7,7 @@ pub mod hid;
 pub mod hidraw;
 pub mod info;
 pub mod pin;
+pub mod select;
 #[cfg(any(test, feature = "soft-authenticator"))]
 pub mod soft;
 
@@ -27,5 +28,7 @@ pub fn get_info<T: Transport>(
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod select_tests;
 #[cfg(test)]
 mod tests;

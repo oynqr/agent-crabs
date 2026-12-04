@@ -256,7 +256,7 @@ fn hmac_secret_output(
     Ok(output)
 }
 
-fn credential_descriptor(credential_id: &[u8]) -> Value {
+pub(crate) fn credential_descriptor(credential_id: &[u8]) -> Value {
     Value::Map(vec![
         (Value::text("id"), Value::Bytes(credential_id.to_vec())),
         (Value::text("type"), Value::text(CREDENTIAL_TYPE)),
