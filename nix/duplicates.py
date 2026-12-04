@@ -17,9 +17,13 @@ def main():
     exceptions = json.loads(sys.argv[2])
     found = {}
     for line in tree.splitlines():
-        fields = line.split()
+        fields = [field for field in line.split() if field != "(*)"]
         if len(fields) >= 2 and fields[1].startswith("v"):
-            found.setdefault(fields[0], set()).add(compatible_version(fields[1]))
+            version = compatible_version(fields[1])
+            source = " ".join(fields[2:])
+            found.setdefault(fields[0], set()).add(
+                f"{version} {source}" if source else version
+            )
     found = {name: versions for name, versions in found.items() if len(versions) > 1}
     expected = {
         name: set(exception["versions"]) for name, exception in exceptions.items()

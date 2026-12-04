@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - name: Check that external actions use full commit pins
         run: |
-          references=$(sed -nE 's/^[[:space:]]+uses: (.*)$/\1/p' .github/workflows/*.yml)
+          references=$(sed -nE 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*(.*)$/\2/p' .github/workflows/*.yml)
           test -n "$references"
           while IFS= read -r reference; do
             if [[ "$reference" == ./* ]]; then

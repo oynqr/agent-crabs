@@ -21,7 +21,7 @@ let
     name: inputs: script:
     pkgs.runCommand "agent-crabs-${name}" {
       nativeBuildInputs = [ jobserver ] ++ inputs;
-    } script;
+    } "jobserverAcquirePhase\n${script}";
 
   ownChecks = {
     inherit (project) package;
@@ -30,7 +30,7 @@ let
       commonArgs
       // {
         inherit cargoArtifacts;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings";
+        cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
       }
     );
 
@@ -52,7 +52,7 @@ let
         doInstallCargoArtifacts = false;
         nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.python3 ];
         buildPhaseCargoCommand = ''
-          cargo tree --locked --offline --duplicates \
+          cargo tree --locked --offline --duplicates --all-features \
             --edges normal,build,dev --target all \
             --depth 0 --prefix none --format '{p}' >cargo-tree-duplicates
           python3 ${./duplicates.py} cargo-tree-duplicates ${lib.escapeShellArg (builtins.toJSON duplicateExceptions)}
