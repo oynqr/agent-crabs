@@ -44,12 +44,14 @@ getrandom = { version = "0.4.3", features = ["sys_rng"] }
 hkdf = "0.13.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 lexopt = "0.3.2"
+listenfd = { version = "1.0.2", default-features = false }
 minicbor = { version = "2.3.1", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false, features = [
   "alloc",
   "rand_core",
   "zeroize",
 ] }
+nix = { version = "0.31", default-features = false, features = ["socket"] }
 p256 = { version = "0.14.0", default-features = false, features = [
   "alloc",
   "ecdh",
@@ -63,6 +65,7 @@ rustix = { version = "1.1.6", default-features = false, features = [
   "event",
   "fs",
   "net",
+  "process",
   "std",
 ] }
 sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }

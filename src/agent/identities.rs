@@ -84,7 +84,11 @@ impl Identities {
     }
 
     pub fn find(&self, blob: &[u8]) -> Option<&Identity> {
-        self.entries.iter().find(|entry| *entry.blob == *blob)
+        self.position(blob).map(|index| &self.entries[index])
+    }
+
+    pub fn position(&self, blob: &[u8]) -> Option<usize> {
+        self.entries.iter().position(|entry| *entry.blob == *blob)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Identity> {

@@ -1,0 +1,145 @@
+pub mod activation;
+pub mod keys;
+pub mod log;
+pub mod peer;
+pub mod salt;
+pub mod server;
+
+#[cfg(test)]
+mod tests;
+
+use std::env;
+use std::ffi::OsStr;
+use std::fmt;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+
+use crate::prompt::BrokerRegistry;
+use activation::{ActivationError, Listeners};
+use log::Level;
+use peer::socket_owner;
+use salt::SaltSource;
+use server::{Daemon, UnavailableSigner};
+
+pub const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
+pub const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
+const PATH_LIST_SEPARATOR: u8 = b':';
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DaemonOptions {
+    pub agent_socket: Option<PathBuf>,
+    pub prompt_socket: Option<PathBuf>,
+    pub state_directory: Option<PathBuf>,
+    pub log_level: Option<Level>,
+}
+
+#[derive(Debug)]
+pub struct DaemonError(String);
+
+impl fmt::Display for DaemonError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+impl From<ActivationError> for DaemonError {
+    fn from(error: ActivationError) -> Self {
+        Self(error.to_string())
+    }
+}
+
+fn failed(context: &str) -> impl FnOnce(io::Error) -> DaemonError + '_ {
+    move |error| DaemonError(format!("{context}: {error}"))
+}
+
+pub fn first_path(list: &OsStr) -> Option<PathBuf> {
+    list.as_bytes()
+        .split(|&byte| byte == PATH_LIST_SEPARATOR)
+        .next()
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+fn listeners(options: &DaemonOptions) -> Result<Listeners, DaemonError> {
+    match (&options.agent_socket, &options.prompt_socket) {
+        (Some(agent), Some(prompt)) => {
+            activation::bind(agent, prompt).map_err(failed("the sockets cannot be made"))
+        }
+        (None, None) => Ok(activation::from_environment()?),
+        _ => Err(DaemonError(
+            "give both --agent-socket and --prompt-socket, or none of them".into(),
+        )),
+    }
+}
+
+fn state_directory(options: &DaemonOptions) -> Result<PathBuf, DaemonError> {
+    options
+        .state_directory
+        .clone()
+        .or_else(|| env::var_os(STATE_DIRECTORY_VARIABLE).and_then(|list| first_path(&list)))
+        .ok_or_else(|| {
+            DaemonError(format!(
+                "give --state-directory or set {STATE_DIRECTORY_VARIABLE}"
+            ))
+        })
+}
+
+fn owner(listeners: &Listeners) -> Result<u32, DaemonError> {
+    let agent = socket_owner(&listeners.agent).map_err(failed("the agent socket has no owner"))?;
+    let prompt =
+        socket_owner(&listeners.prompt).map_err(failed("the prompt socket has no owner"))?;
+    if agent != prompt {
+        return Err(DaemonError(
+            "the agent socket and the prompt socket have different owners".into(),
+        ));
+    }
+    Ok(agent)
+}
+
+fn report_salt_source(source: SaltSource, state: &Path) {
+    match source {
+        SaltSource::Generated => log::warning(format_args!(
+            "made a new salt secret in {}; export it and keep a backup",
+            state.display()
+        )),
+        SaltSource::Declared => log::info(format_args!("uses the declared salt secret")),
+        SaltSource::Stored => log::info(format_args!("uses the stored salt secret")),
+    }
+}
+
+pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
+    set_dumpable_behavior(DumpableBehavior::NotDumpable)
+        .map_err(|error| failed("core dumps cannot be disabled")(error.into()))?;
+    if let Some(level) = options.log_level {
+        log::set_level(level);
+    }
+    let listeners = listeners(options)?;
+    let owner = owner(&listeners)?;
+    let state = state_directory(options)?;
+    let credentials = env::var_os(CREDENTIALS_DIRECTORY_VARIABLE).map(PathBuf::from);
+    let (salt_secret, source) = salt::load(credentials.as_deref(), &state)
+        .map_err(failed("the salt secret is not usable"))?;
+    report_salt_source(source, &state);
+    let (keys, problems) = keys::load(credentials.as_deref(), &state, &salt_secret.id());
+    for problem in problems {
+        log::warning(format_args!("{problem}"));
+    }
+    log::notice(format_args!(
+        "started for uid {owner} with {} keys",
+        keys.keys().len()
+    ));
+    let daemon = Daemon::new(
+        owner,
+        keys,
+        BrokerRegistry::new(),
+        Box::new(UnavailableSigner),
+    );
+    daemon
+        .run(listeners)
+        .map_err(failed("the daemon cannot start"))
+}

@@ -1,0 +1,120 @@
+use std::env;
+use std::fmt;
+use std::fs::{self, Permissions};
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+
+use listenfd::ListenFd;
+
+pub const AGENT_SOCKET_NAME: &str = "agent";
+pub const PROMPT_SOCKET_NAME: &str = "prompt";
+pub const NAMES_VARIABLE: &str = "LISTEN_FDNAMES";
+const NAME_SEPARATOR: char = ':';
+const PRIVATE_SOCKET_MODE: u32 = 0o600;
+
+#[derive(Debug)]
+pub enum ActivationError {
+    NoNames,
+    Names(String),
+    MissingSocket(&'static str),
+    Io(io::Error),
+}
+
+impl fmt::Display for ActivationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoNames => write!(
+                formatter,
+                "systemd did not give socket names in {NAMES_VARIABLE}"
+            ),
+            Self::Names(names) => write!(
+                formatter,
+                "the sockets must have the names \"{AGENT_SOCKET_NAME}\" and \"{PROMPT_SOCKET_NAME}\", not \"{names}\""
+            ),
+            Self::MissingSocket(name) => {
+                write!(formatter, "systemd did not give the \"{name}\" socket")
+            }
+            Self::Io(error) => write!(formatter, "a socket is not usable: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ActivationError {}
+
+impl From<io::Error> for ActivationError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SocketIndices {
+    pub agent: usize,
+    pub prompt: usize,
+}
+
+pub fn socket_indices(names: &str) -> Result<SocketIndices, ActivationError> {
+    let invalid = || ActivationError::Names(names.to_owned());
+    let mut agent = None;
+    let mut prompt = None;
+    for (index, name) in names.split(NAME_SEPARATOR).enumerate() {
+        let slot = match name {
+            AGENT_SOCKET_NAME => &mut agent,
+            PROMPT_SOCKET_NAME => &mut prompt,
+            _ => return Err(invalid()),
+        };
+        if slot.replace(index).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(SocketIndices {
+        agent: agent.ok_or_else(invalid)?,
+        prompt: prompt.ok_or_else(invalid)?,
+    })
+}
+
+#[derive(Debug)]
+pub struct Listeners {
+    pub agent: UnixListener,
+    pub prompt: UnixListener,
+}
+
+fn take(
+    descriptors: &mut ListenFd,
+    index: usize,
+    name: &'static str,
+) -> Result<UnixListener, ActivationError> {
+    let listener = descriptors
+        .take_unix_listener(index)?
+        .ok_or(ActivationError::MissingSocket(name))?;
+    listener.set_nonblocking(false)?;
+    Ok(listener)
+}
+
+pub fn from_environment() -> Result<Listeners, ActivationError> {
+    let names = env::var(NAMES_VARIABLE).map_err(|_| ActivationError::NoNames)?;
+    let indices = socket_indices(&names)?;
+    let mut descriptors = ListenFd::from_env();
+    if descriptors.len() != names.split(NAME_SEPARATOR).count() {
+        return Err(ActivationError::Names(names));
+    }
+    Ok(Listeners {
+        agent: take(&mut descriptors, indices.agent, AGENT_SOCKET_NAME)?,
+        prompt: take(&mut descriptors, indices.prompt, PROMPT_SOCKET_NAME)?,
+    })
+}
+
+fn bind_private(path: &Path) -> io::Result<UnixListener> {
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(PRIVATE_SOCKET_MODE))?;
+    Ok(listener)
+}
+
+pub fn bind(agent: &Path, prompt: &Path) -> io::Result<Listeners> {
+    Ok(Listeners {
+        agent: bind_private(agent)?,
+        prompt: bind_private(prompt)?,
+    })
+}

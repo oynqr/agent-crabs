@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
+use crate::daemon::{self, DaemonOptions, log::Level};
+
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -11,18 +13,53 @@ agent-crabs is an SSH agent. It keeps post-quantum SSH keys encrypted.
 A FIDO2 security key is necessary to decrypt a key.
 
 Commands:
+  daemon         Start the agent. Usually, systemd starts this command.
   version        Show the version.
   help           Show this help text.
 
 Options:
   -h, --help     Show this help text.
   -V, --version  Show the version.
+
+Options of the daemon command:
+  --agent-socket <path>     Make the agent socket at this path.
+  --prompt-socket <path>    Make the prompt socket at this path.
+  --state-directory <path>  Keep the keys and the salt secret in this
+                            directory.
+  --log-level <level>       Write only the messages of this level or of a
+                            higher level: error, warning, notice, info or
+                            debug.
+
+Without the two socket options, the daemon command uses the sockets that it
+gets from systemd.
 ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
     Version,
+    Daemon(DaemonOptions),
+}
+
+fn parse_daemon(parser: &mut lexopt::Parser) -> Result<DaemonOptions, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = DaemonOptions::default();
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Long("agent-socket") => options.agent_socket = Some(parser.value()?.into()),
+            Long("prompt-socket") => options.prompt_socket = Some(parser.value()?.into()),
+            Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
+            Long("log-level") => {
+                let name = parser.value()?.string()?;
+                let level = Level::from_name(&name)
+                    .ok_or_else(|| format!("unknown log level \"{name}\""))?;
+                options.log_level = Some(level);
+            }
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    Ok(options)
 }
 
 pub fn parse<I>(arguments: I) -> Result<Command, lexopt::Error>
@@ -42,6 +79,7 @@ where
         Value(value) => match value.string()?.as_str() {
             "help" => Command::Help,
             "version" => Command::Version,
+            "daemon" => return parse_daemon(&mut parser).map(Command::Daemon),
             unknown => return Err(format!("unknown command \"{unknown}\"").into()),
         },
         _ => return Err(argument.unexpected()),
@@ -56,6 +94,7 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
     match command {
         Command::Help => output.write_all(HELP.as_bytes()),
         Command::Version => writeln!(output, "{NAME} {VERSION}"),
+        Command::Daemon(options) => daemon::run(&options).map_err(io::Error::other),
     }?;
     output.flush()
 }
@@ -104,6 +143,36 @@ mod tests {
                 "only one command or option is permitted"
             );
         }
+    }
+
+    #[test]
+    fn daemon_options_are_parsed() {
+        assert_eq!(
+            parse(["daemon"]).unwrap(),
+            Command::Daemon(DaemonOptions::default())
+        );
+        assert_eq!(
+            parse([
+                "daemon",
+                "--agent-socket",
+                "/a",
+                "--prompt-socket=/p",
+                "--state-directory",
+                "/s",
+                "--log-level",
+                "debug",
+            ])
+            .unwrap(),
+            Command::Daemon(DaemonOptions {
+                agent_socket: Some("/a".into()),
+                prompt_socket: Some("/p".into()),
+                state_directory: Some("/s".into()),
+                log_level: Some(Level::Debug),
+            })
+        );
+        assert!(parse(["daemon", "--log-level", "loud"]).is_err());
+        assert!(parse(["daemon", "--agent-socket"]).is_err());
+        assert!(parse(["daemon", "extra"]).is_err());
     }
 
     #[test]

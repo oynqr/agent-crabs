@@ -21,6 +21,24 @@ The flake supports ``x86_64-linux`` and ``aarch64-linux``.
 Commands
 --------
 
+``agent-crabs daemon``
+  Start the agent. Usually, systemd starts this command. Without the two
+  socket options, the daemon command uses the sockets that it gets from
+  systemd.
+
+  ``--agent-socket <path>``
+    Make the agent socket at this path.
+
+  ``--prompt-socket <path>``
+    Make the prompt socket at this path.
+
+  ``--state-directory <path>``
+    Keep the keys and the salt secret in this directory.
+
+  ``--log-level <level>``
+    Write only the messages of this level or of a higher level: error,
+    warning, notice, info or debug.
+
 ``agent-crabs version``
   Show the version.
 
