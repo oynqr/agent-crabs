@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod armor;
 pub mod cli;
 pub mod composite;
