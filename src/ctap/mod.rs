@@ -3,6 +3,7 @@ pub mod device;
 pub mod hid;
 pub mod hidraw;
 pub mod info;
+pub mod pin;
 #[cfg(any(test, feature = "soft-authenticator"))]
 pub mod soft;
 
