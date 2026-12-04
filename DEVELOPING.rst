@@ -132,3 +132,7 @@ number of threads per connection:
 .. code-block:: bash
 
   nix run .#bench -- connections
+
+The ``session`` benchmark measures the session binds and the agent lock.
+Before the Criterion measurements, it writes the resident memory of one
+session bind for each host key type.

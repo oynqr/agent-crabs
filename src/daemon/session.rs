@@ -42,9 +42,36 @@ impl From<FormatError> for BindError {
 
 #[derive(Debug, Clone)]
 pub struct SessionBind {
-    pub host_key: HostKey,
-    pub session_id: Box<[u8]>,
-    pub forwarded: bool,
+    record: Box<[u8]>,
+    session_id_length: u8,
+    forwarded: bool,
+}
+
+impl SessionBind {
+    fn new(session_id: &[u8], host_key: &[u8], forwarded: bool) -> Result<Self, BindError> {
+        let session_id_length =
+            u8::try_from(session_id.len()).map_err(|_| BindError::SessionIdTooLong)?;
+        let mut record = Vec::with_capacity(session_id.len() + host_key.len());
+        record.extend_from_slice(session_id);
+        record.extend_from_slice(host_key);
+        Ok(Self {
+            record: record.into_boxed_slice(),
+            session_id_length,
+            forwarded,
+        })
+    }
+
+    pub fn session_id(&self) -> &[u8] {
+        &self.record[..usize::from(self.session_id_length)]
+    }
+
+    pub fn host_key(&self) -> &[u8] {
+        &self.record[usize::from(self.session_id_length)..]
+    }
+
+    pub const fn forwarded(&self) -> bool {
+        self.forwarded
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +132,8 @@ impl Session {
             if !bind.forwarded {
                 return Err(BindError::AfterAuthentication);
             }
-            if *bind.session_id == *session_id {
-                if bind.host_key.blob() == host_key.blob() {
+            if bind.session_id() == session_id {
+                if bind.host_key() == host_key.blob() {
                     return Ok((BindOutcome::AlreadyRecorded, host_key));
                 }
                 return Err(BindError::OtherHostKey);
@@ -115,11 +142,8 @@ impl Session {
         if self.binds.len() >= MAXIMUM_SESSION_BINDS {
             return Err(BindError::TooMany);
         }
-        self.binds.push(SessionBind {
-            host_key: host_key.clone(),
-            session_id: session_id.into(),
-            forwarded,
-        });
+        self.binds
+            .push(SessionBind::new(session_id, host_key.blob(), forwarded)?);
         Ok((BindOutcome::Recorded, host_key))
     }
 }

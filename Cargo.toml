@@ -103,6 +103,10 @@ name = "prompt"
 harness = false
 required-features = ["test-broker"]
 
+[[bench]]
+name = "session"
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"
