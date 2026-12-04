@@ -6,6 +6,7 @@ pub mod log;
 pub mod peer;
 pub mod salt;
 pub mod server;
+pub mod session;
 pub mod signer;
 pub mod workers;
 

@@ -16,14 +16,17 @@ use super::log::{Level, journal_line};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltSource};
 use super::server::{Daemon, SignRequest, Signer};
+use super::session::{
+    BindError, BindOutcome, MAXIMUM_SESSION_BINDS, MAXIMUM_SESSION_ID_LENGTH, Session,
+};
 use super::workers::Workers;
 use crate::agent::add::{
     CONSTRAIN_CONFIRM, CONSTRAIN_EXTENSION, CONSTRAIN_LIFETIME, SK_PROVIDER_EXTENSION,
 };
 use crate::agent::message::{
-    ADD_ID_CONSTRAINED, ADD_IDENTITY, FAILURE_REPLY, IDENTITIES_ANSWER, LOCK,
-    REMOVE_ALL_IDENTITIES, REMOVE_IDENTITY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE,
-    SUCCESS_REPLY, UNLOCK,
+    ADD_ID_CONSTRAINED, ADD_IDENTITY, EXTENSION, EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE,
+    FAILURE_REPLY, IDENTITIES_ANSWER, LOCK, REMOVE_ALL_IDENTITIES, REMOVE_IDENTITY,
+    REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, UNLOCK,
 };
 use crate::composite::CompositeSeed;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
@@ -776,4 +779,163 @@ fn failed_unlocks_slow_down_every_connection() {
     assert_eq!(lock.unlock(LOCK_PASSPHRASE), Err(LockError::NotLocked));
     lock.lock(b"other").unwrap();
     assert_eq!(lock.unlock(b"other"), Ok(()));
+}
+
+const HOST_SEED: [u8; 32] = [0x21; 32];
+const OTHER_HOST_SEED: [u8; 32] = [0x22; 32];
+
+fn host_key(seed: &[u8; 32]) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(seed)
+}
+
+fn bind_contents(seed: &[u8; 32], session_id: &[u8], forwarded: bool) -> Vec<u8> {
+    use ed25519_dalek::Signer as _;
+    let key = host_key(seed);
+    let blob = PublicKey::Ed25519(key.verifying_key().to_bytes()).to_blob();
+    let signature = crate::key::signature_blob(
+        crate::key::ED25519_ALGORITHM,
+        &key.sign(session_id).to_bytes(),
+    );
+    let mut contents = Vec::new();
+    contents.put_string(&blob);
+    contents.put_string(session_id);
+    contents.put_string(&signature);
+    contents.put_u8(u8::from(forwarded));
+    contents
+}
+
+fn extension_message(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut message = vec![EXTENSION];
+    message.put_str(name);
+    message.extend_from_slice(contents);
+    message
+}
+
+#[test]
+fn session_binds_follow_the_openssh_rules() {
+    let mut session = Session::default();
+    let first = bind_contents(&HOST_SEED, b"first", true);
+    assert_eq!(session.bind(&first).unwrap().0, BindOutcome::Recorded);
+    assert_eq!(
+        session.bind(&first).unwrap().0,
+        BindOutcome::AlreadyRecorded
+    );
+    let other_key = bind_contents(&OTHER_HOST_SEED, b"first", true);
+    assert_eq!(
+        session.bind(&other_key).err(),
+        Some(BindError::OtherHostKey)
+    );
+    let second = bind_contents(&OTHER_HOST_SEED, b"second", false);
+    assert_eq!(session.bind(&second).unwrap().0, BindOutcome::Recorded);
+    let third = bind_contents(&HOST_SEED, b"third", true);
+    assert_eq!(
+        session.bind(&third).err(),
+        Some(BindError::AfterAuthentication)
+    );
+    assert_eq!(session.binds().len(), 2);
+    assert!(session.forwarding_seen());
+    assert!(session.bind_failed());
+}
+
+#[test]
+fn failed_binds_are_remembered() {
+    let mut session = Session::default();
+    assert!(!session.bind_attempted());
+    let mut forged = bind_contents(&HOST_SEED, b"session", true);
+    let signature_byte = forged.len() - 2;
+    forged[signature_byte] ^= 1;
+    assert_eq!(session.bind(&forged).err(), Some(BindError::Signature));
+    assert!(session.bind_attempted());
+    assert!(session.bind_failed());
+    assert!(session.forwarding_seen());
+    assert_eq!(session.binds().len(), 0);
+
+    let mut long = Session::default();
+    let long_id = [1; MAXIMUM_SESSION_ID_LENGTH + 1];
+    assert_eq!(
+        long.bind(&bind_contents(&HOST_SEED, &long_id, false)).err(),
+        Some(BindError::SessionIdTooLong)
+    );
+    assert!(Session::default().bind(&[0, 0]).is_err());
+}
+
+#[test]
+fn a_connection_has_at_most_sixteen_binds() {
+    let mut session = Session::default();
+    for index in 0..MAXIMUM_SESSION_BINDS {
+        let id = [u8::try_from(index).unwrap(); 8];
+        assert!(session.bind(&bind_contents(&HOST_SEED, &id, true)).is_ok());
+    }
+    assert_eq!(
+        session
+            .bind(&bind_contents(&HOST_SEED, b"one more", true))
+            .err(),
+        Some(BindError::TooMany)
+    );
+}
+
+#[test]
+fn extensions_are_answered_like_openssh() {
+    let (daemon, _) = managed_daemon();
+    let peer = peer();
+    let mut session = Session::default();
+    let query = daemon.dispatch_on(&extension_message("query", &[]), peer, None, &mut session);
+    let mut reader = Reader::new(&query[4..]);
+    assert_eq!(reader.u8(), Ok(EXTENSION_RESPONSE));
+    assert_eq!(reader.str(), Ok("query"));
+    assert_eq!(reader.str(), Ok("session-bind@openssh.com"));
+    assert_eq!(reader.finish(), Ok(()));
+    assert_eq!(
+        u32::from_be_bytes(query[..4].try_into().unwrap()) as usize,
+        query.len() - 4
+    );
+
+    let unknown = extension_message("unknown@example.org", &[]);
+    assert_eq!(
+        &daemon.dispatch_on(&unknown, peer, None, &mut session)[..],
+        FAILURE_REPLY
+    );
+    let forged = extension_message("session-bind@openssh.com", &[0, 0, 0, 1]);
+    assert_eq!(
+        &daemon.dispatch_on(&forged, peer, None, &mut session)[..],
+        EXTENSION_FAILURE_REPLY
+    );
+
+    let lock = passphrase_message(LOCK, LOCK_PASSPHRASE);
+    assert_eq!(&daemon.dispatch(&lock, peer, None)[..], SUCCESS_REPLY);
+    let mut bound = Session::default();
+    let bind = extension_message(
+        "session-bind@openssh.com",
+        &bind_contents(&HOST_SEED, b"locked", false),
+    );
+    assert_eq!(
+        &daemon.dispatch_on(&bind, peer, None, &mut bound)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(bound.binds().len(), 1);
+    assert_eq!(
+        &daemon.dispatch_on(&extension_message("query", &[]), peer, None, &mut bound)[..],
+        FAILURE_REPLY
+    );
+}
+
+#[test]
+fn vendor_extensions_are_refused_on_bound_connections() {
+    let (daemon, _) = managed_daemon();
+    let owner = peer();
+    let other = Peer {
+        uid: owner.uid + 1,
+        ..owner
+    };
+    let mut session = Session::default();
+    assert!(daemon.vendor_extension_permitted(owner, &session));
+    assert!(!daemon.vendor_extension_permitted(other, &session));
+    let root = Peer { uid: 0, ..owner };
+    assert!(daemon.vendor_extension_permitted(root, &session));
+    let bind = bind_contents(&HOST_SEED, b"bound", true);
+    session.bind(&bind).unwrap();
+    assert!(!daemon.vendor_extension_permitted(owner, &session));
+    let mut failed = Session::default();
+    assert!(failed.bind(&[1]).is_err());
+    assert!(!daemon.vendor_extension_permitted(root, &failed));
 }

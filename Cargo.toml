@@ -55,12 +55,16 @@ nix = { version = "0.31", default-features = false, features = ["socket"] }
 p256 = { version = "0.14.0", default-features = false, features = [
   "alloc",
   "ecdh",
+  "ecdsa",
   "precomputed-tables",
   "std",
 ] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p521 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 poly1305 = { version = "0.9.1", default-features = false, features = [
   "zeroize",
 ] }
+rsa = { version = "0.10.0", default-features = false, features = ["pkcs1v15"] }
 rustix = { version = "1.1.6", default-features = false, features = [
   "event",
   "fs",

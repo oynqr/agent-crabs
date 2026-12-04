@@ -24,9 +24,11 @@ pub const UNLOCK: u8 = 23;
 pub const ADD_ID_CONSTRAINED: u8 = 25;
 pub const EXTENSION: u8 = 27;
 pub const EXTENSION_FAILURE: u8 = 28;
+pub const EXTENSION_RESPONSE: u8 = 29;
 
 pub const FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, FAILURE];
 pub const SUCCESS_REPLY: [u8; 5] = [0, 0, 0, 1, SUCCESS];
+pub const EXTENSION_FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, EXTENSION_FAILURE];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request<'a> {

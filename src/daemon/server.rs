@@ -20,14 +20,19 @@ use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
 use super::log;
 use super::peer::{Peer, SocketKind, is_permitted};
+use super::session::Session;
 use super::workers::Workers;
 use crate::agent::Identities;
 use crate::agent::add::{AddIdentity, AddedKey};
-use crate::agent::message::{FAILURE_REPLY, SUCCESS_REPLY};
+use crate::agent::message::{
+    EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE, FAILURE_REPLY, SUCCESS_REPLY, empty_frame,
+    patch_length,
+};
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
 use crate::key::PublicKey;
 use crate::prompt::{BrokerRegistry, DeadlineReader};
+use crate::wire::Writer as _;
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
 pub const EVICTION_MARGIN: usize = 16;
@@ -37,6 +42,10 @@ pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAXIMUM_PENDING_BROKERS: usize = 4;
 pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAXIMUM_WAITING_WORKERS: usize = 8;
+pub const QUERY_EXTENSION: &str = "query";
+pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
+pub const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
+pub const ROOT_UID: u32 = 0;
 pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
@@ -80,6 +89,26 @@ impl Deref for Reply {
             Self::Static(reply) => reply,
             Self::Shared(reply) => reply,
             Self::Owned(reply) => reply,
+        }
+    }
+}
+
+fn session_bind(contents: &[u8], peer: Peer, session: &mut Session) -> Reply {
+    match session.bind(contents) {
+        Ok((outcome, host_key)) => {
+            log::debug(format_args!(
+                "process {} bound its connection to the host key {} ({outcome:?})",
+                peer.pid,
+                host_key.fingerprint()
+            ));
+            status(true)
+        }
+        Err(error) => {
+            log::warning(format_args!(
+                "refused a session bind of process {}: {error}",
+                peer.pid
+            ));
+            Reply::Static(&EXTENSION_FAILURE_REPLY)
         }
     }
 }
@@ -252,6 +281,16 @@ impl Daemon {
     }
 
     pub fn dispatch(&self, message: &[u8], peer: Peer, client: Option<BorrowedFd<'_>>) -> Reply {
+        self.dispatch_on(message, peer, client, &mut Session::default())
+    }
+
+    pub fn dispatch_on(
+        &self,
+        message: &[u8],
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+        session: &mut Session,
+    ) -> Reply {
         let request = match Request::parse(message) {
             Ok(request) => request,
             Err(error) => {
@@ -263,7 +302,7 @@ impl Daemon {
             }
         };
         if self.lock.is_locked() {
-            return self.dispatch_locked(&request, peer);
+            return self.dispatch_locked(&request, peer, session);
         }
         match request {
             Request::RequestIdentities => Reply::Shared(self.store().answer()),
@@ -285,18 +324,47 @@ impl Daemon {
                 status(true)
             }
             Request::Lock { passphrase } => status(self.lock_agent(passphrase, peer)),
-            Request::Unlock { .. } | Request::Extension { .. } | Request::Other { .. } => {
-                status(false)
-            }
+            Request::Extension { name, contents } => self.extension(name, contents, peer, session),
+            Request::Unlock { .. } | Request::Other { .. } => status(false),
         }
     }
 
-    fn dispatch_locked(&self, request: &Request<'_>, peer: Peer) -> Reply {
+    fn dispatch_locked(&self, request: &Request<'_>, peer: Peer, session: &mut Session) -> Reply {
         match request {
             Request::RequestIdentities => Reply::Shared(Arc::clone(&self.empty_answer)),
             Request::Unlock { passphrase } => status(self.unlock_agent(passphrase, peer)),
+            Request::Extension { name, contents } if *name == SESSION_BIND_EXTENSION => {
+                session_bind(contents, peer, session)
+            }
             _ => status(false),
         }
+    }
+
+    fn extension(&self, name: &str, contents: &[u8], peer: Peer, session: &mut Session) -> Reply {
+        match name {
+            SESSION_BIND_EXTENSION => session_bind(contents, peer, session),
+            QUERY_EXTENSION => {
+                let mut reply = empty_frame(EXTENSION_RESPONSE, 0);
+                reply.put_str(QUERY_EXTENSION);
+                reply.put_str(SESSION_BIND_EXTENSION);
+                patch_length(&mut reply);
+                Reply::Owned(reply)
+            }
+            _ if name.ends_with(VENDOR_EXTENSION_SUFFIX) => {
+                if !self.vendor_extension_permitted(peer, session) {
+                    log::warning(format_args!(
+                        "refused the extension {name} for process {}: the connection is bound to an SSH session or the process is not permitted",
+                        peer.pid
+                    ));
+                }
+                status(false)
+            }
+            _ => status(false),
+        }
+    }
+
+    pub fn vendor_extension_permitted(&self, peer: Peer, session: &Session) -> bool {
+        !session.bind_attempted() && (peer.uid == self.owner || peer.uid == ROOT_UID)
     }
 
     fn lock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
@@ -452,6 +520,7 @@ impl Daemon {
         {
             return;
         }
+        let mut session = Session::default();
         loop {
             self.table.set_idle(id, true);
             if !wait_readable(&stream) {
@@ -464,7 +533,7 @@ impl Daemon {
             }) else {
                 break;
             };
-            let reply = self.dispatch(&message, peer, Some(stream.as_fd()));
+            let reply = self.dispatch_on(&message, peer, Some(stream.as_fd()), &mut session);
             if write_reply(&mut stream, &reply).is_err() {
                 break;
             }

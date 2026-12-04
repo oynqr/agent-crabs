@@ -82,3 +82,7 @@ pub fn notice(arguments: fmt::Arguments<'_>) {
 pub fn info(arguments: fmt::Arguments<'_>) {
     write(Level::Info, arguments);
 }
+
+pub fn debug(arguments: fmt::Arguments<'_>) {
+    write(Level::Debug, arguments);
+}
