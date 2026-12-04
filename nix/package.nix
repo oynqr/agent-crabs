@@ -57,7 +57,7 @@ let
       nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
       buildPhaseCargoCommand = ''
         cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
-        cargoWithProfile bench --locked --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
+        cargoWithProfile bench --locked --all-features --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
       '';
       installPhaseCommand = ''
         mkdir -p "$out/bin"

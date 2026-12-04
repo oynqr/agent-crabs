@@ -41,7 +41,15 @@
         );
       };
 
-      duplicateExceptions = { };
+      duplicateExceptions = {
+        syn = {
+          versions = [
+            "2"
+            "3"
+          ];
+          chain = "syn 3: criterion (dev) -> serde -> serde_derive; syn 2: ed25519-dalek -> curve25519-dalek -> curve25519-dalek-derive and criterion (dev) -> ciborium -> half -> zerocopy -> zerocopy-derive";
+        };
+      };
 
       rustVersion = "1.100";
 
