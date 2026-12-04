@@ -6,6 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
 use super::first_path;
@@ -14,6 +15,7 @@ use super::log::{Level, journal_line};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltSource};
 use super::server::{Daemon, SignRequest, Signer};
+use super::workers::Workers;
 use crate::agent::message::{FAILURE_REPLY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE};
 use crate::composite::CompositeSeed;
 use crate::key::PublicKey;
@@ -460,4 +462,57 @@ fn bound_sockets_are_private() {
         assert_eq!(metadata.mode() & 0o777, 0o600);
     }
     assert_eq!(socket_owner(&listeners.prompt).unwrap(), current_uid());
+}
+
+#[test]
+fn workers_are_used_again() {
+    let workers = Workers::new("test-worker", 2, Duration::from_secs(5));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    for _ in 0..3 {
+        let first_sender = sender.clone();
+        workers
+            .execute(Box::new(move || {
+                first_sender.send(std::thread::current().id()).unwrap();
+            }))
+            .unwrap();
+        let first = receiver.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while workers.waiting() == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let second_sender = sender.clone();
+        workers
+            .execute(Box::new(move || {
+                second_sender.send(std::thread::current().id()).unwrap();
+            }))
+            .unwrap();
+        assert_eq!(receiver.recv().unwrap(), first);
+    }
+}
+
+#[test]
+fn waiting_workers_are_limited_and_end_when_idle() {
+    let workers = Workers::new("test-worker", 2, Duration::from_millis(200));
+    let barrier = Arc::new(std::sync::Barrier::new(5));
+    for _ in 0..4 {
+        let barrier = Arc::clone(&barrier);
+        workers
+            .execute(Box::new(move || {
+                barrier.wait();
+            }))
+            .unwrap();
+    }
+    barrier.wait();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while workers.waiting() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(workers.waiting(), 2);
+    while workers.waiting() > 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

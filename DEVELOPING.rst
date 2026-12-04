@@ -124,3 +124,11 @@ Nix builds with the ``bench`` profile. They keep the Criterion data in
 
 ``AGENT_CRABS_PROFILE_SECONDS`` sets the duration of a profile. The default
 is 10 seconds.
+
+The ``connections`` benchmark is not a Criterion benchmark. It opens the
+maximum number of agent connections and writes the resident memory and the
+number of threads per connection:
+
+.. code-block:: bash
+
+  nix run .#bench -- connections

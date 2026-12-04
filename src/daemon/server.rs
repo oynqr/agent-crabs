@@ -17,6 +17,7 @@ use super::activation::Listeners;
 use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::log;
 use super::peer::{Peer, SocketKind, is_permitted};
+use super::workers::Workers;
 use crate::agent::message::FAILURE_REPLY;
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
@@ -28,6 +29,8 @@ pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAXIMUM_PENDING_BROKERS: usize = 4;
 pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAXIMUM_WAITING_WORKERS: usize = 8;
+pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub struct SignRequest<'a> {
@@ -64,6 +67,7 @@ pub struct Daemon {
     connections: Arc<AtomicUsize>,
     pending_brokers: Arc<AtomicUsize>,
     table: ConnectionTable,
+    workers: Arc<Workers>,
 }
 
 struct Activity {
@@ -166,6 +170,7 @@ impl Daemon {
             connections: Arc::new(AtomicUsize::new(0)),
             pending_brokers: Arc::new(AtomicUsize::new(0)),
             table: ConnectionTable::default(),
+            workers: Workers::new("agent-client", MAXIMUM_WAITING_WORKERS, WORKER_IDLE_TIMEOUT),
         })
     }
 
@@ -290,14 +295,12 @@ impl Daemon {
             }
         };
         let daemon = Arc::clone(self);
-        let spawned = thread::Builder::new()
-            .name("agent-client".into())
-            .spawn(move || {
-                let _slot = slot;
-                daemon.serve(stream, peer, id);
-                daemon.table.remove(id);
-            });
-        if let Err(error) = spawned {
+        let started = self.workers.execute(Box::new(move || {
+            let _slot = slot;
+            daemon.serve(stream, peer, id);
+            daemon.table.remove(id);
+        }));
+        if let Err(error) = started {
             self.table.remove(id);
             log::error(format_args!("no thread for a client: {error}"));
         }

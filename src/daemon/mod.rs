@@ -6,6 +6,7 @@ pub mod peer;
 pub mod salt;
 pub mod server;
 pub mod signer;
+pub mod workers;
 
 #[cfg(test)]
 mod signer_tests;
