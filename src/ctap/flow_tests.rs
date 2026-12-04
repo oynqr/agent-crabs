@@ -538,3 +538,102 @@ fn one_key_agreement_serves_the_token_and_the_hmac_secret() {
         assert_eq!(assertion.hmac_secret_output, expected.hmac_secret_output);
     }
 }
+
+#[test]
+fn a_key_without_pin_uv_auth_tokens_gets_a_plain_pin_token() {
+    let protocol = PinProtocol::Two;
+    let mut device = open(Config {
+        pin_uv_auth_token: false,
+        ..protocol_config(protocol)
+    });
+    pin::set_pin(&mut device, protocol, PIN, deadline()).unwrap();
+    let info = get_info(&mut device, deadline()).unwrap();
+    assert_eq!(info.pin_uv_auth_token, OptionState::Disabled);
+    assert_eq!(
+        super::select::verification_plan(&info, true),
+        Ok(super::select::UvPlan::Pin(protocol))
+    );
+    assert_eq!(
+        status(&token(&mut device, protocol).unwrap_err()),
+        super::emulator::STATUS_INVALID_SUBCOMMAND
+    );
+    let agreement = pin::key_agreement(&mut device, protocol, deadline()).unwrap();
+    let permissions = Permissions {
+        permissions: PERMISSION_MAKE_CREDENTIAL | PERMISSION_GET_ASSERTION,
+        rp_id: RP_ID,
+    };
+    let pin_token =
+        pin::pin_token_for(&mut device, &info, &agreement, PIN, permissions, deadline()).unwrap();
+    let created = enroll(
+        &mut device,
+        Verification::Token(&pin_token),
+        CRED_PROTECT_UV_REQUIRED,
+        &[],
+    )
+    .unwrap();
+    let assertion = assert_with(
+        &mut device,
+        protocol,
+        &created.credential_id,
+        Verification::Token(&pin_token),
+        &SALT,
+    )
+    .unwrap();
+    assert!(assertion.user_verified());
+}
+
+#[test]
+fn enrollment_uses_a_token_when_the_key_requires_one() {
+    let protocol = PinProtocol::Two;
+    let mut device = open(Config {
+        make_credential_uv_not_required: false,
+        ..protocol_config(protocol)
+    });
+    pin::set_pin(&mut device, protocol, PIN, deadline()).unwrap();
+    let info = get_info(&mut device, deadline()).unwrap();
+    assert_eq!(info.make_credential_uv_not_required, OptionState::Disabled);
+    assert_eq!(
+        super::select::verification_plan(&info, false),
+        Ok(super::select::UvPlan::Presence)
+    );
+    assert_eq!(
+        super::select::enrollment_plan(&info, false),
+        Ok(super::select::UvPlan::Pin(protocol))
+    );
+    let error = enroll(
+        &mut device,
+        Verification::Presence,
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(status(&error), STATUS_PIN_REQUIRED);
+    let pin_token = token(&mut device, protocol).unwrap();
+    let created = enroll(
+        &mut device,
+        Verification::Token(&pin_token),
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &[],
+    )
+    .unwrap();
+    assert_with(
+        &mut device,
+        protocol,
+        &created.credential_id,
+        Verification::Presence,
+        &SALT,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_pin_without_assertion_permissions_is_not_planned() {
+    let mut device = open(protocol_config(PinProtocol::Two));
+    pin::set_pin(&mut device, PinProtocol::Two, PIN, deadline()).unwrap();
+    let mut info = get_info(&mut device, deadline()).unwrap();
+    info.no_mc_ga_permissions_with_client_pin = OptionState::Enabled;
+    assert_eq!(
+        super::select::verification_plan(&info, true),
+        Err(super::select::PlanError::PinNotPermitted)
+    );
+}

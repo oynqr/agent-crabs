@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::io::Errno;
 
 use super::cbor::{self, Value};
@@ -21,8 +21,8 @@ use super::credential::{
     credential_descriptor,
 };
 use super::device::{
-    CtapError, Device, Keepalive, Observer, STATUS_NO_CREDENTIALS, STATUS_PIN_INVALID,
-    STATUS_PIN_NOT_SET, STATUS_UV_INVALID, Transport,
+    CtapError, Device, Keepalive, Observer, STATUS_NO_CREDENTIALS, STATUS_PIN_AUTH_INVALID,
+    STATUS_PIN_INVALID, STATUS_PIN_NOT_SET, STATUS_UV_INVALID, Transport,
 };
 use super::info::{Info, OptionState};
 use super::pin::PinProtocol;
@@ -32,14 +32,13 @@ pub const STATUS_LIMIT_EXCEEDED: u8 = 0x15;
 pub const STATUS_REQUEST_TOO_LARGE: u8 = 0x39;
 const DUMMY_RP_ID: &str = ".dummy";
 const DUMMY_USER_ID: [u8; 1] = [0];
-const DUMMY_PROTOCOL: u64 = 1;
 const DEFAULT_CREDENTIALS_IN_LIST: u64 = 1;
 const STATUS_LENGTH: usize = 1;
 const HOTPLUG_BUFFER_LENGTH: usize = 4096;
 const HIDRAW_PREFIX: &[u8] = b"hidraw";
 
-fn dummy_make_credential() -> Value {
-    Value::Map(vec![
+fn dummy_make_credential(protocol: Option<PinProtocol>) -> Value {
+    let mut parameters = vec![
         (
             Value::Unsigned(MAKE_CREDENTIAL_CLIENT_DATA_HASH),
             Value::Bytes(vec![0; CLIENT_DATA_HASH_LENGTH]),
@@ -62,15 +61,18 @@ fn dummy_make_credential() -> Value {
                 (Value::text("type"), Value::text(CREDENTIAL_TYPE)),
             ])]),
         ),
-        (
+    ];
+    if let Some(protocol) = protocol {
+        parameters.push((
             Value::Unsigned(MAKE_CREDENTIAL_AUTH_PARAM),
             Value::Bytes(Vec::new()),
-        ),
-        (
+        ));
+        parameters.push((
             Value::Unsigned(MAKE_CREDENTIAL_PROTOCOL),
-            Value::Unsigned(DUMMY_PROTOCOL),
-        ),
-    ])
+            Value::Unsigned(protocol.number()),
+        ));
+    }
+    Value::Map(parameters)
 }
 
 pub fn wait_for_touch<T: Transport>(
@@ -83,16 +85,18 @@ pub fn wait_for_touch<T: Transport>(
         device.cbor(COMMAND_SELECTION, None, deadline, observer)?;
         return Ok(());
     }
+    let protocol = (info.client_pin != OptionState::Unsupported)
+        .then(|| PinProtocol::preferred(&info.pin_protocols).unwrap_or(PinProtocol::One));
     match device.cbor(
         COMMAND_MAKE_CREDENTIAL,
-        Some(&dummy_make_credential()),
+        Some(&dummy_make_credential(protocol)),
         deadline,
         observer,
     ) {
-        Ok(_) => Ok(()),
-        Err(CtapError::Status(STATUS_PIN_NOT_SET | STATUS_PIN_INVALID | STATUS_UV_INVALID)) => {
-            Ok(())
-        }
+        Ok(_)
+        | Err(CtapError::Status(
+            STATUS_PIN_NOT_SET | STATUS_PIN_INVALID | STATUS_PIN_AUTH_INVALID | STATUS_UV_INVALID,
+        )) => Ok(()),
         Err(error) => Err(error),
     }
 }
@@ -285,6 +289,7 @@ pub enum PlanError {
     AlwaysUvEnabled,
     NoUserVerification,
     NoPinProtocol,
+    PinNotPermitted,
 }
 
 impl fmt::Display for PlanError {
@@ -297,6 +302,9 @@ impl fmt::Display for PlanError {
                 "the security key cannot verify the user; set a PIN on the security key"
             }
             Self::NoPinProtocol => "the security key has no PIN protocol that the agent supports",
+            Self::PinNotPermitted => {
+                "the security key does not permit the PIN for this operation; use its built-in user verification"
+            }
         })
     }
 }
@@ -315,11 +323,20 @@ pub fn verification_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanE
         return Ok(UvPlan::BuiltIn);
     }
     if info.client_pin == OptionState::Enabled {
+        if info.no_mc_ga_permissions_with_client_pin == OptionState::Enabled {
+            return Err(PlanError::PinNotPermitted);
+        }
         return PinProtocol::preferred(&info.pin_protocols)
             .map(UvPlan::Pin)
             .ok_or(PlanError::NoPinProtocol);
     }
     Err(PlanError::NoUserVerification)
+}
+
+pub fn enrollment_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanError> {
+    let token_required = info.client_pin == OptionState::Enabled
+        && info.make_credential_uv_not_required != OptionState::Enabled;
+    verification_plan(info, uv_required || token_required)
 }
 
 #[derive(Debug)]
@@ -345,9 +362,10 @@ impl Hotplug {
         loop {
             match reader.next() {
                 Ok(event) => {
-                    changed |= event
-                        .file_name()
-                        .is_some_and(|name| name.to_bytes().starts_with(HIDRAW_PREFIX));
+                    changed |= event.events().contains(ReadFlags::QUEUE_OVERFLOW)
+                        || event
+                            .file_name()
+                            .is_some_and(|name| name.to_bytes().starts_with(HIDRAW_PREFIX));
                 }
                 Err(Errno::AGAIN) => return Ok(changed),
                 Err(Errno::INTR) => {}

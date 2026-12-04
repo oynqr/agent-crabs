@@ -14,6 +14,10 @@ shell, and do not make a ``target`` directory:
   nix build .#checks.x86_64-linux.clippy
   nix build .#checks.x86_64-linux.tests
 
+The ``soft-authenticator-absent`` check makes sure that the release binary does
+not contain the software security key of the ``soft-authenticator`` feature.
+The tests and the benchmarks use this feature.
+
 The ``clippy`` check examines all targets with all features. The
 ``clippy-default`` check examines all targets with the default features.
 

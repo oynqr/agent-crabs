@@ -68,6 +68,7 @@ fn hmac_secret(
 
 fn shared_hmac_secret(
     device: &mut Device<HidrawTransport>,
+    info: &Info,
     protocol: PinProtocol,
     credential_id: &[u8],
     salt: &[u8; HMAC_SECRET_LENGTH],
@@ -78,7 +79,7 @@ fn shared_hmac_secret(
         rp_id: keyfile::RP_ID,
     };
     let pin_token =
-        pin::pin_token_with(device, &agreement, PIN, Some(permissions), deadline()).unwrap();
+        pin::pin_token_for(device, info, &agreement, PIN, permissions, deadline()).unwrap();
     let request = GetAssertion {
         rp_id: keyfile::RP_ID,
         credential_id,
@@ -172,7 +173,13 @@ fn a_real_security_key_protects_a_key_file() {
     let output = hmac_secret(&mut device, protocol, &credential_id, salt.as_bytes());
     let decrypted = file.decrypt(0, &output).unwrap();
     assert_eq!(decrypted.as_bytes(), seed.as_bytes());
-    let shared = shared_hmac_secret(&mut device, protocol, &credential_id, salt.as_bytes());
+    let shared = shared_hmac_secret(
+        &mut device,
+        &info,
+        protocol,
+        &credential_id,
+        salt.as_bytes(),
+    );
     let decrypted = file.decrypt(0, &shared).unwrap();
     assert_eq!(decrypted.as_bytes(), seed.as_bytes());
 

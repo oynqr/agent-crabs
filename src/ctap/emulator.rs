@@ -77,6 +77,7 @@ pub struct Config {
     pub built_in_uv: bool,
     pub always_uv: bool,
     pub make_credential_uv_not_required: bool,
+    pub pin_uv_auth_token: bool,
     pub hmac_secret_mc: bool,
     pub selection: bool,
     pub maximum_credentials_in_list: u64,
@@ -89,6 +90,7 @@ impl Default for Config {
             built_in_uv: false,
             always_uv: false,
             make_credential_uv_not_required: true,
+            pin_uv_auth_token: true,
             hmac_secret_mc: false,
             selection: true,
             maximum_credentials_in_list: 4,
@@ -211,7 +213,10 @@ impl Emulator {
                 Value::text("clientPin"),
                 Value::Bool(self.pin_hash.is_some()),
             ),
-            (Value::text("pinUvAuthToken"), Value::Bool(true)),
+            (
+                Value::text("pinUvAuthToken"),
+                Value::Bool(self.config.pin_uv_auth_token),
+            ),
             (
                 Value::text("makeCredUvNotRqd"),
                 Value::Bool(self.config.make_credential_uv_not_required),
@@ -319,6 +324,11 @@ impl Emulator {
                 pin::cose_public_key(&self.key_agreement.public_key()),
             )]))),
             SUBCOMMAND_SET_PIN => self.set_pin(protocol, parameters),
+            SUBCOMMAND_GET_PIN_TOKEN_WITH_PERMISSIONS | SUBCOMMAND_GET_UV_TOKEN
+                if !self.config.pin_uv_auth_token =>
+            {
+                Err(STATUS_INVALID_SUBCOMMAND)
+            }
             SUBCOMMAND_GET_PIN_TOKEN | SUBCOMMAND_GET_PIN_TOKEN_WITH_PERMISSIONS => {
                 self.pin_token(protocol, subcommand, parameters)
             }

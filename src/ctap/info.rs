@@ -31,6 +31,9 @@ pub struct Info {
     pub client_pin: OptionState,
     pub user_verification: OptionState,
     pub always_uv: OptionState,
+    pub pin_uv_auth_token: OptionState,
+    pub make_credential_uv_not_required: OptionState,
+    pub no_mc_ga_permissions_with_client_pin: OptionState,
     pub credential_protect: bool,
     pub authenticator_selection: bool,
     pub maximum_message_size: u64,
@@ -125,6 +128,12 @@ impl Info {
             client_pin: option(options, "clientPin")?,
             user_verification: option(options, "uv")?,
             always_uv: option(options, "alwaysUv")?,
+            pin_uv_auth_token: option(options, "pinUvAuthToken")?,
+            make_credential_uv_not_required: option(options, "makeCredUvNotRqd")?,
+            no_mc_ga_permissions_with_client_pin: option(
+                options,
+                "noMcGaPermissionsWithClientPin",
+            )?,
             credential_protect: extensions.iter().any(|name| name == EXTENSION_CRED_PROTECT),
             authenticator_selection: newer,
             maximum_message_size: unsigned(

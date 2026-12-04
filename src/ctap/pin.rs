@@ -14,10 +14,12 @@ use zeroize::Zeroizing;
 
 use super::cbor::Value;
 use super::device::{CtapError, Device, NoObserver, Transport};
+use super::info::{Info, OptionState};
 
 pub const COMMAND_CLIENT_PIN: u8 = 0x06;
 pub const BLOCK_LENGTH: usize = 16;
 pub const KEY_LENGTH: usize = 32;
+pub const PIN_TOKEN_LENGTHS: [usize; 2] = [16, 32];
 pub const PIN_HASH_LENGTH: usize = 16;
 pub const PADDED_PIN_LENGTH: usize = 64;
 pub const MINIMUM_PIN_LENGTH: usize = 4;
@@ -154,7 +156,9 @@ impl SharedSecret {
         let mut aes_key = Zeroizing::new([0; KEY_LENGTH]);
         match protocol {
             PinProtocol::One => {
-                hmac_key.copy_from_slice(&Sha256::digest(z));
+                Sha256::new()
+                    .chain_update(z)
+                    .finalize_into((&mut *hmac_key).into());
                 aes_key.copy_from_slice(&*hmac_key);
             }
             PinProtocol::Two => {
@@ -431,6 +435,9 @@ fn read_token(response: Option<&Value>, agreement: &KeyAgreement) -> Result<PinT
         .and_then(Value::as_bytes)
         .ok_or(CtapError::Protocol("the response has no PIN token"))?;
     let token = agreement.shared_secret.decrypt(encrypted)?;
+    if !PIN_TOKEN_LENGTHS.contains(&token.len()) {
+        return Err(CtapError::Protocol("the PIN token has a wrong length"));
+    }
     Ok(PinToken {
         protocol: agreement.shared_secret.protocol(),
         token,
@@ -485,6 +492,18 @@ pub fn pin_token_with<T: Transport>(
         client_pin(device, parameters, deadline)?.as_ref(),
         agreement,
     )
+}
+
+pub fn pin_token_for<T: Transport>(
+    device: &mut Device<T>,
+    info: &Info,
+    agreement: &KeyAgreement,
+    pin: &[u8],
+    permissions: Permissions<'_>,
+    deadline: Instant,
+) -> Result<PinToken, CtapError> {
+    let permissions = (info.pin_uv_auth_token == OptionState::Enabled).then_some(permissions);
+    pin_token_with(device, agreement, pin, permissions, deadline)
 }
 
 pub fn uv_token<T: Transport>(

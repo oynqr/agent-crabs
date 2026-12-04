@@ -125,6 +125,16 @@ let
             ''
         );
 
+    soft-authenticator-absent = runCheck "soft-authenticator-absent" [ pkgs.gnugrep ] ''
+      marker=agent-crabs-soft
+      grep -q --binary-files=text -F "$marker" ${project.benches}/bin/ctap
+      if grep -q --binary-files=text -F "$marker" ${project.package}/bin/agent-crabs; then
+        echo "The release binary contains the soft authenticator."
+        exit 1
+      fi
+      touch "$out"
+    '';
+
     single-binary =
       runCheck "single-binary"
         [
