@@ -49,16 +49,22 @@ Commands
 
 ``agent-crabs prompt``
   Show the requests of the agent to the user. Usually, a systemd user service
-  starts this command. If the requesting program has a terminal, the prompt
-  command writes the request to that terminal. You can type the PIN of the
-  security key in the terminal only if the request does not come through a
-  forwarded agent, the program is in the foreground of the terminal and the
-  terminal is in line mode. If the connection to the agent stops, the prompt
-  command connects again.
+  starts this command. If the requesting program has a graphical display and
+  the desktop session is available, the prompt command shows a window.
+  Otherwise, if the requesting program has a terminal, the prompt command
+  writes the request to that terminal. If the window does not open, the prompt
+  command uses the terminal. You can type the PIN of the security key in the
+  terminal only if the request does not come through a forwarded agent, the
+  program is in the foreground of the terminal and the terminal is in line
+  mode. If the connection to the agent stops, the prompt command connects
+  again.
 
   ``--socket <path>``
     Connect to the prompt socket at this path. The default is
     ``/run/agent-crabs/<user>/prompt.sock``.
+
+``agent-crabs prompt-window``
+  Show one request in a window. Only the prompt command starts this command.
 
 ``agent-crabs version``
   Show the version.

@@ -5,7 +5,18 @@
   src,
 }:
 let
+  inherit (pkgs) lib;
+
   jobserver = pkgs.callPackage ./jobserver { };
+
+  qtbase = pkgs.kdePackages.qtbase;
+
+  qtPluginPath = lib.concatMapStringsSep ":" (package: "${package}/${qtbase.qtPluginPrefix}") [
+    qtbase
+    pkgs.kdePackages.qtwayland
+    pkgs.kdePackages.breeze
+    pkgs.kdePackages.plasma-integration
+  ];
 
   craneLib = (crane.mkLib pkgs).overrideScope (
     _: _: {
@@ -18,13 +29,27 @@ let
     }
   );
 
-  commonArgs = {
+  dependencyArgs = {
     inherit src;
     strictDeps = true;
-    nativeBuildInputs = [ jobserver ];
+    nativeBuildInputs = [
+      jobserver
+      pkgs.pkg-config
+      qtbase
+    ];
+    buildInputs = [
+      pkgs.fontconfig
+      qtbase
+    ];
+    QMAKE = lib.getExe' qtbase "qmake";
+    dontWrapQtApps = true;
   };
 
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  commonArgs = dependencyArgs // {
+    AGENT_CRABS_QT_PLUGIN_PATH = qtPluginPath;
+  };
+
+  cargoArtifacts = craneLib.buildDepsOnly dependencyArgs;
 
   package = craneLib.buildPackage (
     commonArgs
@@ -39,13 +64,23 @@ let
     CARGO_PROFILE = "test";
   };
 
-  testArtifacts = craneLib.buildDepsOnly testArgs;
+  testArtifacts = craneLib.buildDepsOnly (
+    dependencyArgs
+    // {
+      CARGO_PROFILE = "test";
+    }
+  );
 
   benchArgs = commonArgs // {
     CARGO_PROFILE = "bench";
   };
 
-  benchArtifacts = craneLib.buildDepsOnly benchArgs;
+  benchArtifacts = craneLib.buildDepsOnly (
+    dependencyArgs
+    // {
+      CARGO_PROFILE = "bench";
+    }
+  );
 
   benches = craneLib.mkCargoDerivation (
     benchArgs
@@ -96,6 +131,7 @@ let
       pkgs.samply
     ];
     RUST_SRC_PATH = "${rustPackages.rustPlatform.rustLibSrc}";
+    AGENT_CRABS_QT_PLUGIN_PATH = qtPluginPath;
     shellHook = ''
       export CARGO_TARGET_DIR="''${XDG_RUNTIME_DIR:-/tmp}/agent-crabs/target"
     '';
@@ -112,6 +148,7 @@ in
     hardwareTests
     jobserver
     package
+    qtPluginPath
     testArgs
     testArtifacts
     ;

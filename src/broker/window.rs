@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use super::dbus::{Bus, Environment, has_display};
 use super::present::Window;
 use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
-use crate::prompt::protocol::{Answer, BrokerMessage, DaemonMessage, Prompt};
+use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest};
 
 pub const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
 pub const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
@@ -22,6 +22,8 @@ pub const ANSWER_GRACE: Duration = Duration::from_millis(200);
 pub const CACHE_VARIABLE: &str = "XDG_CACHE_HOME";
 pub const CACHE_DIRECTORY_VARIABLE: &str = "CACHE_DIRECTORY";
 pub const OWN_VARIABLES: [&str; 2] = ["HOME", "XDG_CONFIG_HOME"];
+pub const PLUGIN_PATH_VARIABLE: &str = "QT_PLUGIN_PATH";
+pub const QT_PLUGIN_PATH: &str = env!("AGENT_CRABS_QT_PLUGIN_PATH");
 const SELF_EXECUTABLE: &str = "/proc/self/exe";
 const READ_CHUNK: usize = 4096;
 const FRAME_HEADER_LENGTH: usize = 4;
@@ -87,6 +89,7 @@ pub fn own_environment() -> Vec<(OsString, OsString)> {
     if let Some(cache) = std::env::var_os(CACHE_DIRECTORY_VARIABLE) {
         environment.push((CACHE_VARIABLE.into(), cache));
     }
+    environment.push((PLUGIN_PATH_VARIABLE.into(), QT_PLUGIN_PATH.into()));
     environment
 }
 
@@ -149,14 +152,40 @@ fn wait_readable(stdout: &ChildStdout, timeout: Duration) -> io::Result<bool> {
     }
 }
 
+fn frame_length(output: &[u8]) -> Option<usize> {
+    output
+        .first_chunk::<FRAME_HEADER_LENGTH>()
+        .and_then(|header| usize::try_from(u32::from_be_bytes(*header)).ok())
+        .map(|length| FRAME_HEADER_LENGTH + length)
+        .filter(|&length| output.len() >= length)
+}
+
+fn take_ready(output: &mut Zeroizing<Vec<u8>>) -> bool {
+    let Some(length) = frame_length(output) else {
+        return false;
+    };
+    let ready = BrokerMessage::decode(&output[FRAME_HEADER_LENGTH..length]).is_ok_and(|message| {
+        message
+            == BrokerMessage::Hello {
+                version: PROTOCOL_VERSION,
+            }
+    });
+    if ready {
+        output.drain(..length);
+    }
+    ready
+}
+
 fn read_output(
     stdout: &mut ChildStdout,
+    shown: &dyn Fn(),
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
 ) -> io::Result<Output> {
     let mut output = Zeroizing::new(Vec::with_capacity(OUTPUT_CAPACITY));
     let mut chunk = Zeroizing::new([0; READ_CHUNK]);
     let mut complete_at: Option<Instant> = None;
+    let mut ready = false;
     loop {
         if stopped() {
             return Ok(Output::Stopped);
@@ -190,6 +219,10 @@ fn read_output(
         if complete_at.is_some() {
             return Ok(Output::Complete(output));
         }
+        if !ready && take_ready(&mut output) {
+            ready = true;
+            shown();
+        }
         if frame_complete(&output) {
             complete_at = Some(Instant::now());
         }
@@ -197,10 +230,7 @@ fn read_output(
 }
 
 fn frame_complete(output: &[u8]) -> bool {
-    output
-        .first_chunk::<FRAME_HEADER_LENGTH>()
-        .and_then(|header| usize::try_from(u32::from_be_bytes(*header)).ok())
-        .is_some_and(|length| output.len() >= FRAME_HEADER_LENGTH + length)
+    frame_length(output).is_some()
 }
 
 fn decode_answer(id: u32, output: &[u8]) -> Answer {
@@ -225,7 +255,13 @@ impl Window for ChildWindow {
         self.graphical_environment().is_some()
     }
 
-    fn show(&self, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
+    fn show(
+        &self,
+        prompt: &Prompt,
+        text: &str,
+        shown: &dyn Fn(),
+        stopped: &dyn Fn() -> bool,
+    ) -> Answer {
         let Some(environment) = self.graphical_environment() else {
             return Answer::Unavailable;
         };
@@ -234,7 +270,12 @@ impl Window for ChildWindow {
         };
         let mut child = Reaper(child);
         let deadline = Instant::now() + self.timeout;
-        let request = DaemonMessage::Prompt(Box::new(prompt.clone())).encode();
+        let request = WindowRequest {
+            id: prompt.id,
+            kind: prompt.kind.clone(),
+            text: text.to_owned(),
+        }
+        .encode();
         let Some(mut stdin) = child.0.stdin.take() else {
             return Answer::Unavailable;
         };
@@ -247,7 +288,7 @@ impl Window for ChildWindow {
         let Some(mut stdout) = child.0.stdout.take() else {
             return Answer::Unavailable;
         };
-        match read_output(&mut stdout, stopped, deadline) {
+        match read_output(&mut stdout, shown, stopped, deadline) {
             Ok(Output::Complete(output)) => decode_answer(prompt.id, &output),
             Ok(Output::Stopped) => Answer::Cancelled,
             Err(_) => Answer::Unavailable,

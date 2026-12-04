@@ -8,6 +8,7 @@ use crate::wire::{FormatError, Reader, Result, Writer};
 pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
+pub const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
 pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
 pub const TRUNCATION_MARK: &str = "...";
 const NUL: char = '\0';
@@ -428,6 +429,40 @@ fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
             text: text(reader)?,
         }),
         _ => Err(UNKNOWN_VARIANT),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowRequest {
+    pub id: u32,
+    pub kind: PromptKind,
+    pub text: String,
+}
+
+impl WindowRequest {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut output = Vec::with_capacity(TYPICAL_MESSAGE_LENGTH + self.text.len());
+        output.put_u32(self.id);
+        put_kind(&mut output, &self.kind);
+        put_bounded_text(&mut output, &self.text, MAXIMUM_WINDOW_TEXT_LENGTH);
+        output
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        let id = reader.u32()?;
+        let kind = kind(&mut reader)?;
+        let text = reader.str()?;
+        if text.len() > MAXIMUM_WINDOW_TEXT_LENGTH {
+            return Err(TOO_LONG);
+        }
+        let request = Self {
+            id,
+            kind,
+            text: text.to_owned(),
+        };
+        reader.finish()?;
+        Ok(request)
     }
 }
 

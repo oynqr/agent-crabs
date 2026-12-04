@@ -708,12 +708,20 @@ ATTRIBUTE_PROBLEMS = {
 }
 
 
-def rust_problems(text):
+UNSAFE_ALLOWED_FILE = "src/dialog.rs"
+
+
+def rust_problems(text, relative=""):
+    allowances = 0
     for token, index in rust_tokens(text):
         if token is None:
             yield index, "comments are not permitted"
         elif token == "unsafe":
             yield index, "unsafe code is not permitted"
+        elif token == "unsafe_code":
+            allowances += 1
+            if relative != UNSAFE_ALLOWED_FILE or allowances > 1:
+                yield index, f"only {UNSAFE_ALLOWED_FILE} may name unsafe_code, once"
         elif token == "include":
             yield index, "the include macro is not permitted"
         elif token in ATTRIBUTE_PROBLEMS:
@@ -875,7 +883,7 @@ def check_file(path, relative, problems):
         if text != GITIGNORE:
             problems.add(relative, 1, ".gitignore must have only /result and /target")
     elif suffix == ".rs":
-        for index, message in rust_problems(text):
+        for index, message in rust_problems(text, relative):
             problems.add(relative, line_of(text, index), message)
     elif suffix == ".rst":
         for line, message in rst_problems(path, text):
@@ -921,8 +929,8 @@ def check_workflows(root, problems):
 
 def check_cargo(root, problems):
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
-    if manifest.get("lints", {}).get("rust", {}).get("unsafe_code") != "forbid":
-        problems.add("Cargo.toml", 1, "lints.rust.unsafe_code must be forbid")
+    if manifest.get("lints", {}).get("rust", {}).get("unsafe_code") != "deny":
+        problems.add("Cargo.toml", 1, "lints.rust.unsafe_code must be deny")
     if manifest.get("package", {}).get("build") is not False:
         problems.add("Cargo.toml", 1, "package.build must be false")
     if manifest.get("workspace") is not None:

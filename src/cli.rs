@@ -3,6 +3,7 @@ use std::io::{self, Write};
 
 use crate::broker::{self, BrokerOptions};
 use crate::daemon::{self, DaemonOptions, log::Level};
+use crate::dialog;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -17,6 +18,8 @@ Commands:
   daemon         Start the agent. Usually, systemd starts this command.
   prompt         Show the requests of the agent to the user. Usually, a
                  systemd user service starts this command.
+  prompt-window  Show one request in a window. Only the prompt command
+                 starts this command.
   version        Show the version.
   help           Show this help text.
 
@@ -53,6 +56,7 @@ pub enum Command {
     Version,
     Daemon(DaemonOptions),
     Prompt(BrokerOptions),
+    PromptWindow,
 }
 
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
@@ -124,6 +128,7 @@ where
         Value(value) => match value.string()?.as_str() {
             "help" => Command::Help,
             "version" => Command::Version,
+            "prompt-window" => Command::PromptWindow,
             "daemon" => {
                 return parse_daemon(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Daemon));
@@ -148,6 +153,7 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Version => writeln!(output, "{NAME} {VERSION}"),
         Command::Daemon(options) => daemon::run(&options).map_err(io::Error::other),
         Command::Prompt(options) => broker::run(&options),
+        Command::PromptWindow => dialog::run(),
     }?;
     output.flush()
 }

@@ -32,6 +32,7 @@ use crate::prompt::BrokerRegistry;
 use crate::prompt::frame::{read_frame, write_frame};
 use crate::prompt::protocol::{
     Answer, BrokerMessage, DaemonMessage, KeyDescription, Prompt, PromptKind, Purpose, TicketUse,
+    WindowRequest,
 };
 use crate::requester::Requester;
 
@@ -258,8 +259,9 @@ impl Window for BlockingWindow {
         true
     }
 
-    fn show(&self, _: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &str, shown: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Answer {
         self.shown.store(true, Ordering::SeqCst);
+        shown();
         let deadline = soon(LONG);
         while !stopped() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -461,6 +463,8 @@ fn graphical() -> Environment {
     environment
 }
 
+const WINDOW_TEXT: &str = "agent-crabs: the program \"ssh\" asks to use a key.";
+
 fn script_window(
     script: &str,
     arguments: &[&std::path::Path],
@@ -480,7 +484,10 @@ fn script_window(
         program: PathBuf::from("sh"),
         arguments: all,
         source: Arc::new(FixedEnvironment(environment)),
-        own_environment: vec![("XDG_CACHE_HOME".into(), "/cache/test".into())],
+        own_environment: vec![
+            ("XDG_CACHE_HOME".into(), "/cache/test".into()),
+            ("QT_PLUGIN_PATH".into(), "/plugins/test".into()),
+        ],
         timeout: LONG,
     }
 }
@@ -508,14 +515,18 @@ fn the_window_child_gets_the_prompt_and_gives_the_answer() {
     );
     assert!(window.available());
     assert_eq!(
-        window.show(&prompt, &|| false),
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
         Answer::Pin(Zeroizing::new(b"2468".to_vec()))
     );
     let request = std::fs::read(&request).unwrap();
     let frame = read_frame(&mut &request[..]).unwrap().unwrap();
     assert_eq!(
-        DaemonMessage::decode(&frame).unwrap(),
-        DaemonMessage::Prompt(Box::new(prompt.clone()))
+        WindowRequest::decode(&frame).unwrap(),
+        WindowRequest {
+            id: 41,
+            kind: PromptKind::Pin { retries: Some(5) },
+            text: WINDOW_TEXT.into(),
+        }
     );
     let environment = std::fs::read_to_string(&environment).unwrap();
     assert!(
@@ -527,19 +538,32 @@ fn the_window_child_gets_the_prompt_and_gives_the_answer() {
         "{environment}"
     );
     assert!(
+        environment.contains("QT_PLUGIN_PATH=/plugins/test\n"),
+        "{environment}"
+    );
+    assert!(
         !environment.lines().any(|line| line.starts_with("HOME=")),
         "{environment}"
     );
 
     let other = answer_file(&scratch, 40, Answer::Approved);
     let window = script_window("cat > /dev/null; cat \"$1\"", &[&other], Some(graphical()));
-    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+    assert_eq!(
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        Answer::Unavailable
+    );
 
     let window = script_window("cat \"$1\" \"$1\"", &[&answer], Some(graphical()));
-    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+    assert_eq!(
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        Answer::Unavailable
+    );
 
     let window = script_window("exit 3", &[], Some(graphical()));
-    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+    assert_eq!(
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        Answer::Unavailable
+    );
 }
 
 #[test]
@@ -549,7 +573,10 @@ fn a_window_without_a_display_is_not_available() {
     let window = script_window("exit 0", &[], Some(vec![("LANG".into(), "C".into())]));
     assert!(!window.available());
     let prompt = test_prompt(PromptKind::Touch, None, false);
-    assert_eq!(window.show(&prompt, &|| false), Answer::Unavailable);
+    assert_eq!(
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        Answer::Unavailable
+    );
 }
 
 #[test]
@@ -563,7 +590,9 @@ fn a_closed_or_late_window_is_stopped() {
             thread::sleep(SHORT);
             closed.store(true, Ordering::SeqCst);
         });
-        window.show(&prompt, &|| closed.load(Ordering::SeqCst))
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| {
+            closed.load(Ordering::SeqCst)
+        })
     });
     assert_eq!(answer, Answer::Cancelled);
     assert!(start.elapsed() < LONG);
@@ -571,7 +600,10 @@ fn a_closed_or_late_window_is_stopped() {
     let mut window = script_window("exec sleep 60", &[], Some(graphical()));
     window.timeout = SHORT;
     let start = Instant::now();
-    assert_eq!(window.show(&prompt, &|| false), Answer::Cancelled);
+    assert_eq!(
+        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        Answer::Cancelled
+    );
     assert!(start.elapsed() < LONG);
 }
 
@@ -718,7 +750,7 @@ impl Window for CountingWindow {
         true
     }
 
-    fn show(&self, _: &Prompt, stopped: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &str, _: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Answer {
         self.shown.fetch_add(1, Ordering::SeqCst);
         let deadline = soon(LONG * 4);
         while !stopped() && Instant::now() < deadline {
@@ -973,20 +1005,31 @@ fn a_notice_that_the_agent_still_waits_for_stays_open() {
     });
 }
 
-struct FailingWindow;
+struct FailingWindow {
+    opens: bool,
+}
 
 impl Window for FailingWindow {
     fn available(&self) -> bool {
         true
     }
 
-    fn show(&self, _: &Prompt, _: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &str, shown: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
+        if self.opens {
+            shown();
+        }
         Answer::Unavailable
     }
 }
 
 #[test]
 fn a_window_that_does_not_open_is_corrected_on_the_terminal() {
+    for opens in [true, false] {
+        a_failed_window_falls_back_to_the_terminal(opens);
+    }
+}
+
+fn a_failed_window_falls_back_to_the_terminal(opens: bool) {
     let mut pty = pty();
     let holder = Holder::spawn(
         Command::new("setsid")
@@ -1002,15 +1045,20 @@ fn a_window_that_does_not_open_is_corrected_on_the_terminal() {
         assert!(Instant::now() < stat_deadline);
         thread::sleep(Duration::from_millis(10));
     }
-    let (registry, _thread) = connected(Arc::new(FailingWindow));
+    let (registry, _thread) = connected(Arc::new(FailingWindow { opens }));
     let pending = registry.open_prompt_for(
         held_prompt(PromptKind::Pin { retries: None }, &pty, &holder, false),
         Some(holder.pidfd.as_fd()),
     );
     let text = read_available(&mut pty.master, |text| text.contains("Type the PIN"));
-    let announced = text.find(PIN_IN_WINDOW).expect(&text);
-    let corrected = text.find(WINDOW_FAILED).expect(&text);
-    assert!(announced < corrected, "{text}");
+    if opens {
+        let announced = text.find(PIN_IN_WINDOW).expect(&text);
+        let corrected = text.find(WINDOW_FAILED).expect(&text);
+        assert!(announced < corrected, "{text}");
+    } else {
+        assert!(!text.contains(PIN_IN_WINDOW), "{text}");
+        assert!(!text.contains(WINDOW_FAILED), "{text}");
+    }
     pty.master.write_all(b"1357\r").unwrap();
     assert_eq!(
         pending.wait(soon(LONG)),
@@ -1040,4 +1088,58 @@ fn a_lone_escape_cancels_and_escape_sequences_restart() {
         .unwrap();
     typing.join().unwrap();
     assert_eq!(&pin[..], b"56");
+}
+
+#[test]
+fn the_window_child_reports_when_the_window_is_visible() {
+    let scratch = Scratch::new("ready");
+    let mut prompt = test_prompt(PromptKind::Pin { retries: None }, None, false);
+    prompt.id = 43;
+    let ready = scratch.0.join("ready");
+    let mut bytes = Vec::new();
+    write_frame(
+        &mut bytes,
+        &BrokerMessage::Hello {
+            version: crate::prompt::protocol::PROTOCOL_VERSION,
+        }
+        .encode(),
+    )
+    .unwrap();
+    std::fs::write(&ready, bytes).unwrap();
+    let answer = answer_file(&scratch, 43, Answer::Pin(Zeroizing::new(b"1357".to_vec())));
+    let window = script_window(
+        "cat > /dev/null; cat \"$1\"; sleep 0.3; cat \"$2\"",
+        &[&ready, &answer],
+        Some(graphical()),
+    );
+    let shown_at = std::sync::Mutex::new(None);
+    let start = Instant::now();
+    assert_eq!(
+        window.show(
+            &prompt,
+            WINDOW_TEXT,
+            &|| *shown_at.lock().unwrap() = Some(start.elapsed()),
+            &|| false
+        ),
+        Answer::Pin(Zeroizing::new(b"1357".to_vec()))
+    );
+    let shown_at = shown_at
+        .lock()
+        .unwrap()
+        .expect("the ready frame was not reported");
+    assert!(shown_at < start.elapsed());
+    assert!(shown_at < Duration::from_millis(300), "{shown_at:?}");
+
+    let window = script_window("cat > /dev/null; cat \"$1\"", &[&answer], Some(graphical()));
+    let reported = AtomicBool::new(false);
+    assert_eq!(
+        window.show(
+            &prompt,
+            WINDOW_TEXT,
+            &|| reported.store(true, Ordering::SeqCst),
+            &|| false
+        ),
+        Answer::Pin(Zeroizing::new(b"1357".to_vec()))
+    );
+    assert!(!reported.load(Ordering::SeqCst));
 }

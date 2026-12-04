@@ -49,6 +49,20 @@
           ];
           chain = "syn 3: criterion (dev) -> serde -> serde_derive; syn 2: ed25519-dalek -> curve25519-dalek -> curve25519-dalek-derive and criterion (dev) -> ciborium -> half -> zerocopy -> zerocopy-derive";
         };
+        hashbrown = {
+          versions = [
+            "0.14"
+            "0.17"
+          ];
+          chain = "hashbrown 0.14: slint -> slint-macros -> i-slint-compiler -> rowan 0.17; hashbrown 0.17: slint -> i-slint-common -> fontique 0.12";
+        };
+        itertools = {
+          versions = [
+            "0.13"
+            "0.15"
+          ];
+          chain = "itertools 0.13: criterion 0.8 (dev) and criterion-plot; itertools 0.15: slint -> slint-macros -> i-slint-compiler";
+        };
       };
 
       rustVersion = "1.100";

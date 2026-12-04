@@ -129,6 +129,17 @@ let
             ''
         );
 
+    qt-linked = runCheck "qt-linked" [ pkgs.binutils ] ''
+      readelf --dynamic ${project.package}/bin/agent-crabs >dynamic
+      for library in libQt6Core.so.6 libQt6Gui.so.6 libQt6Widgets.so.6; do
+        if ! grep -q -F "Shared library: [$library]" dynamic; then
+          echo "The binary does not link $library."
+          exit 1
+        fi
+      done
+      touch "$out"
+    '';
+
     soft-authenticator-absent = runCheck "soft-authenticator-absent" [ pkgs.gnugrep ] ''
       marker=agent-crabs-soft
       grep -q --binary-files=text -F "$marker" ${project.benches}/bin/ctap

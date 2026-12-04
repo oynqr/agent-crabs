@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::os::fd::OwnedFd;
@@ -20,7 +21,13 @@ pub const WINDOW_FAILED: &str = "agent-crabs: the window did not open.";
 
 pub trait Window: Send + Sync {
     fn available(&self) -> bool;
-    fn show(&self, prompt: &Prompt, stopped: &dyn Fn() -> bool) -> Answer;
+    fn show(
+        &self,
+        prompt: &Prompt,
+        text: &str,
+        shown: &dyn Fn(),
+        stopped: &dyn Fn() -> bool,
+    ) -> Answer;
 }
 
 pub trait Notifier: Send + Sync {
@@ -50,7 +57,7 @@ impl Window for NoWindow {
         false
     }
 
-    fn show(&self, _: &Prompt, _: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &str, _: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
         Answer::Unavailable
     }
 }
@@ -172,10 +179,11 @@ impl Presenter {
         );
         let answer = match presentation {
             Presentation::Window => {
-                let answer = self.in_window(&requested, &stopped);
+                let announced = Cell::new(false);
+                let answer = self.in_window(&requested, &stopped, &announced);
                 match requested.terminal {
                     Some(path) if answer == Answer::Unavailable && !stopped() => {
-                        if matches!(prompt.kind, PromptKind::Pin { .. }) {
+                        if announced.get() {
                             self.tell_terminal(pid, path, WINDOW_FAILED);
                         }
                         self.on_terminal(path, &requested, &stopped, false)
@@ -195,13 +203,22 @@ impl Presenter {
         }
     }
 
-    fn in_window(&self, requested: &Requested<'_>, stopped: &dyn Fn() -> bool) -> Answer {
-        if matches!(requested.prompt.kind, PromptKind::Pin { .. })
-            && let Some(path) = requested.terminal
-        {
-            self.tell_terminal(requested.prompt.requester.pid, path, PIN_IN_WINDOW);
-        }
-        self.window.show(requested.prompt, stopped)
+    fn in_window(
+        &self,
+        requested: &Requested<'_>,
+        stopped: &dyn Fn() -> bool,
+        announced: &Cell<bool>,
+    ) -> Answer {
+        let announce = || {
+            if matches!(requested.prompt.kind, PromptKind::Pin { .. })
+                && let Some(path) = requested.terminal
+                && !announced.replace(true)
+            {
+                self.tell_terminal(requested.prompt.requester.pid, path, PIN_IN_WINDOW);
+            }
+        };
+        self.window
+            .show(requested.prompt, &requested.text, &announce, stopped)
     }
 
     fn on_terminal(
@@ -214,7 +231,7 @@ impl Presenter {
         let prompt = requested.prompt;
         let Ok(terminal) = tty::open_for(prompt.requester.pid, path) else {
             return Some(if window_available {
-                self.window.show(prompt, stopped)
+                self.window.show(prompt, &requested.text, &|| {}, stopped)
             } else {
                 Answer::Unavailable
             });
@@ -230,7 +247,7 @@ impl Presenter {
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
             if window_available {
                 drop(guard);
-                return Some(self.in_window(requested, stopped));
+                return Some(self.in_window(requested, stopped, &Cell::new(false)));
             }
             let _ = tty::write_line(
                 &terminal,

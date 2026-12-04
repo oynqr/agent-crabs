@@ -5,6 +5,7 @@ pub mod cli;
 pub mod composite;
 pub mod ctap;
 pub mod daemon;
+pub mod dialog;
 pub mod hostkey;
 pub mod key;
 pub mod keyfile;
