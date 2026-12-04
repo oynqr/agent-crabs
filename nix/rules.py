@@ -110,8 +110,26 @@ NIX_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 INTERPOLATION_PLACEHOLDER = "x"
 
 
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2")
+
+
+def skip_heredocs(text, index, delimiters):
+    length = len(text)
+    for delimiter in delimiters:
+        while index < length:
+            end = text.find("\n", index)
+            line_end = length if end < 0 else end
+            line = text[index:line_end]
+            index = line_end + 1
+            if line.strip() == delimiter:
+                break
+    delimiters.clear()
+    return min(index, length)
+
+
 def shell_comments(text):
     quote = None
+    heredocs = []
     index = 0
     length = len(text)
     while index < length:
@@ -135,8 +153,15 @@ def shell_comments(text):
         elif character in "'\"":
             quote = character
             index += 1
+        elif text.startswith("<<<", index):
+            index += 3
+        elif heredoc := HEREDOC.match(text, index):
+            heredocs.append(heredoc.group(3))
+            index = heredoc.end()
+        elif character == "\n" and heredocs:
+            index = skip_heredocs(text, index + 1, heredocs)
         elif character == "#" and (index == 0 or text[index - 1] in SHELL_SEPARATORS):
-            shebang = text.startswith("#!", index) and text[:index].strip() == ""
+            shebang = text.startswith("#!/", index) and text[:index].strip() == ""
             if not shebang:
                 yield index
             end = text.find("\n", index)
@@ -272,15 +297,24 @@ def toml_comments(text):
                 if end < 0 or delimiter == "'''" or not escaped(text, end):
                     break
                 end += 1
-            index = length if end < 0 else end + len(delimiter)
+            if end < 0:
+                index = length
+            else:
+                index = end + len(delimiter)
+                extra_quotes = 0
+                while extra_quotes < 2 and text.startswith(delimiter[0], index):
+                    extra_quotes += 1
+                    index += 1
         elif character == '"':
             index += 1
             while index < length and text[index] not in '"\n':
                 index += 2 if text[index] == "\\" else 1
             index += 1
         elif character == "'":
-            end = text.find("'", index + 1)
-            index = length if end < 0 else end + 1
+            index += 1
+            while index < length and text[index] not in "'\n":
+                index += 1
+            index += 1
         elif character == "#":
             yield index
             end = text.find("\n", index)
@@ -289,10 +323,41 @@ def toml_comments(text):
             index += 1
 
 
+SHELL_KEYS = {"run", "if"}
+BLOCK_STYLES = ("|", ">")
+
+
+def scalar_span(text, token):
+    start = token.start_mark.index
+    if token.style in BLOCK_STYLES:
+        newline = text.find("\n", start)
+        start = len(text) if newline < 0 else newline + 1
+    return start, token.end_mark.index
+
+
+def keyed_values(tokens):
+    for index, key in enumerate(tokens[:-1]):
+        if not (
+            isinstance(key, yaml.ScalarToken)
+            and isinstance(tokens[index + 1], yaml.ValueToken)
+        ):
+            continue
+        position = index + 2
+        while position < len(tokens) and isinstance(
+            tokens[position], (yaml.AnchorToken, yaml.TagToken)
+        ):
+            position += 1
+        if position < len(tokens) and isinstance(tokens[position], yaml.ScalarToken):
+            yield key.value, tokens[position]
+
+
 def yaml_comments(text):
     tokens = list(yaml.scan(text, Loader=yaml.SafeLoader))
-    scalars = [token for token in tokens if isinstance(token, yaml.ScalarToken)]
-    spans = [(token.start_mark.index, token.end_mark.index) for token in scalars]
+    spans = [
+        scalar_span(text, token)
+        for token in tokens
+        if isinstance(token, yaml.ScalarToken)
+    ]
     for match in re.finditer("#", text):
         index = match.start()
         if index > 0 and text[index - 1] not in " \t\n":
@@ -300,27 +365,34 @@ def yaml_comments(text):
         if any(start <= index < end for start, end in spans):
             continue
         yield index
-    for key, separator, value in zip(tokens, tokens[1:], tokens[2:]):
-        if (
-            isinstance(key, yaml.ScalarToken)
-            and key.value == "run"
-            and isinstance(separator, yaml.ValueToken)
-            and isinstance(value, yaml.ScalarToken)
-        ) and next(shell_comments(value.value), None) is not None:
+    for key, value in keyed_values(tokens):
+        if key in SHELL_KEYS:
+            if next(shell_comments(value.value), None) is not None:
+                yield value.start_mark.index
+        elif value.style in BLOCK_STYLES:
             yield value.start_mark.index
 
 
 def python_comments(text):
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
-        if token.type == tokenize.COMMENT:
+        shebang = token.start == (1, 0) and token.string.startswith("#!/")
+        if token.type == tokenize.COMMENT and not shebang:
             yield token.start[0]
     for node in ast.walk(ast.parse(text)):
-        if (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
+        if isinstance(node, ast.Expr) and (
+            isinstance(node.value, ast.JoinedStr)
+            or (
+                isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, (str, bytes))
+            )
         ):
             yield node.lineno
+
+
+ATTRIBUTE_PROBLEMS = {
+    "doc": "documentation attributes are not permitted",
+    "path": "path attributes are not permitted",
+}
 
 
 def rust_problems(text):
@@ -329,13 +401,15 @@ def rust_problems(text):
             yield index, "comments are not permitted"
         elif token == "unsafe":
             yield index, "unsafe code is not permitted"
-        elif token == "include" and text.startswith("!", index + len(token)):
+        elif token == "include":
             yield index, "the include macro is not permitted"
-        elif token == "doc":
+        elif token in ATTRIBUTE_PROBLEMS:
             before = text[:index].rstrip()
+            if before.endswith("r#"):
+                before = before[:-2].rstrip()
             after = text[index + len(token) :].lstrip()
-            if before.endswith(("[", "(", ",")) and after.startswith(("=", "(")):
-                yield index, "documentation attributes are not permitted"
+            if before.endswith(("[", "(", ",")) and after.startswith("="):
+                yield index, ATTRIBUTE_PROBLEMS[token]
 
 
 def offsets(scanner):
@@ -358,6 +432,12 @@ def rust_block_comments(text):
 
 
 SHELL_LANGUAGES = {"bash", "console", "fish", "sh", "shell", "shell-session", "zsh"}
+
+
+def no_comments(_text):
+    return iter(())
+
+
 LITERAL_BLOCK_SCANNERS = {
     **dict.fromkeys(SHELL_LANGUAGES, shell_comments),
     "json": rust_block_comments,
@@ -365,20 +445,38 @@ LITERAL_BLOCK_SCANNERS = {
     "python": python_block_comments,
     "rust": rust_block_comments,
     "toml": toml_comments,
+    "text": no_comments,
     "yaml": yaml_comments,
 }
+
+
+RST_FORBIDDEN_DIRECTIVE = re.compile(r"\.\.\s+(?:\|[^|]*\|\s+)?(include|raw|unicode)::")
 
 
 def rst_problems(path, text):
     tree = publish_doctree(
         text,
         source_path=str(path),
-        settings_overrides={"halt_level": 5, "report_level": 5},
+        settings_overrides={
+            "halt_level": 5,
+            "report_level": 5,
+            "file_insertion_enabled": False,
+            "raw_enabled": False,
+        },
     )
+    for match in RST_FORBIDDEN_DIRECTIVE.finditer(text):
+        yield (
+            line_of(text, match.start()),
+            f"the {match.group(1)} directive is not permitted",
+        )
     for comment in tree.findall(nodes.comment):
         yield comment.line or 0, "comments are not permitted"
     for raw in tree.findall(nodes.raw):
         yield raw.line or 0, "raw blocks are not permitted"
+    for block in tree.findall(nodes.doctest_block):
+        yield block.line or 0, "doctest blocks are not permitted"
+    for block in tree.findall(nodes.math_block):
+        yield block.line or 0, "math blocks are not permitted"
     for block in tree.findall(nodes.literal_block):
         languages = [name.lower() for name in block["classes"] if name != "code"]
         language = languages[0] if languages else "shell"
@@ -401,7 +499,7 @@ COMMENT_SCANNERS = {
 def check_file(path, relative, problems):
     suffix = path.suffix
     if DATA_PATH.fullmatch(relative):
-        if suffix in SOURCE_SUFFIXES:
+        if suffix.lower() in SOURCE_SUFFIXES:
             problems.add(relative, 0, "source files are not permitted in data")
         return
     data = path.read_bytes()
@@ -440,6 +538,15 @@ def check_cargo(root, problems):
         problems.add("Cargo.toml", 1, "package.build must be false")
     if manifest.get("workspace") is not None:
         problems.add("Cargo.toml", 1, "a workspace is not permitted")
+    targets = [manifest.get("lib", {})]
+    for kind in ("bin", "test", "bench", "example"):
+        targets.extend(manifest.get(kind, []))
+    for target in targets:
+        target_path = target.get("path")
+        if target_path is not None and (
+            not target_path.endswith(".rs") or DATA_PATH.fullmatch(target_path)
+        ):
+            problems.add("Cargo.toml", 1, "a target path must be Rust code")
     config = tomllib.loads((root / ".cargo" / "config.toml").read_text())
     if config.get("registry", {}).get("global-min-publish-age") != "2 days":
         problems.add(".cargo/config.toml", 1, "the minimum publish age must be 2 days")

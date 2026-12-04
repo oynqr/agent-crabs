@@ -14,8 +14,8 @@ shell, and do not make a ``target`` directory:
   nix build .#checks.x86_64-linux.clippy
   nix build .#checks.x86_64-linux.tests
 
-Use ``nix fmt`` to format the Nix, Rust, Python, TOML and YAML files that
-Git knows. The ``format`` and ``lint`` checks show the necessary changes.
+Use ``nix fmt`` to format the Nix, Rust, Python, TOML, YAML and shell files
+that Git knows. The ``format`` and ``lint`` checks show the necessary changes.
 
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
@@ -57,13 +57,14 @@ Cargo forbids unsafe Rust code in all targets of this package. The
 must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files, comments
 and characters that are not ASCII. The check reads each Nix string and each
 ``run`` value of a workflow as shell code. Thus a ``#`` that starts a shell
-word is a comment, but a ``#!`` line at the start of the text is not. The check
-also reads the literal blocks of the ``.rst`` files. A literal block without a
-language is shell code. Put input data and binary test files in ``tests/data``
-or ``benches/data``. The check does not examine the text of these files, but
-source files are not permitted there. The ``toolchain`` check makes sure that
-Cargo, rustc, Clippy and rustfmt have the version in ``rustVersion`` of
-``flake.nix``.
+word is a comment, but a ``#!/`` line at the start of the text is not. The
+check does not read the text of a heredoc. The check also reads the literal
+blocks of the ``.rst`` files. A literal block without a language is shell code.
+The check does not read a ``text`` block. Put input data and binary test files
+in ``tests/data`` or ``benches/data``. The check does not examine the text of
+these files, but source files are not permitted there. The ``toolchain`` check
+makes sure that Cargo, rustc, Clippy and rustfmt have the version in
+``rustVersion`` of ``flake.nix``.
 
 Performance
 -----------
