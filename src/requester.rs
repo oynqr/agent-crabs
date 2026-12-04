@@ -55,7 +55,12 @@ pub struct ProcessStat {
 
 impl ProcessStat {
     pub fn parse(stat: &str) -> Option<Self> {
-        let (_, fields) = stat.rsplit_once(')')?;
+        Self::parse_with_comm(stat).map(|(parsed, _)| parsed)
+    }
+
+    pub fn parse_with_comm(stat: &str) -> Option<(Self, &str)> {
+        let (head, fields) = stat.rsplit_once(')')?;
+        let (_, comm) = head.split_once('(')?;
         let mut fields = fields.split_ascii_whitespace();
         fields.next()?;
         let ppid = fields.next()?.parse().ok()?;
@@ -67,25 +72,34 @@ impl ProcessStat {
             .nth(STAT_FIELDS_BETWEEN_TPGID_AND_START_TIME)?
             .parse()
             .ok()?;
-        Some(Self {
-            ppid,
-            process_group,
-            session,
-            tty,
-            terminal_process_group,
-            start_time,
-        })
+        Some((
+            Self {
+                ppid,
+                process_group,
+                session,
+                tty,
+                terminal_process_group,
+                start_time,
+            },
+            comm,
+        ))
     }
 
     pub fn read(pid: u32) -> io::Result<Self> {
-        let stat = read_limited(&format!("/proc/{pid}/stat"), MAXIMUM_STAT_LENGTH)?;
-        Self::parse(&String::from_utf8_lossy(&stat)).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the process status has an unknown format",
-            )
-        })
+        read_stat(pid).map(|(stat, _)| stat)
     }
+}
+
+fn read_stat(pid: u32) -> io::Result<(ProcessStat, String)> {
+    let stat = read_limited(&format!("/proc/{pid}/stat"), MAXIMUM_STAT_LENGTH)?;
+    let stat = String::from_utf8_lossy(&stat);
+    let (parsed, comm) = ProcessStat::parse_with_comm(&stat).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the process status has an unknown format",
+        )
+    })?;
+    Ok((parsed, comm.chars().take(MAXIMUM_COMM_LENGTH).collect()))
 }
 
 pub fn tty_name(tty: u32) -> Option<String> {
@@ -157,7 +171,7 @@ fn ancestors(mut parent: u32) -> Vec<Ancestor> {
         let Ok(pidfd) = pidfd_open(pid, PidfdFlags::empty()) else {
             break;
         };
-        let (Ok(stat), Ok(comm)) = (ProcessStat::read(parent), read_comm(parent)) else {
+        let Ok((stat, comm)) = read_stat(parent) else {
             break;
         };
         if !is_alive(&pidfd) {
@@ -196,7 +210,7 @@ impl Requester {
         let Some(pidfd) = client.and_then(|client| getsockopt(&client, PeerPidfd).ok()) else {
             return Self::basic(pid, uid);
         };
-        let (Ok(stat), Ok(comm)) = (ProcessStat::read(pid), read_comm(pid)) else {
+        let Ok((stat, comm)) = read_stat(pid) else {
             return unknown;
         };
         let argv = read_limited(&format!("/proc/{pid}/cmdline"), MAXIMUM_CMDLINE_LENGTH)
@@ -235,6 +249,10 @@ mod tests {
                 terminal_process_group: 4242,
                 start_time: 987_654,
             })
+        );
+        assert_eq!(
+            ProcessStat::parse_with_comm(line).map(|(_, comm)| comm),
+            Some("a) b (c)")
         );
         assert_eq!(ProcessStat::parse("4242 (short) S 1 2"), None);
         assert_eq!(ProcessStat::parse("no parenthesis"), None);

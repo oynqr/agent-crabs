@@ -104,6 +104,10 @@ harness = false
 required-features = ["test-broker"]
 
 [[bench]]
+name = "requester"
+harness = false
+
+[[bench]]
 name = "session"
 harness = false
 

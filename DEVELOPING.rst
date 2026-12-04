@@ -136,3 +136,6 @@ number of threads per connection:
 The ``session`` benchmark measures the session binds and the agent lock.
 Before the Criterion measurements, it writes the resident memory of one
 session bind for each host key type.
+
+The ``requester`` benchmark measures how fast the agent reads the data of
+the requesting process from ``/proc``.
