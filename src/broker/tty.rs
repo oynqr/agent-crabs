@@ -1,0 +1,276 @@
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{Mode, OFlags};
+use rustix::termios::{
+    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+};
+use zeroize::Zeroizing;
+
+use super::sanitize::clean;
+use crate::prompt::protocol::{MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose};
+use crate::requester::ProcessStat;
+
+pub const TERMINAL_PREFIXES: [&str; 2] = ["/dev/pts/", "/dev/tty"];
+pub const INPUT_SLICE: Duration = Duration::from_millis(100);
+const NAME: &str = "agent-crabs";
+const INTERRUPT: u8 = 0x03;
+const END_OF_TEXT: u8 = 0x04;
+const BACKSPACE: u8 = 0x08;
+const DELETE: u8 = 0x7f;
+const CARRIAGE_RETURN: u8 = b'\r';
+const LINE_FEED: u8 = b'\n';
+const READ_CHUNK: usize = 64;
+const MAXIMUM_CONFIRM_LENGTH: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRefusal {
+    Forwarded,
+    NotForeground,
+    NotCanonical,
+    OtherTerminal,
+}
+
+impl InputRefusal {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Forwarded => "the request comes through a forwarded connection",
+            Self::NotForeground => {
+                "the requesting program is not in the foreground of the terminal"
+            }
+            Self::NotCanonical => "the terminal is not in line mode",
+            Self::OtherTerminal => "the requesting program does not use this terminal",
+        }
+    }
+}
+
+pub fn open(path: &str) -> io::Result<File> {
+    if !TERMINAL_PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty())
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a terminal",
+        ));
+    }
+    let descriptor = rustix::fs::open(
+        path,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    let terminal = File::from(descriptor);
+    let metadata = terminal.metadata()?;
+    if !metadata.file_type().is_char_device()
+        || metadata.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the terminal does not belong to this user",
+        ));
+    }
+    Ok(terminal)
+}
+
+pub fn input_refusal(prompt: &Prompt, terminal: &File) -> Option<InputRefusal> {
+    if !prompt.forwarded_via.is_empty() {
+        return Some(InputRefusal::Forwarded);
+    }
+    let Ok(stat) = ProcessStat::read(prompt.requester.pid) else {
+        return Some(InputRefusal::OtherTerminal);
+    };
+    let same_device = terminal
+        .metadata()
+        .is_ok_and(|metadata| metadata.rdev() == u64::from(stat.tty));
+    if !same_device {
+        return Some(InputRefusal::OtherTerminal);
+    }
+    if stat.terminal_process_group <= 0 || stat.process_group != stat.terminal_process_group {
+        return Some(InputRefusal::NotForeground);
+    }
+    if !tcgetattr(terminal).is_ok_and(|modes| modes.local_modes.contains(LocalModes::ICANON)) {
+        return Some(InputRefusal::NotCanonical);
+    }
+    None
+}
+
+struct Restore<'terminal> {
+    terminal: &'terminal File,
+    original: Termios,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let _ = tcsetattr(self.terminal, OptionalActions::Now, &self.original);
+    }
+}
+
+fn wait_readable(terminal: impl AsFd, timeout: Duration) -> io::Result<bool> {
+    let mut descriptors = [PollFd::new(&terminal, PollFlags::IN)];
+    let timeout = Timespec::try_from(timeout).map_err(|_| io::ErrorKind::InvalidInput)?;
+    match poll(&mut descriptors, Some(&timeout)) {
+        Ok(count) => Ok(count > 0),
+        Err(rustix::io::Errno::INTR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn read_secret(
+    mut terminal: &File,
+    maximum_length: usize,
+    stopped: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let original = tcgetattr(terminal)?;
+    let mut quiet = original.clone();
+    quiet
+        .local_modes
+        .remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG);
+    quiet.special_codes[SpecialCodeIndex::VMIN] = 1;
+    quiet.special_codes[SpecialCodeIndex::VTIME] = 0;
+    tcsetattr(terminal, OptionalActions::Flush, &quiet)?;
+    let _restore = Restore { terminal, original };
+    let mut secret = Zeroizing::new(Vec::with_capacity(maximum_length));
+    let mut chunk = Zeroizing::new([0; READ_CHUNK]);
+    loop {
+        if stopped() {
+            return Ok(None);
+        }
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return Ok(None);
+        };
+        if !wait_readable(terminal, left.min(INPUT_SLICE))? {
+            continue;
+        }
+        let count = match terminal.read(&mut chunk[..]) {
+            Ok(0) => return Ok(None),
+            Ok(count) => count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for byte in &chunk[..count] {
+            match *byte {
+                INTERRUPT | END_OF_TEXT => return Ok(None),
+                CARRIAGE_RETURN | LINE_FEED => return Ok(Some(secret)),
+                BACKSPACE | DELETE => {
+                    secret.pop();
+                }
+                byte if secret.len() < maximum_length => secret.push(byte),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn read_pin(
+    terminal: &File,
+    stopped: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let pin = read_secret(terminal, MAXIMUM_PIN_LENGTH, stopped, deadline);
+    write_line(terminal, "")?;
+    pin
+}
+
+pub fn read_confirmation(
+    terminal: &File,
+    stopped: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> io::Result<Option<bool>> {
+    let answer = read_secret(terminal, MAXIMUM_CONFIRM_LENGTH, stopped, deadline)?;
+    write_line(terminal, "")?;
+    Ok(answer.map(|answer| {
+        let answer = String::from_utf8_lossy(&answer).trim().to_ascii_lowercase();
+        answer == "y" || answer == "yes"
+    }))
+}
+
+pub fn write_line(mut terminal: &File, line: &str) -> io::Result<()> {
+    let mut text = line.replace('\n', "\r\n");
+    text.push_str("\r\n");
+    terminal.write_all(text.as_bytes())
+}
+
+pub fn write_text(mut terminal: &File, text: &str) -> io::Result<()> {
+    terminal.write_all(text.replace('\n', "\r\n").as_bytes())
+}
+
+pub fn purpose_text(purpose: &Purpose) -> String {
+    match purpose {
+        Purpose::Unknown => "an unknown purpose".into(),
+        Purpose::UserAuthentication { user, host_key } => match host_key {
+            Some(host_key) => format!(
+                "SSH login as \"{}\" to the host with the key {}",
+                clean(user),
+                clean(host_key)
+            ),
+            None => format!("SSH login as \"{}\"", clean(user)),
+        },
+        Purpose::Signature { namespace } => {
+            format!("a signature in the namespace \"{}\"", clean(namespace))
+        }
+        Purpose::Management { operation } => format!("the operation \"{}\"", clean(operation)),
+    }
+}
+
+pub fn request_text(prompt: &Prompt) -> String {
+    let requester = &prompt.requester;
+    let mut text = format!(
+        "{NAME}: the program \"{}\" (process {}) asks to use the key \"{}\" ({}, {})\nfor {}.",
+        clean(&requester.comm),
+        requester.pid,
+        clean(&prompt.key.comment),
+        clean(&prompt.key.algorithm),
+        clean(&prompt.key.fingerprint),
+        purpose_text(&prompt.purpose),
+    );
+    if let Some(command) = requester.argv.first() {
+        let _ = write!(text, "\nCommand: \"{}\"", clean(command));
+        for argument in requester.argv.iter().skip(1) {
+            let _ = write!(text, " \"{}\"", clean(argument));
+        }
+    }
+    if !prompt.forwarded_via.is_empty() {
+        let hops: Vec<String> = prompt.forwarded_via.iter().map(|hop| clean(hop)).collect();
+        let _ = write!(
+            text,
+            "\nThe request comes through the forwarded agent of: {}.",
+            hops.join(", ")
+        );
+    }
+    text
+}
+
+pub fn instruction(kind: &PromptKind) -> String {
+    match kind {
+        PromptKind::Touch => "Touch the security key.".into(),
+        PromptKind::Pin {
+            retries: Some(retries),
+        } => {
+            format!("Type the PIN of the security key ({retries} attempts remain): ")
+        }
+        PromptKind::Pin { retries: None } => "Type the PIN of the security key: ".into(),
+        PromptKind::NoDevice { labels } => {
+            let labels: Vec<String> = labels.iter().map(|label| clean(label)).collect();
+            if labels.is_empty() {
+                "Connect a security key.".into()
+            } else {
+                format!("Connect one of these security keys: {}.", labels.join(", "))
+            }
+        }
+        PromptKind::Notice { text } => clean(text),
+        PromptKind::Confirm => "Do you approve this use of the key? (yes/no): ".into(),
+    }
+}

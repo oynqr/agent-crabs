@@ -47,6 +47,18 @@ Commands
     Write only the messages of this level or of a higher level: error,
     warning, notice, info or debug.
 
+``agent-crabs prompt``
+  Show the requests of the agent to the user. Usually, a systemd user service
+  starts this command. If the requesting program has a terminal, the prompt
+  command writes the request to that terminal. You can type the PIN of the
+  security key in the terminal only if the request does not come through a
+  forwarded agent, the program is in the foreground of the terminal and the
+  terminal is in line mode.
+
+  ``--socket <path>``
+    Connect to the prompt socket at this path. The default is
+    ``/run/agent-crabs/<user>/prompt.sock``.
+
 ``agent-crabs version``
   Show the version.
 

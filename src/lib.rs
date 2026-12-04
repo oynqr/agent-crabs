@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod armor;
+pub mod broker;
 pub mod cli;
 pub mod composite;
 pub mod ctap;

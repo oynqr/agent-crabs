@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
+use crate::broker::{self, BrokerOptions};
 use crate::daemon::{self, DaemonOptions, log::Level};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -14,6 +15,8 @@ A FIDO2 security key is necessary to decrypt a key.
 
 Commands:
   daemon         Start the agent. Usually, systemd starts this command.
+  prompt         Show the requests of the agent to the user. Usually, a
+                 systemd user service starts this command.
   version        Show the version.
   help           Show this help text.
 
@@ -38,6 +41,10 @@ Options of the daemon command:
 
 Without the two socket options, the daemon command uses the sockets that it
 gets from systemd.
+
+Options of the prompt command:
+  --socket <path>            Connect to the prompt socket at this path. The
+                             default is /run/agent-crabs/<user>/prompt.sock.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +52,7 @@ pub enum Command {
     Help,
     Version,
     Daemon(DaemonOptions),
+    Prompt(BrokerOptions),
 }
 
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
@@ -85,6 +93,20 @@ fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, le
     Ok(Some(options))
 }
 
+fn parse_prompt(parser: &mut lexopt::Parser) -> Result<Option<BrokerOptions>, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = BrokerOptions { socket: None };
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(None),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    Ok(Some(options))
+}
+
 pub fn parse<I>(arguments: I) -> Result<Command, lexopt::Error>
 where
     I: IntoIterator,
@@ -106,6 +128,10 @@ where
                 return parse_daemon(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Daemon));
             }
+            "prompt" => {
+                return parse_prompt(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::Prompt));
+            }
             unknown => return Err(format!("unknown command \"{unknown}\"").into()),
         },
         _ => return Err(argument.unexpected()),
@@ -121,6 +147,7 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Help => output.write_all(HELP.as_bytes()),
         Command::Version => writeln!(output, "{NAME} {VERSION}"),
         Command::Daemon(options) => daemon::run(&options).map_err(io::Error::other),
+        Command::Prompt(options) => broker::run(&options),
     }?;
     output.flush()
 }
@@ -213,6 +240,18 @@ mod tests {
         assert!(parse(["daemon", "--agent-socket"]).is_err());
         assert!(parse(["daemon", "extra"]).is_err());
         assert_eq!(parse(["daemon", "--help"]).unwrap(), Command::Help);
+        assert_eq!(parse(["prompt", "--help"]).unwrap(), Command::Help);
+        assert_eq!(
+            parse(["prompt"]).unwrap(),
+            Command::Prompt(BrokerOptions { socket: None })
+        );
+        assert_eq!(
+            parse(["prompt", "--socket", "/run/test/prompt.sock"]).unwrap(),
+            Command::Prompt(BrokerOptions {
+                socket: Some("/run/test/prompt.sock".into())
+            })
+        );
+        assert!(parse(["prompt", "--unknown"]).is_err());
     }
 
     #[test]
