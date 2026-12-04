@@ -1,3 +1,4 @@
+pub mod add;
 pub mod identities;
 pub mod message;
 pub mod purpose;

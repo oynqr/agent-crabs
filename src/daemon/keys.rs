@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::agent::{Identities, IdentityError};
 use crate::key::PublicKey;
@@ -19,6 +20,19 @@ const HIDDEN_PREFIX: char = '.';
 pub enum KeySource {
     Declared,
     State,
+    Runtime,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyConstraints {
+    pub confirm: bool,
+    pub expires: Option<Instant>,
+}
+
+impl KeyConstraints {
+    fn has_expired(&self, now: Instant) -> bool {
+        self.expires.is_some_and(|expires| now >= expires)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,18 +55,45 @@ pub struct LoadedKey {
     pub comment: String,
     pub source: KeySource,
     pub path: PathBuf,
+    pub constraints: KeyConstraints,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
+struct Entry {
+    key: Arc<LoadedKey>,
+    hidden: bool,
+}
+
+#[derive(Debug)]
 pub struct KeyStore {
-    keys: Vec<Arc<LoadedKey>>,
+    entries: Vec<Entry>,
+    visible: Vec<Arc<LoadedKey>>,
     identities: Identities,
+    answer: Arc<[u8]>,
+    next_expiry: Option<Instant>,
+}
+
+impl Default for KeyStore {
+    fn default() -> Self {
+        let identities = Identities::new();
+        Self {
+            entries: Vec::new(),
+            visible: Vec::new(),
+            answer: identities.answer().into(),
+            identities,
+            next_expiry: None,
+        }
+    }
 }
 
 impl KeyStore {
     pub fn push(&mut self, key: LoadedKey) -> Result<(), IdentityError> {
         self.identities.push(key.public_key.clone(), &key.comment)?;
-        self.keys.push(Arc::new(key));
+        let key = Arc::new(key);
+        self.visible.push(Arc::clone(&key));
+        self.entries.push(Entry { key, hidden: false });
+        self.answer = self.identities.answer().into();
+        self.next_expiry = next_expiry(&self.entries);
         Ok(())
     }
 
@@ -60,15 +101,114 @@ impl KeyStore {
         &self.identities
     }
 
+    pub fn answer(&self) -> Arc<[u8]> {
+        Arc::clone(&self.answer)
+    }
+
     pub fn find(&self, blob: &[u8]) -> Option<&Arc<LoadedKey>> {
         self.identities
             .position(blob)
-            .and_then(|index| self.keys.get(index))
+            .and_then(|index| self.visible.get(index))
     }
 
     pub fn keys(&self) -> &[Arc<LoadedKey>] {
-        &self.keys
+        &self.visible
     }
+
+    pub fn needs_expiry(&self, now: Instant) -> bool {
+        self.next_expiry.is_some_and(|expiry| now >= expiry)
+    }
+
+    pub fn expire(&mut self, now: Instant) {
+        if self.needs_expiry(now) {
+            self.entries
+                .retain(|entry| !entry.key.constraints.has_expired(now));
+            self.rebuild();
+        }
+    }
+
+    pub fn add(&mut self, key: LoadedKey) -> Result<(), IdentityError> {
+        let blob = key.public_key.to_blob();
+        let key = Arc::new(key);
+        let existing = self
+            .entries
+            .iter()
+            .position(|entry| entry.key.public_key.to_blob() == blob);
+        let mut entries: Vec<Entry> = self
+            .entries
+            .iter()
+            .map(|entry| Entry {
+                key: Arc::clone(&entry.key),
+                hidden: entry.hidden,
+            })
+            .collect();
+        match existing {
+            Some(index) if !matches!(entries[index].key.stored, StoredKey::Sk(_)) => {
+                return Err(IdentityError::Duplicate);
+            }
+            Some(index) => entries[index] = Entry { key, hidden: false },
+            None => entries.push(Entry { key, hidden: false }),
+        }
+        let (visible, identities) = list(&entries)?;
+        self.entries = entries;
+        self.visible = visible;
+        self.answer = identities.answer().into();
+        self.identities = identities;
+        self.next_expiry = next_expiry(&self.entries);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, blob: &[u8]) -> bool {
+        let Some(key) = self.find(blob).map(Arc::clone) else {
+            return false;
+        };
+        if key.source == KeySource::Runtime {
+            self.entries.retain(|entry| !Arc::ptr_eq(&entry.key, &key));
+        } else {
+            for entry in &mut self.entries {
+                if Arc::ptr_eq(&entry.key, &key) {
+                    entry.hidden = true;
+                }
+            }
+        }
+        self.rebuild();
+        true
+    }
+
+    pub fn remove_all(&mut self) {
+        self.entries
+            .retain(|entry| entry.key.source != KeySource::Runtime);
+        for entry in &mut self.entries {
+            entry.hidden = true;
+        }
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
+        let (visible, identities) =
+            list(&self.entries).expect("a subset of listed keys can be listed");
+        self.visible = visible;
+        self.answer = identities.answer().into();
+        self.identities = identities;
+        self.next_expiry = next_expiry(&self.entries);
+    }
+}
+
+fn list(entries: &[Entry]) -> Result<(Vec<Arc<LoadedKey>>, Identities), IdentityError> {
+    let mut visible = Vec::with_capacity(entries.len());
+    let mut identities = Identities::new();
+    for entry in entries.iter().filter(|entry| !entry.hidden) {
+        identities.push(entry.key.public_key.clone(), &entry.key.comment)?;
+        visible.push(Arc::clone(&entry.key));
+    }
+    Ok((visible, identities))
+}
+
+fn next_expiry(entries: &[Entry]) -> Option<Instant> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.key.constraints.expires)
+        .min()
 }
 
 pub fn require_regular_file(path: &Path) -> io::Result<()> {
@@ -138,6 +278,7 @@ fn composite_key(
         stored: StoredKey::Composite(Box::new(file)),
         source,
         path: path.to_owned(),
+        constraints: KeyConstraints::default(),
     })
 }
 
@@ -159,6 +300,7 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
             comment: parsed.comment,
             source: KeySource::Declared,
             path: path.to_owned(),
+            constraints: KeyConstraints::default(),
         }),
         PrivateKey::MlDsa44Ed25519(_) => Err(
             "the file has a plaintext private key; use \"agent-crabs import\" to encrypt it".into(),

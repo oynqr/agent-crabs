@@ -612,9 +612,21 @@ impl Job {
         Ok(blob)
     }
 
+    fn confirm(&self) -> Result<(), SignError> {
+        let mut pending = self.open_prompt(PromptKind::Confirm)?;
+        match self.answer(&mut pending, self.soon(self.config.pin_timeout))? {
+            Answer::Approved => Ok(()),
+            Answer::Unavailable => Err(SignError::NotShown),
+            Answer::Pin(_) | Answer::Denied | Answer::Cancelled => Err(SignError::Declined),
+        }
+    }
+
     fn sign(&self) -> Result<Vec<u8>, SignError> {
         if self.client_gone() {
             return Err(SignError::Declined);
+        }
+        if self.key.constraints.confirm {
+            self.confirm()?;
         }
         match &self.key.stored {
             StoredKey::Composite(file) => self.sign_composite(file),
@@ -655,6 +667,9 @@ fn can_verify_user(candidate: &Candidate) -> bool {
 }
 
 const fn needs_prompt(key: &LoadedKey) -> bool {
+    if key.constraints.confirm {
+        return true;
+    }
     match &key.stored {
         StoredKey::Composite(_) => true,
         StoredKey::Sk(sk) => {

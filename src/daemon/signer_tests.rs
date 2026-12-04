@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
-use super::keys::{KeySource, LoadedKey, SkKey, StoredKey};
+use super::keys::{KeyConstraints, KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
 use super::server::{SignRequest, Signer};
 use super::signer::{FidoSigner, SignerConfig};
@@ -138,6 +138,7 @@ fn loaded(file: KeyFile) -> Arc<LoadedKey> {
         stored: StoredKey::Composite(Box::new(file)),
         source: KeySource::State,
         path: PathBuf::new(),
+        constraints: KeyConstraints::default(),
     })
 }
 
@@ -391,6 +392,7 @@ fn sk_key(soft: &SharedSoft, flags: u8, cred_protect: Option<u64>) -> Arc<Loaded
         comment: "sk@test".into(),
         source: KeySource::State,
         path: PathBuf::new(),
+        constraints: KeyConstraints::default(),
     })
 }
 
@@ -530,4 +532,48 @@ fn a_client_that_hangs_up_stops_the_touch() {
     let start = Instant::now();
     assert!(sign_for(&setup.signer, &key, Some(&client)).is_none());
     assert!(start.elapsed() < FAST_FAILURE);
+}
+
+fn with_confirm(key: Arc<LoadedKey>) -> Arc<LoadedKey> {
+    let mut key = Arc::try_unwrap(key).unwrap();
+    key.constraints.confirm = true;
+    Arc::new(key)
+}
+
+fn confirm_responder(answer: Answer) -> Responder {
+    Box::new(move |received: &Received| match &received.message {
+        DaemonMessage::Prompt(prompt) if prompt.kind == PromptKind::Confirm => {
+            vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: answer.clone(),
+            }]
+        }
+        _ => Vec::new(),
+    })
+}
+
+#[test]
+fn confirm_keys_ask_before_the_touch() {
+    let device = soft(Config::default());
+    let key = with_confirm(sk_key(&device, SK_FLAGS_TOUCH, None));
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, confirm_responder(Answer::Approved));
+    let blob = sign(&setup.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let kinds = prompt_kinds(&broker);
+    assert_eq!(kinds[0], "Confirm", "{kinds:?}");
+    assert!(kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
+}
+
+#[test]
+fn a_denied_confirmation_refuses_the_signature() {
+    let device = soft(Config::default());
+    let key = with_confirm(sk_key(&device, SK_FLAGS_TOUCH, None));
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, confirm_responder(Answer::Denied));
+    assert!(sign(&setup.signer, &key).is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    let kinds = prompt_kinds(&broker);
+    assert!(!kinds.iter().any(|kind| kind == "Touch"), "{kinds:?}");
 }

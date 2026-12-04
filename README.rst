@@ -52,3 +52,27 @@ Commands
 
 ``agent-crabs help``
   Show the help text.
+
+Use with ssh-add
+----------------
+
+``ssh-add <file>``
+  Add a security key key (``sk-ssh-ed25519``) from an OpenSSH file. The agent
+  keeps the key until the daemon stops. The agent does not add other keys. It
+  does not add a post-quantum key that is not encrypted.
+
+``ssh-add -t <seconds> <file>``
+  Add a security key key for this number of seconds.
+
+``ssh-add -c <file>``
+  Add a security key key. The agent asks you before each use of the key.
+
+``ssh-add -d <file>`` and ``ssh-add -D``
+  Remove one key or all keys from the list of the agent. A key from the state
+  directory or from the configuration stays in its file. The agent shows the
+  key again when the daemon starts again.
+
+``ssh-add -x`` and ``ssh-add -X``
+  Lock and unlock the agent with a password. A locked agent shows no keys and
+  signs nothing. After each wrong password, the agent waits longer before it
+  accepts a new password.

@@ -27,6 +27,7 @@ const KIND_TOUCH: u8 = 1;
 const KIND_PIN: u8 = 2;
 const KIND_NO_DEVICE: u8 = 3;
 const KIND_NOTICE: u8 = 4;
+const KIND_CONFIRM: u8 = 5;
 
 const PURPOSE_UNKNOWN: u8 = 0;
 const PURPOSE_USER_AUTHENTICATION: u8 = 1;
@@ -76,6 +77,7 @@ pub enum PromptKind {
     Pin { retries: Option<u32> },
     NoDevice { labels: Vec<String> },
     Notice { text: String },
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +294,7 @@ fn put_purpose(output: &mut Vec<u8>, purpose: &Purpose) {
 fn put_kind(output: &mut Vec<u8>, kind: &PromptKind) {
     match kind {
         PromptKind::Touch => output.put_u8(KIND_TOUCH),
+        PromptKind::Confirm => output.put_u8(KIND_CONFIRM),
         PromptKind::Pin { retries } => {
             output.put_u8(KIND_PIN);
             match retries {
@@ -407,6 +410,7 @@ fn purpose(reader: &mut Reader<'_>) -> Result<Purpose> {
 fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
     match reader.u8()? {
         KIND_TOUCH => Ok(PromptKind::Touch),
+        KIND_CONFIRM => Ok(PromptKind::Confirm),
         KIND_PIN => Ok(PromptKind::Pin {
             retries: present(reader)?.then(|| reader.u32()).transpose()?,
         }),

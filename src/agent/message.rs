@@ -2,6 +2,7 @@ use std::io::{self, Read, Write};
 
 use zeroize::Zeroizing;
 
+use super::add::AddIdentity;
 use crate::wire::{self, Reader, Writer};
 
 pub const MAXIMUM_MESSAGE_LENGTH: usize = 256 * 1024;
@@ -14,6 +15,15 @@ pub const REQUEST_IDENTITIES: u8 = 11;
 pub const IDENTITIES_ANSWER: u8 = 12;
 pub const SIGN_REQUEST: u8 = 13;
 pub const SIGN_RESPONSE: u8 = 14;
+pub const REMOVE_ALL_RSA_IDENTITIES: u8 = 9;
+pub const ADD_IDENTITY: u8 = 17;
+pub const REMOVE_IDENTITY: u8 = 18;
+pub const REMOVE_ALL_IDENTITIES: u8 = 19;
+pub const LOCK: u8 = 22;
+pub const UNLOCK: u8 = 23;
+pub const ADD_ID_CONSTRAINED: u8 = 25;
+pub const EXTENSION: u8 = 27;
+pub const EXTENSION_FAILURE: u8 = 28;
 
 pub const FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, FAILURE];
 pub const SUCCESS_REPLY: [u8; 5] = [0, 0, 0, 1, SUCCESS];
@@ -25,6 +35,21 @@ pub enum Request<'a> {
         key_blob: &'a [u8],
         data: &'a [u8],
         flags: u32,
+    },
+    AddIdentity(AddIdentity<'a>),
+    RemoveIdentity {
+        key_blob: &'a [u8],
+    },
+    RemoveAllIdentities,
+    Lock {
+        passphrase: &'a [u8],
+    },
+    Unlock {
+        passphrase: &'a [u8],
+    },
+    Extension {
+        name: &'a str,
+        contents: &'a [u8],
     },
     Other {
         message_type: u8,
@@ -49,6 +74,34 @@ impl<'a> Request<'a> {
                     key_blob,
                     data,
                     flags,
+                })
+            }
+            ADD_IDENTITY | ADD_ID_CONSTRAINED => {
+                AddIdentity::parse(&mut reader).map(Self::AddIdentity)
+            }
+            REMOVE_IDENTITY => {
+                let key_blob = reader.string()?;
+                reader.finish()?;
+                Ok(Self::RemoveIdentity { key_blob })
+            }
+            REMOVE_ALL_IDENTITIES | REMOVE_ALL_RSA_IDENTITIES => {
+                reader.finish()?;
+                Ok(Self::RemoveAllIdentities)
+            }
+            message_type @ (LOCK | UNLOCK) => {
+                let passphrase = reader.text_bytes()?;
+                reader.finish()?;
+                Ok(if message_type == LOCK {
+                    Self::Lock { passphrase }
+                } else {
+                    Self::Unlock { passphrase }
+                })
+            }
+            EXTENSION => {
+                let name = reader.str()?;
+                Ok(Self::Extension {
+                    name,
+                    contents: reader.remaining(),
                 })
             }
             message_type => Ok(Self::Other {

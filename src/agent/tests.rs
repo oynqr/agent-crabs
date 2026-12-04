@@ -2,7 +2,7 @@ use std::io;
 
 use super::identities::{Identities, IdentityError};
 use super::message::{
-    FAILURE_REPLY, IDENTITIES_ANSWER, MAXIMUM_MESSAGE_LENGTH, REQUEST_IDENTITIES, Request,
+    FAILURE_REPLY, IDENTITIES_ANSWER, LOCK, MAXIMUM_MESSAGE_LENGTH, REQUEST_IDENTITIES, Request,
     SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, read_message, sign_response,
 };
 use super::purpose::{
@@ -17,7 +17,7 @@ use crate::wire::{Reader, Writer as _};
 
 const SESSION_ID: &[u8] = &[7; 32];
 const USER: &str = "alice";
-const LOCK_REQUEST: u8 = 22;
+const UNKNOWN_REQUEST: u8 = 30;
 
 fn sk_key(application: &str) -> PublicKey {
     PublicKey::SkEd25519 {
@@ -85,7 +85,7 @@ fn frame(message: &[u8]) -> Vec<u8> {
 #[test]
 fn messages_are_read_from_frames() {
     let mut stream = frame(&[REQUEST_IDENTITIES]);
-    stream.extend(frame(&[LOCK_REQUEST, 1, 2]));
+    stream.extend(frame(&[UNKNOWN_REQUEST, 1, 2]));
     let mut reader = stream.as_slice();
     assert_eq!(
         &read_message(&mut reader).unwrap().unwrap()[..],
@@ -93,7 +93,7 @@ fn messages_are_read_from_frames() {
     );
     assert_eq!(
         &read_message(&mut reader).unwrap().unwrap()[..],
-        &[LOCK_REQUEST, 1, 2]
+        &[UNKNOWN_REQUEST, 1, 2]
     );
     assert!(read_message(&mut reader).unwrap().is_none());
 }
@@ -141,12 +141,21 @@ fn requests_are_parsed() {
     sign.push(0);
     assert!(Request::parse(&sign).is_err());
     assert_eq!(
-        Request::parse(&[LOCK_REQUEST, 1]),
+        Request::parse(&[UNKNOWN_REQUEST, 1]),
         Ok(Request::Other {
-            message_type: LOCK_REQUEST,
+            message_type: UNKNOWN_REQUEST,
             contents: &[1],
         })
     );
+    let mut lock = vec![LOCK];
+    lock.put_str("secret");
+    assert_eq!(
+        Request::parse(&lock),
+        Ok(Request::Lock {
+            passphrase: b"secret"
+        })
+    );
+    assert!(Request::parse(&[LOCK, 1]).is_err());
     assert!(Request::parse(&[]).is_err());
 }
 

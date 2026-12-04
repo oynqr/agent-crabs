@@ -1,12 +1,13 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::net::Shutdown;
+use std::ops::Deref;
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -14,13 +15,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::activation::Listeners;
+use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
+use super::lock::{AgentLock, LockError};
 use super::log;
 use super::peer::{Peer, SocketKind, is_permitted};
 use super::workers::Workers;
-use crate::agent::message::FAILURE_REPLY;
+use crate::agent::Identities;
+use crate::agent::add::{AddIdentity, AddedKey};
+use crate::agent::message::{FAILURE_REPLY, SUCCESS_REPLY};
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
+use crate::key::PublicKey;
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
@@ -60,9 +66,37 @@ impl Signer for UnavailableSigner {
     }
 }
 
+pub enum Reply {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Owned(Vec<u8>),
+}
+
+impl Deref for Reply {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Static(reply) => reply,
+            Self::Shared(reply) => reply,
+            Self::Owned(reply) => reply,
+        }
+    }
+}
+
+const fn status(success: bool) -> Reply {
+    if success {
+        Reply::Static(&SUCCESS_REPLY)
+    } else {
+        Reply::Static(&FAILURE_REPLY)
+    }
+}
+
 pub struct Daemon {
     owner: u32,
-    keys: KeyStore,
+    keys: RwLock<KeyStore>,
+    lock: AgentLock,
+    empty_answer: Arc<[u8]>,
     registry: Arc<BrokerRegistry>,
     signer: Box<dyn Signer>,
     connections: Arc<AtomicUsize>,
@@ -178,7 +212,9 @@ impl Daemon {
     ) -> Arc<Self> {
         Arc::new(Self {
             owner,
-            keys,
+            keys: RwLock::new(keys),
+            lock: AgentLock::default(),
+            empty_answer: Identities::new().answer().into(),
             registry,
             signer,
             connections: Arc::new(AtomicUsize::new(0)),
@@ -196,23 +232,185 @@ impl Daemon {
         &self.registry
     }
 
-    pub fn dispatch(
-        &self,
-        message: &[u8],
-        peer: Peer,
-        client: Option<BorrowedFd<'_>>,
-    ) -> Cow<'_, [u8]> {
-        match Request::parse(message) {
-            Ok(Request::RequestIdentities) => Cow::Borrowed(self.keys.identities().answer()),
-            Ok(Request::Sign {
+    fn store(&self) -> RwLockReadGuard<'_, KeyStore> {
+        let now = Instant::now();
+        let store = self.keys.read().unwrap_or_else(PoisonError::into_inner);
+        if !store.needs_expiry(now) {
+            return store;
+        }
+        drop(store);
+        self.store_mut().expire(now);
+        self.keys.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn store_mut(&self) -> RwLockWriteGuard<'_, KeyStore> {
+        self.keys.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn key_count(&self) -> usize {
+        self.store().keys().len()
+    }
+
+    pub fn dispatch(&self, message: &[u8], peer: Peer, client: Option<BorrowedFd<'_>>) -> Reply {
+        let request = match Request::parse(message) {
+            Ok(request) => request,
+            Err(error) => {
+                log::info(format_args!(
+                    "refused a malformed request of process {}: {error}",
+                    peer.pid
+                ));
+                return status(false);
+            }
+        };
+        if self.lock.is_locked() {
+            return self.dispatch_locked(&request, peer);
+        }
+        match request {
+            Request::RequestIdentities => Reply::Shared(self.store().answer()),
+            Request::Sign {
                 key_blob,
                 data,
                 flags,
-            }) => self
+            } => self
                 .sign(key_blob, data, flags, peer, client)
-                .map_or(Cow::Borrowed(&FAILURE_REPLY[..]), Cow::Owned),
-            Ok(Request::Other { .. }) | Err(_) => Cow::Borrowed(&FAILURE_REPLY[..]),
+                .map_or(status(false), Reply::Owned),
+            Request::AddIdentity(add) => status(self.add(&add, peer)),
+            Request::RemoveIdentity { key_blob } => status(self.remove(key_blob, peer)),
+            Request::RemoveAllIdentities => {
+                self.store_mut().remove_all();
+                log::notice(format_args!(
+                    "process {} removed all keys from the agent",
+                    peer.pid
+                ));
+                status(true)
+            }
+            Request::Lock { passphrase } => status(self.lock_agent(passphrase, peer)),
+            Request::Unlock { .. } | Request::Extension { .. } | Request::Other { .. } => {
+                status(false)
+            }
         }
+    }
+
+    fn dispatch_locked(&self, request: &Request<'_>, peer: Peer) -> Reply {
+        match request {
+            Request::RequestIdentities => Reply::Shared(Arc::clone(&self.empty_answer)),
+            Request::Unlock { passphrase } => status(self.unlock_agent(passphrase, peer)),
+            _ => status(false),
+        }
+    }
+
+    fn lock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
+        match self.lock.lock(passphrase) {
+            Ok(()) => {
+                log::notice(format_args!("process {} locked the agent", peer.pid));
+                true
+            }
+            Err(error) => {
+                log::info(format_args!(
+                    "process {} did not lock the agent: {error:?}",
+                    peer.pid
+                ));
+                false
+            }
+        }
+    }
+
+    fn unlock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
+        match self.lock.unlock(passphrase) {
+            Ok(()) => {
+                log::notice(format_args!("process {} unlocked the agent", peer.pid));
+                true
+            }
+            Err(LockError::WrongPassphrase(delay)) => {
+                log::warning(format_args!(
+                    "process {} gave a wrong passphrase to unlock the agent",
+                    peer.pid
+                ));
+                thread::sleep(delay);
+                false
+            }
+            Err(error) => {
+                log::info(format_args!(
+                    "process {} did not unlock the agent: {error:?}",
+                    peer.pid
+                ));
+                false
+            }
+        }
+    }
+
+    fn add(&self, add: &AddIdentity<'_>, peer: Peer) -> bool {
+        let refuse = |reason: &str| {
+            log::warning(format_args!(
+                "refused to add a key for process {}: {reason}",
+                peer.pid
+            ));
+            false
+        };
+        let AddedKey::SkEd25519 {
+            key,
+            application,
+            flags,
+            key_handle,
+        } = add.key
+        else {
+            return match add.key {
+                AddedKey::PlaintextComposite => refuse(
+                    "the post-quantum key is not encrypted; use agent-crabs import to add it",
+                ),
+                _ => refuse("only security key (sk-ssh-ed25519) keys can be added"),
+            };
+        };
+        if !add.constraints.has_internal_provider() {
+            return refuse("only the internal security key provider is supported");
+        }
+        let expires = match add.constraints.lifetime {
+            Some(seconds) => {
+                match Instant::now().checked_add(Duration::from_secs(seconds.into())) {
+                    Some(expires) => Some(expires),
+                    None => return refuse("the lifetime is too long"),
+                }
+            }
+            None => None,
+        };
+        let public_key = PublicKey::SkEd25519 {
+            key: *key,
+            application: application.into(),
+        };
+        let fingerprint = public_key.fingerprint();
+        let loaded = LoadedKey {
+            stored: StoredKey::Sk(SkKey {
+                application: application.into(),
+                flags,
+                key_handle: key_handle.into(),
+            }),
+            public_key,
+            comment: String::from_utf8_lossy(add.comment).into_owned(),
+            source: KeySource::Runtime,
+            path: PathBuf::new(),
+            constraints: KeyConstraints {
+                confirm: add.constraints.confirm,
+                expires,
+            },
+        };
+        match self.store_mut().add(loaded) {
+            Ok(()) => {
+                log::notice(format_args!(
+                    "process {} added the key {fingerprint}",
+                    peer.pid
+                ));
+                true
+            }
+            Err(error) => refuse(&error.to_string()),
+        }
+    }
+
+    fn remove(&self, key_blob: &[u8], peer: Peer) -> bool {
+        let removed = self.store_mut().remove(key_blob);
+        if removed {
+            log::notice(format_args!("process {} removed a key", peer.pid));
+        }
+        removed
     }
 
     fn sign(
@@ -223,7 +421,7 @@ impl Daemon {
         peer: Peer,
         client: Option<BorrowedFd<'_>>,
     ) -> Option<Vec<u8>> {
-        let key = self.keys.find(key_blob)?;
+        let key = Arc::clone(self.store().find(key_blob)?);
         let purpose = SignPurpose::parse(data, key_blob);
         if let StoredKey::Sk(sk) = &key.stored
             && requires_websafe_check(&sk.application)
@@ -237,7 +435,7 @@ impl Daemon {
             return None;
         }
         let signature = self.signer.sign(&SignRequest {
-            key,
+            key: &key,
             client,
             data,
             flags,

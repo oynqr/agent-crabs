@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use agent_crabs::agent::{Request, SignPurpose};
 use agent_crabs::daemon::activation;
-use agent_crabs::daemon::keys::{KeySource, KeyStore, LoadedKey, SkKey, StoredKey};
+use agent_crabs::daemon::keys::{KeyConstraints, KeySource, KeyStore, LoadedKey, SkKey, StoredKey};
 use agent_crabs::daemon::peer::Peer;
 use agent_crabs::daemon::server::{Daemon, UnavailableSigner};
 use agent_crabs::key::{ED25519_PUBLIC_KEY_LENGTH, PublicKey};
@@ -39,6 +39,7 @@ fn key(index: u8) -> LoadedKey {
         comment: format!("bench key {index}"),
         source: KeySource::State,
         path: PathBuf::new(),
+        constraints: KeyConstraints::default(),
     }
 }
 

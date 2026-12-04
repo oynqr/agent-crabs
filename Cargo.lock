@@ -46,6 +46,7 @@ dependencies = [
  "poly1305",
  "rustix",
  "sha2",
+ "subtle",
  "zeroize",
 ]
 

@@ -1,6 +1,7 @@
 pub mod activation;
 pub mod fido;
 pub mod keys;
+pub mod lock;
 pub mod log;
 pub mod peer;
 pub mod salt;

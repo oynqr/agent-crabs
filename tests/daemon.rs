@@ -317,3 +317,78 @@ fn idle_connections_do_not_lock_out_new_clients() {
     assert_eq!(answer[4], IDENTITIES_ANSWER);
     drop(idle);
 }
+
+const SK_PRIVATE_KEY: &str = include_str!("data/openssh/sshkey-ed25519_sk1");
+const PLAINTEXT_PRIVATE_KEY: &str = include_str!("data/openssh/sshkey-mldsa44_ed25519_1");
+const ASKPASS_SCRIPT: &str = "#!/bin/sh\necho 'lock password'\n";
+const PRIVATE_MODE: u32 = 0o600;
+const SCRIPT_MODE: u32 = 0o700;
+const SK_ALGORITHM: &str = "sk-ssh-ed25519@openssh.com";
+const LIFETIME_WAIT: Duration = Duration::from_millis(1500);
+
+fn private_file(directory: &Directory, name: &str, text: &str) -> PathBuf {
+    let path = directory.path(name);
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(PRIVATE_MODE)).unwrap();
+    path
+}
+
+fn ssh_add_askpass(socket: &Path, askpass: &Path, arguments: &[&str]) -> Output {
+    Command::new("ssh-add")
+        .args(arguments)
+        .env("SSH_AUTH_SOCK", socket)
+        .env("DISPLAY", ":0")
+        .env("SSH_ASKPASS", askpass)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh-add must be in PATH")
+}
+
+#[test]
+fn ssh_add_manages_security_keys() {
+    let directory = Directory::new("manage");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let _daemon = start(&directory, &state);
+    let socket = directory.path("agent.sock");
+    wait_for_socket(&socket);
+    let sk = private_file(&directory, "sk", SK_PRIVATE_KEY);
+    let sk = sk.to_str().unwrap();
+    let askpass = directory.path("askpass");
+    fs::write(&askpass, ASKPASS_SCRIPT).unwrap();
+    fs::set_permissions(&askpass, fs::Permissions::from_mode(SCRIPT_MODE)).unwrap();
+
+    let added = ssh_add(&socket, &[sk]);
+    assert!(added.status.success(), "{added:?}");
+    let listed = ssh_add(&socket, &["-L"]);
+    assert!(
+        String::from_utf8(listed.stdout)
+            .unwrap()
+            .starts_with(SK_ALGORITHM),
+        "{:?}",
+        listed.stderr
+    );
+
+    let locked = ssh_add_askpass(&socket, &askpass, &["-x"]);
+    assert!(locked.status.success(), "{locked:?}");
+    assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
+    let unlocked = ssh_add_askpass(&socket, &askpass, &["-X"]);
+    assert!(unlocked.status.success(), "{unlocked:?}");
+    assert!(ssh_add(&socket, &["-L"]).status.success());
+
+    let removed = ssh_add(&socket, &["-d", sk]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
+
+    let limited = ssh_add(&socket, &["-t", "1", sk]);
+    assert!(limited.status.success(), "{limited:?}");
+    assert!(ssh_add(&socket, &["-L"]).status.success());
+    thread::sleep(LIFETIME_WAIT);
+    assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
+
+    let plaintext = private_file(&directory, "plaintext", PLAINTEXT_PRIVATE_KEY);
+    let refused = ssh_add(&socket, &[plaintext.to_str().unwrap()]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
+}

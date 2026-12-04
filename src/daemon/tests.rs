@@ -10,15 +10,23 @@ use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
 use super::first_path;
-use super::keys::{self, KeySource, KeyStore, LoadedKey, StoredKey};
+use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
+use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
 use super::log::{Level, journal_line};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltSource};
 use super::server::{Daemon, SignRequest, Signer};
 use super::workers::Workers;
-use crate::agent::message::{FAILURE_REPLY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE};
+use crate::agent::add::{
+    CONSTRAIN_CONFIRM, CONSTRAIN_EXTENSION, CONSTRAIN_LIFETIME, SK_PROVIDER_EXTENSION,
+};
+use crate::agent::message::{
+    ADD_ID_CONSTRAINED, ADD_IDENTITY, FAILURE_REPLY, IDENTITIES_ANSWER, LOCK,
+    REMOVE_ALL_IDENTITIES, REMOVE_IDENTITY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE,
+    SUCCESS_REPLY, UNLOCK,
+};
 use crate::composite::CompositeSeed;
-use crate::key::PublicKey;
+use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
@@ -331,6 +339,7 @@ fn missing_key_directories_are_not_problems() {
 #[derive(Default)]
 struct RecordingSigner {
     purposes: Mutex<Vec<Purpose>>,
+    confirmed: Mutex<Vec<bool>>,
 }
 
 impl Signer for Arc<RecordingSigner> {
@@ -339,6 +348,10 @@ impl Signer for Arc<RecordingSigner> {
             .lock()
             .unwrap()
             .push(request.purpose.describe());
+        self.confirmed
+            .lock()
+            .unwrap()
+            .push(request.key.constraints.confirm);
         Some(FAKE_SIGNATURE.to_vec())
     }
 }
@@ -361,6 +374,7 @@ fn sk_key(application: &str) -> LoadedKey {
         comment: application.into(),
         source: KeySource::Declared,
         path: PathBuf::new(),
+        constraints: KeyConstraints::default(),
     }
 }
 
@@ -515,4 +529,251 @@ fn waiting_workers_are_limited_and_end_when_idle() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+const TEST_APPLICATION: &str = "ssh:";
+const LOCK_PASSPHRASE: &[u8] = b"correct horse";
+
+fn sk_public_key(seed: u8) -> PublicKey {
+    PublicKey::SkEd25519 {
+        key: [seed; 32],
+        application: TEST_APPLICATION.into(),
+    }
+}
+
+fn add_message(key: &PublicKey, comment: &str, constraints: &[u8]) -> Vec<u8> {
+    let PublicKey::SkEd25519 { key, application } = key else {
+        panic!("the test key is not an sk key");
+    };
+    let mut message = vec![ADD_ID_CONSTRAINED];
+    message.put_str(SK_ED25519_ALGORITHM);
+    message.put_string(key);
+    message.put_str(application);
+    message.put_u8(1);
+    message.put_string(b"handle");
+    message.put_string(&[]);
+    message.put_str(comment);
+    message.extend_from_slice(constraints);
+    message
+}
+
+fn provider_constraint(provider: &str) -> Vec<u8> {
+    let mut constraint = vec![CONSTRAIN_EXTENSION];
+    constraint.put_str(SK_PROVIDER_EXTENSION);
+    constraint.put_str(provider);
+    constraint
+}
+
+fn listed(daemon: &Daemon, peer: Peer) -> Vec<String> {
+    let answer = daemon.dispatch(&[REQUEST_IDENTITIES], peer, None);
+    let mut reader = Reader::new(&answer[4..]);
+    assert_eq!(reader.u8(), Ok(IDENTITIES_ANSWER));
+    let count = reader.u32().unwrap();
+    (0..count)
+        .map(|_| {
+            reader.string().unwrap();
+            reader.str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn peer() -> Peer {
+    Peer {
+        pid: 1,
+        uid: current_uid(),
+        gid: 0,
+    }
+}
+
+fn managed_daemon() -> (Arc<Daemon>, Arc<RecordingSigner>) {
+    let mut store = KeyStore::default();
+    store.push(sk_key(TEST_APPLICATION)).unwrap();
+    let signer = Arc::new(RecordingSigner::default());
+    let daemon = Daemon::new(
+        current_uid(),
+        store,
+        BrokerRegistry::new(),
+        Box::new(Arc::clone(&signer)),
+    );
+    (daemon, signer)
+}
+
+fn passphrase_message(message_type: u8, passphrase: &[u8]) -> Vec<u8> {
+    let mut message = vec![message_type];
+    message.put_string(passphrase);
+    message
+}
+
+#[test]
+fn security_keys_are_added_and_removed() {
+    let (daemon, _) = managed_daemon();
+    let peer = peer();
+    let added = sk_public_key(4);
+    let message = add_message(&added, "added", &provider_constraint("internal"));
+    assert_eq!(&daemon.dispatch(&message, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION, "added"]);
+
+    let again = add_message(&added, "renamed", &provider_constraint("Internal"));
+    assert_eq!(&daemon.dispatch(&again, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION, "renamed"]);
+
+    let mut remove = vec![REMOVE_IDENTITY];
+    remove.put_string(&added.to_blob());
+    assert_eq!(&daemon.dispatch(&remove, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(&daemon.dispatch(&remove, peer, None)[..], FAILURE_REPLY);
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION]);
+
+    let declared = sk_key(TEST_APPLICATION).public_key;
+    let mut remove_declared = vec![REMOVE_IDENTITY];
+    remove_declared.put_string(&declared.to_blob());
+    assert_eq!(
+        &daemon.dispatch(&remove_declared, peer, None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(listed(&daemon, peer).len(), 0);
+    assert_eq!(
+        &daemon.dispatch(&sign_message(&declared, b"data"), peer, None)[..],
+        FAILURE_REPLY
+    );
+
+    assert_eq!(&daemon.dispatch(&message, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(
+        &daemon.dispatch(&[REMOVE_ALL_IDENTITIES], peer, None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(listed(&daemon, peer).len(), 0);
+}
+
+#[test]
+fn only_internal_security_keys_can_be_added() {
+    let (daemon, _) = managed_daemon();
+    let peer = peer();
+    let key = sk_public_key(5);
+    let refused = [
+        add_message(&key, "provider", &provider_constraint("/tmp/provider.so")),
+        add_message(&key, "unknown", &[7]),
+        add_message(&key, "twice", &[CONSTRAIN_CONFIRM, CONSTRAIN_CONFIRM]),
+        add_message(&key, "lifetime", &[CONSTRAIN_LIFETIME, 0, 0]),
+        add_message(&key, "destination", &{
+            let mut constraint = vec![CONSTRAIN_EXTENSION];
+            constraint.put_str("restrict-destination-v00@openssh.com");
+            constraint.put_string(&[]);
+            constraint
+        }),
+    ];
+    for message in refused {
+        assert_eq!(&daemon.dispatch(&message, peer, None)[..], FAILURE_REPLY);
+    }
+
+    let plaintext = crate::openssh_key::parse(PLAINTEXT_KEY).unwrap();
+    let mut add_plaintext = vec![ADD_IDENTITY];
+    add_plaintext.put_str(plaintext.public_key.algorithm());
+    add_plaintext.put_string(&[0; 64]);
+    assert_eq!(
+        &daemon.dispatch(&add_plaintext, peer, None)[..],
+        FAILURE_REPLY
+    );
+
+    let mut add_ed25519 = vec![ADD_IDENTITY];
+    add_ed25519.put_str("ssh-ed25519");
+    add_ed25519.put_string(&[1; 32]);
+    assert_eq!(
+        &daemon.dispatch(&add_ed25519, peer, None)[..],
+        FAILURE_REPLY
+    );
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION]);
+}
+
+#[test]
+fn keys_with_a_lifetime_expire() {
+    let (daemon, _) = managed_daemon();
+    let peer = peer();
+    let short = add_message(
+        &sk_public_key(6),
+        "short",
+        &[CONSTRAIN_LIFETIME, 0, 0, 0, 0],
+    );
+    let long = add_message(
+        &sk_public_key(7),
+        "long",
+        &[CONSTRAIN_LIFETIME, 0, 0, 0, 100],
+    );
+    assert_eq!(&daemon.dispatch(&short, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(&daemon.dispatch(&long, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION, "long"]);
+    assert_eq!(daemon.key_count(), 2);
+}
+
+#[test]
+fn confirm_keys_are_marked() {
+    let (daemon, signer) = managed_daemon();
+    let peer = peer();
+    let key = sk_public_key(8);
+    let message = add_message(&key, "confirm", &[CONSTRAIN_CONFIRM]);
+    assert_eq!(&daemon.dispatch(&message, peer, None)[..], SUCCESS_REPLY);
+    let data = sshsig::signed_data_for_message("git", HashAlgorithm::Sha512, b"commit");
+    let reply = daemon.dispatch(&sign_message(&key, &data), peer, None);
+    assert_eq!(reply[4], SIGN_RESPONSE);
+    assert_eq!(*signer.confirmed.lock().unwrap(), [true]);
+}
+
+#[test]
+fn a_locked_agent_lists_nothing_and_signs_nothing() {
+    let (daemon, signer) = managed_daemon();
+    let peer = peer();
+    let declared = sk_key(TEST_APPLICATION).public_key;
+    let data = sshsig::signed_data_for_message("git", HashAlgorithm::Sha512, b"commit");
+    let lock = passphrase_message(LOCK, LOCK_PASSPHRASE);
+    let unlock = passphrase_message(UNLOCK, LOCK_PASSPHRASE);
+
+    assert_eq!(&daemon.dispatch(&unlock, peer, None)[..], FAILURE_REPLY);
+    assert_eq!(
+        &daemon.dispatch(&passphrase_message(LOCK, b""), peer, None)[..],
+        FAILURE_REPLY
+    );
+    assert_eq!(&daemon.dispatch(&lock, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(listed(&daemon, peer).len(), 0);
+    assert_eq!(&daemon.dispatch(&lock, peer, None)[..], FAILURE_REPLY);
+    assert_eq!(
+        &daemon.dispatch(&sign_message(&declared, &data), peer, None)[..],
+        FAILURE_REPLY
+    );
+    let add = add_message(&sk_public_key(9), "locked", &[]);
+    assert_eq!(&daemon.dispatch(&add, peer, None)[..], FAILURE_REPLY);
+    assert_eq!(
+        &daemon.dispatch(&[REMOVE_ALL_IDENTITIES], peer, None)[..],
+        FAILURE_REPLY
+    );
+    assert_eq!(signer.purposes.lock().unwrap().len(), 0);
+
+    let start = Instant::now();
+    let wrong = passphrase_message(UNLOCK, b"wrong");
+    assert_eq!(&daemon.dispatch(&wrong, peer, None)[..], FAILURE_REPLY);
+    assert!(start.elapsed() >= FAILURE_DELAY_STEP);
+    assert_eq!(&daemon.dispatch(&unlock, peer, None)[..], SUCCESS_REPLY);
+    assert_eq!(listed(&daemon, peer), [TEST_APPLICATION]);
+    let reply = daemon.dispatch(&sign_message(&declared, &data), peer, None);
+    assert_eq!(reply[4], SIGN_RESPONSE);
+}
+
+#[test]
+fn failed_unlocks_slow_down_every_connection() {
+    let lock = AgentLock::default();
+    lock.lock(LOCK_PASSPHRASE).unwrap();
+    assert_eq!(
+        lock.unlock(b"wrong"),
+        Err(LockError::WrongPassphrase(FAILURE_DELAY_STEP))
+    );
+    assert_eq!(lock.unlock(LOCK_PASSPHRASE), Err(LockError::TooSoon));
+    std::thread::sleep(FAILURE_DELAY_STEP);
+    assert_eq!(
+        lock.unlock(b"wrong"),
+        Err(LockError::WrongPassphrase(FAILURE_DELAY_STEP * 2))
+    );
+    std::thread::sleep(FAILURE_DELAY_STEP * 2);
+    assert_eq!(lock.unlock(LOCK_PASSPHRASE), Ok(()));
+    assert!(!lock.is_locked());
+    assert_eq!(lock.unlock(LOCK_PASSPHRASE), Err(LockError::NotLocked));
+    lock.lock(b"other").unwrap();
+    assert_eq!(lock.unlock(b"other"), Ok(()));
 }
