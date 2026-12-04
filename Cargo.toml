@@ -1,0 +1,47 @@
+[package]
+name = "agent-crabs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "SSH agent for post-quantum keys protected by FIDO2 security keys"
+license = "AGPL-3.0-only"
+build = false
+autobins = false
+autoexamples = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent-crabs"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[dependencies]
+lexopt = "0.3.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[profile.test]
+opt-level = 3
+debug = "limited"
+lto = false
+debug-assertions = true
+overflow-checks = true
+
+[profile.bench]
+debug = "line-tables-only"
+strip = false

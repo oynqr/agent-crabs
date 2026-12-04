@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record the lock file hashes
+        run: sha256sum Cargo.lock flake.lock > "$RUNNER_TEMP/lock-files.sha256"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa
+        with:
+          determinate: false
+          diagnostic-endpoint: ""
+      - name: Use the Nix cache
+        uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025
+      - name: Check the flake
+        run: nix flake check --no-update-lock-file --print-build-logs
+      - name: Build the tool
+        run: nix build --no-update-lock-file --print-build-logs
+      - name: Test that the binary starts
+        run: ./result/bin/agent-crabs version
+      - name: Check that the lock files did not change
+        run: sha256sum --check "$RUNNER_TEMP/lock-files.sha256"
+
+  pins:
+    name: action pins
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check that external actions use full commit pins
+        run: |
+          references=$(sed -nE 's/^[[:space:]]+uses: (.*)$/\1/p' .github/workflows/*.yml)
+          test -n "$references"
+          while IFS= read -r reference; do
+            if [[ "$reference" == ./* ]]; then
+              continue
+            fi
+            if [[ ! "$reference" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$ ]]; then
+              echo "::error::External action must use a full commit SHA: $reference"
+              exit 1
+            fi
+          done <<< "$references"
