@@ -263,16 +263,23 @@ fn credential_descriptor(credential_id: &[u8]) -> Value {
     ])
 }
 
-fn options(verification: Verification<'_>) -> Option<Value> {
-    matches!(verification, Verification::BuiltIn)
-        .then(|| Value::Map(vec![(Value::text(OPTION_UV), Value::Bool(true))]))
+fn options(verification: Verification<'_>, user_presence: bool) -> Option<Value> {
+    let mut entries = Vec::new();
+    if !user_presence {
+        entries.push((Value::text(OPTION_UP), Value::Bool(false)));
+    }
+    if matches!(verification, Verification::BuiltIn) {
+        entries.push((Value::text(OPTION_UV), Value::Bool(true)));
+    }
+    (!entries.is_empty()).then_some(Value::Map(entries))
 }
 
 fn check_verification(
     data: &AuthenticatorData,
     verification: Verification<'_>,
+    user_presence: bool,
 ) -> Result<(), CtapError> {
-    if !data.user_present() {
+    if user_presence && !data.user_present() {
         return Err(CtapError::Protocol("the security key was not touched"));
     }
     if verification.verifies_user() && !data.user_verified() {
@@ -299,6 +306,7 @@ pub struct NewCredential {
     pub aaguid: [u8; AAGUID_LENGTH],
     pub user_verified: bool,
     pub cred_protect: Option<u64>,
+    pub public_key: Value,
     pub hmac_secret_output: Option<Zeroizing<[u8; HMAC_SECRET_LENGTH]>>,
 }
 
@@ -372,7 +380,7 @@ fn make_credential_parameters(
             ),
         ));
     }
-    if let Some(options) = options(request.verification) {
+    if let Some(options) = options(request.verification, true) {
         parameters.push((Value::Unsigned(MAKE_CREDENTIAL_OPTIONS), options));
     }
     request.verification.authenticate(
@@ -407,7 +415,7 @@ pub fn make_credential<T: Transport>(
             "makeCredential returned no authenticator data",
         ))?;
     let data = parse_authenticator_data(auth_data, request.rp_id)?;
-    check_verification(&data, request.verification)?;
+    check_verification(&data, request.verification, true)?;
     if data.extension(EXTENSION_HMAC_SECRET) != Some(&Value::Bool(true)) {
         return Err(CtapError::Protocol(
             "the security key did not enable hmac-secret",
@@ -434,34 +442,46 @@ pub fn make_credential<T: Transport>(
     Ok(NewCredential {
         credential_id: attested.credential_id,
         aaguid: attested.aaguid,
+        public_key: attested.public_key,
         user_verified,
         cred_protect,
         hmac_secret_output,
     })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct GetAssertion<'a> {
     pub rp_id: &'a str,
     pub credential_id: &'a [u8],
+    pub client_data_hash: Option<&'a [u8; CLIENT_DATA_HASH_LENGTH]>,
+    pub user_presence: bool,
     pub verification: Verification<'a>,
-    pub salt: &'a [u8; HMAC_SECRET_LENGTH],
+    pub hmac_secret: Option<(&'a KeyAgreement, &'a [u8; HMAC_SECRET_LENGTH])>,
 }
 
 #[derive(Debug)]
 pub struct Assertion {
-    pub user_verified: bool,
-    pub hmac_secret_output: Zeroizing<[u8; HMAC_SECRET_LENGTH]>,
+    pub flags: u8,
+    pub sign_count: u32,
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub hmac_secret_output: Option<Zeroizing<[u8; HMAC_SECRET_LENGTH]>>,
 }
 
-pub fn get_assertion<T: Transport>(
-    device: &mut Device<T>,
+impl Assertion {
+    pub const fn user_present(&self) -> bool {
+        self.flags & FLAG_USER_PRESENT != 0
+    }
+
+    pub const fn user_verified(&self) -> bool {
+        self.flags & FLAG_USER_VERIFIED != 0
+    }
+}
+
+fn get_assertion_parameters(
     request: &GetAssertion<'_>,
-    agreement: &KeyAgreement,
-    deadline: Instant,
-    observer: &mut dyn Observer,
-) -> Result<Assertion, CtapError> {
-    let client_data_hash = random_bytes::<CLIENT_DATA_HASH_LENGTH>()?;
+    client_data_hash: &[u8; CLIENT_DATA_HASH_LENGTH],
+) -> Result<Vec<(Value, Value)>, CtapError> {
     let mut parameters = vec![
         (
             Value::Unsigned(GET_ASSERTION_RP_ID),
@@ -475,23 +495,39 @@ pub fn get_assertion<T: Transport>(
             Value::Unsigned(GET_ASSERTION_ALLOW_LIST),
             Value::Array(vec![credential_descriptor(request.credential_id)]),
         ),
-        (
+    ];
+    if let Some((agreement, salt)) = request.hmac_secret {
+        parameters.push((
             Value::Unsigned(GET_ASSERTION_EXTENSIONS),
             Value::Map(vec![(
                 Value::text(EXTENSION_HMAC_SECRET),
-                hmac_secret_input(agreement, request.salt)?,
+                hmac_secret_input(agreement, salt)?,
             )]),
-        ),
-    ];
-    if let Some(options) = options(request.verification) {
+        ));
+    }
+    if let Some(options) = options(request.verification, request.user_presence) {
         parameters.push((Value::Unsigned(GET_ASSERTION_OPTIONS), options));
     }
     request.verification.authenticate(
-        &client_data_hash,
+        client_data_hash,
         GET_ASSERTION_AUTH_PARAM,
         GET_ASSERTION_PROTOCOL,
         &mut parameters,
     );
+    Ok(parameters)
+}
+
+pub fn get_assertion<T: Transport>(
+    device: &mut Device<T>,
+    request: &GetAssertion<'_>,
+    deadline: Instant,
+    observer: &mut dyn Observer,
+) -> Result<Assertion, CtapError> {
+    let client_data_hash = match request.client_data_hash {
+        Some(hash) => *hash,
+        None => random_bytes::<CLIENT_DATA_HASH_LENGTH>()?,
+    };
+    let parameters = get_assertion_parameters(request, &client_data_hash)?;
     let response = device
         .cbor(
             COMMAND_GET_ASSERTION,
@@ -508,16 +544,27 @@ pub fn get_assertion<T: Transport>(
             ));
         }
     }
-    let auth_data = response
+    let authenticator_data = response
         .get_unsigned_key(GET_ASSERTION_RESPONSE_AUTH_DATA)
         .and_then(Value::as_bytes)
         .ok_or(CtapError::Protocol(
             "getAssertion returned no authenticator data",
         ))?;
-    let data = parse_authenticator_data(auth_data, request.rp_id)?;
-    check_verification(&data, request.verification)?;
+    let signature = response
+        .get_unsigned_key(GET_ASSERTION_RESPONSE_SIGNATURE)
+        .and_then(Value::as_bytes)
+        .ok_or(CtapError::Protocol("getAssertion returned no signature"))?;
+    let data = parse_authenticator_data(authenticator_data, request.rp_id)?;
+    check_verification(&data, request.verification, request.user_presence)?;
+    let hmac_secret_output = request
+        .hmac_secret
+        .map(|(agreement, _)| hmac_secret_output(agreement, data.extension(EXTENSION_HMAC_SECRET)))
+        .transpose()?;
     Ok(Assertion {
-        user_verified: data.user_verified(),
-        hmac_secret_output: hmac_secret_output(agreement, data.extension(EXTENSION_HMAC_SECRET))?,
+        flags: data.flags,
+        sign_count: data.sign_count,
+        authenticator_data: authenticator_data.to_vec(),
+        signature: signature.to_vec(),
+        hmac_secret_output,
     })
 }

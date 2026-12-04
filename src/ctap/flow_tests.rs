@@ -1,9 +1,12 @@
 use std::time::{Duration, Instant};
 
+use ed25519_dalek::{Signature, VerifyingKey};
+
+use super::cbor::Value;
 use super::credential::{
-    self, Assertion, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
-    HMAC_SECRET_LENGTH, MakeCredential, NewCredential, Verification, parse_authenticator_data,
-    rp_id_hash,
+    self, Assertion, CLIENT_DATA_HASH_LENGTH, CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+    CRED_PROTECT_UV_REQUIRED, GetAssertion, HMAC_SECRET_LENGTH, MakeCredential, NewCredential,
+    Verification, parse_authenticator_data, rp_id_hash,
 };
 use super::device::{
     CtapError, Device, NoObserver, STATUS_CREDENTIAL_EXCLUDED, STATUS_NO_CREDENTIALS,
@@ -14,7 +17,8 @@ use super::emulator::{Config, MAXIMUM_PIN_RETRIES, MISMATCHES_BEFORE_POWER_CYCLE
 use super::get_info;
 use super::info::OptionState;
 use super::pin::{
-    self, PERMISSION_GET_ASSERTION, PERMISSION_MAKE_CREDENTIAL, Permissions, PinProtocol, PinToken,
+    self, COSE_X, PERMISSION_GET_ASSERTION, PERMISSION_MAKE_CREDENTIAL, Permissions, PinProtocol,
+    PinToken,
 };
 use super::soft::{Behaviour, SoftAuthenticator};
 
@@ -79,10 +83,15 @@ fn assert_with(
     let request = GetAssertion {
         rp_id: RP_ID,
         credential_id,
+        client_data_hash: None,
+        user_presence: true,
         verification,
-        salt,
+        hmac_secret: Some((&agreement, salt)),
     };
-    credential::get_assertion(device, &request, &agreement, deadline(), &mut NoObserver)
+    let assertion = credential::get_assertion(device, &request, deadline(), &mut NoObserver)?;
+    assert!(assertion.user_present());
+    assert!(assertion.hmac_secret_output.is_some());
+    Ok(assertion)
 }
 
 fn token(device: &mut Soft, protocol: PinProtocol) -> Result<PinToken, CtapError> {
@@ -136,7 +145,7 @@ fn hmac_secret_is_stable_without_a_pin() {
     .unwrap();
     assert_eq!(first.hmac_secret_output, second.hmac_secret_output);
     assert_ne!(first.hmac_secret_output, other.hmac_secret_output);
-    assert!(!first.user_verified);
+    assert!(!first.user_verified());
     assert_eq!(device.transport_mut().emulator.touches, 4);
 }
 
@@ -169,7 +178,7 @@ fn both_pin_protocols_give_tokens_and_verified_outputs() {
             &SALT,
         )
         .unwrap();
-        assert!(verified.user_verified);
+        assert!(verified.user_verified());
         let again = token(&mut device, protocol).unwrap();
         let repeated = assert_with(
             &mut device,
@@ -291,7 +300,7 @@ fn hmac_secret_mc_matches_the_later_assertion() {
         &SALT,
     )
     .unwrap();
-    assert_eq!(from_creation, assertion.hmac_secret_output);
+    assert_eq!(Some(from_creation), assertion.hmac_secret_output);
     assert_eq!(device.transport_mut().emulator.touches, 2);
 }
 
@@ -375,7 +384,7 @@ fn built_in_verification_is_used() {
         &SALT,
     )
     .unwrap();
-    assert!(assertion.user_verified);
+    assert!(assertion.user_verified());
     let permissions = Permissions {
         permissions: PERMISSION_GET_ASSERTION,
         rp_id: RP_ID,
@@ -444,4 +453,43 @@ fn authenticator_data_is_checked() {
     empty_credential.extend_from_slice(&[0, 0]);
     empty_credential.push(0xa0);
     assert!(parse_authenticator_data(&empty_credential, RP_ID).is_err());
+}
+
+#[test]
+fn signatures_use_the_given_hash_and_can_skip_the_touch() {
+    let mut device = open(Config::default());
+    let created = enroll(
+        &mut device,
+        Verification::Presence,
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &[],
+    )
+    .unwrap();
+    let key = created
+        .public_key
+        .get(&Value::integer(COSE_X))
+        .and_then(Value::as_bytes)
+        .unwrap();
+    let key = VerifyingKey::from_bytes(key.try_into().unwrap()).unwrap();
+    let hash = [9; CLIENT_DATA_HASH_LENGTH];
+    let touches = device.transport_mut().emulator.touches;
+    for user_presence in [true, false] {
+        let request = GetAssertion {
+            rp_id: RP_ID,
+            credential_id: &created.credential_id,
+            client_data_hash: Some(&hash),
+            user_presence,
+            verification: Verification::Presence,
+            hmac_secret: None,
+        };
+        let assertion =
+            credential::get_assertion(&mut device, &request, deadline(), &mut NoObserver).unwrap();
+        assert_eq!(assertion.user_present(), user_presence);
+        assert!(assertion.hmac_secret_output.is_none());
+        let mut signed = assertion.authenticator_data.clone();
+        signed.extend_from_slice(&hash);
+        let signature = Signature::from_slice(&assertion.signature).unwrap();
+        key.verify_strict(&signed, &signature).unwrap();
+    }
+    assert_eq!(device.transport_mut().emulator.touches, touches + 1);
 }
