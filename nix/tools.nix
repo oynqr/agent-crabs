@@ -112,7 +112,12 @@ let
       ]
       ''
         files() {
-          git ls-files -z --cached --others --exclude-standard -- "$@"
+          git ls-files -z --cached --others --exclude-standard -- "$@" |
+            while IFS= read -r -d "" file; do
+              if [ -f "$file" ]; then
+                printf '%s\0' "$file"
+              fi
+            done
         }
         files '*.nix' | xargs -0 -r nixfmt
         files '*.rs' | xargs -0 -r rustfmt --edition 2024

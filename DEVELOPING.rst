@@ -44,8 +44,9 @@ the directory when it stops:
 The ``duplicates`` check fails if two versions of a dependency are in the
 dependency tree. Only the exceptions in ``duplicateExceptions`` of
 ``flake.nix`` are permitted. Each exception gives the dependency chain that
-forces the second version. The check compares compatible versions: the
-major version, or the minor version for ``0.x`` versions.
+forces the second version. The check compares compatible versions in the
+same way as Cargo: ``1.x`` and ``1.y`` are one version, ``0.1.x`` and
+``0.1.y`` are one version, but ``0.0.1`` and ``0.0.2`` are two versions.
 
 Safety rules
 ------------
@@ -53,7 +54,10 @@ Safety rules
 Cargo forbids unsafe Rust code in all targets of this package. The
 ``repository-rules`` check reads all files that Git knows. It finds files
 that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,
-comments and characters that are not ASCII. The ``toolchain`` check makes
+comments and characters that are not ASCII. In Nix strings, a ``#`` after
+a space, a tab, a new line or one of ``;&|()`` is a comment. Put input data
+and binary test files in ``tests/data`` or ``benches/data``. The check does
+not examine the contents of these directories. The ``toolchain`` check makes
 sure that Cargo, rustc, Clippy and rustfmt have the version in
 ``rustVersion`` of ``flake.nix``.
 

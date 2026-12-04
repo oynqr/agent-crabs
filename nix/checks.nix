@@ -139,11 +139,11 @@ let
           find . -name '*.nix' -exec nixfmt --check {} +
           statix check .
           find . -name '*.nix' -exec deadnix --fail {} +
-          taplo fmt --check Cargo.toml .cargo/config.toml
-          prettier --check .github/dependabot.yml .github/workflows/*.yml
+          find . -name '*.toml' -exec taplo fmt --check {} +
+          find . -name '*.yml' -exec prettier --check {} +
           actionlint .github/workflows/*.yml
-          ruff format --check --no-cache nix
-          ruff check --no-cache nix
+          find . -name '*.py' -exec ruff format --check --no-cache {} +
+          find . -name '*.py' -exec ruff check --no-cache {} +
           touch "$out"
         '';
 
@@ -216,11 +216,20 @@ let
       inherit (project) benchArtifacts benches;
     };
 
+  jobserverSettings = [
+    "dontUseJobserver"
+    "jobserverPath"
+    "jobserverHoldToken"
+  ];
+
   withoutJobserver = lib.attrNames (
     lib.filterAttrs (
       _: derivation:
       !(lib.elem jobserver (derivation.nativeBuildInputs or [ ]))
-      || (derivation.dontUseJobserver or false)
+      || lib.any (
+        value: builtins.isString value && lib.any (name: lib.hasInfix name value) jobserverSettings
+      ) (lib.attrValues derivation.drvAttrs)
+      || lib.any (name: derivation.drvAttrs ? ${name}) jobserverSettings
     ) ownDerivations
   );
 in

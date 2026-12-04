@@ -4,8 +4,12 @@ import sys
 
 
 def compatible_version(version):
-    major, minor, _ = version.lstrip("v").split("+")[0].split("-")[0].split(".", 2)
-    return major if major != "0" else f"0.{minor}"
+    major, minor, patch = version.lstrip("v").split("+")[0].split("-")[0].split(".", 2)
+    if major != "0":
+        return major
+    if minor != "0":
+        return f"0.{minor}"
+    return f"0.0.{patch}"
 
 
 def main():
@@ -20,6 +24,11 @@ def main():
     expected = {
         name: set(exception["versions"]) for name, exception in exceptions.items()
     }
+    for name, exception in exceptions.items():
+        chain = exception.get("chain")
+        if not isinstance(chain, str) or not chain.strip():
+            print(f"{name}: the exception must give the dependency chain")
+            sys.exit(1)
     if found == expected:
         return
     for name in sorted(found.keys() | expected.keys()):
