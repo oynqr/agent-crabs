@@ -8,4 +8,4 @@ pub mod scripted;
 mod tests;
 
 pub use protocol::{Answer, BrokerMessage, DaemonMessage, Prompt, PromptKind, Purpose};
-pub use registry::{BrokerRegistry, PendingPrompt, RegisterError};
+pub use registry::{BrokerRegistry, DeadlineReader, PendingPrompt, RegisterError};

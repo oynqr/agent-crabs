@@ -2,6 +2,8 @@ use std::fmt::{self, Write as _};
 use std::io::{self, Write as _};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use crate::keyfile::is_hidden;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Error = 3,
@@ -43,11 +45,8 @@ struct Sanitizer<'a>(&'a mut String);
 impl fmt::Write for Sanitizer<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         for character in text.chars() {
-            self.0.push(if character.is_control() {
-                '?'
-            } else {
-                character
-            });
+            self.0
+                .push(if is_hidden(character) { '?' } else { character });
         }
         Ok(())
     }

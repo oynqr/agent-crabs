@@ -147,7 +147,8 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     let owner = owner(&listeners)?;
     let state = state_directory(options)?;
     let credentials = env::var_os(CREDENTIALS_DIRECTORY_VARIABLE).map(PathBuf::from);
-    let (salt_secret, source) = salt::load(credentials.as_deref(), &state)
+    let has_declared_keys = credentials.as_deref().is_some_and(keys::has_declared_keys);
+    let (salt_secret, source) = salt::load(credentials.as_deref(), &state, !has_declared_keys)
         .map_err(failed("the salt secret is not usable"))?;
     report_salt_source(source, &state);
     let (keys, problems) = keys::load(credentials.as_deref(), &state, &salt_secret.id());

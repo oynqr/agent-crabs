@@ -1,9 +1,15 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io;
+use std::net::Shutdown;
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,9 +20,12 @@ use super::peer::{Peer, SocketKind, is_permitted};
 use crate::agent::message::FAILURE_REPLY;
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
-use crate::prompt::BrokerRegistry;
+use crate::prompt::{BrokerRegistry, DeadlineReader};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
+pub const EVICTION_MARGIN: usize = 16;
+pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAXIMUM_PENDING_BROKERS: usize = 4;
 pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -54,6 +63,69 @@ pub struct Daemon {
     signer: Box<dyn Signer>,
     connections: Arc<AtomicUsize>,
     pending_brokers: Arc<AtomicUsize>,
+    table: ConnectionTable,
+}
+
+struct Activity {
+    stream: UnixStream,
+    idle_since: Option<Instant>,
+}
+
+#[derive(Default)]
+struct ConnectionTable {
+    next_id: AtomicU64,
+    entries: Mutex<HashMap<u64, Activity>>,
+}
+
+impl ConnectionTable {
+    fn entries(&self) -> MutexGuard<'_, HashMap<u64, Activity>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn insert(&self, stream: &UnixStream) -> io::Result<u64> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let activity = Activity {
+            stream: stream.try_clone()?,
+            idle_since: Some(Instant::now()),
+        };
+        self.entries().insert(id, activity);
+        Ok(id)
+    }
+
+    fn set_idle(&self, id: u64, idle: bool) {
+        if let Some(activity) = self.entries().get_mut(&id) {
+            activity.idle_since = idle.then(Instant::now);
+        }
+    }
+
+    fn remove(&self, id: u64) {
+        self.entries().remove(&id);
+    }
+
+    fn evict_oldest_idle(&self) -> bool {
+        let mut entries = self.entries();
+        let oldest = entries
+            .iter_mut()
+            .filter_map(|(_, activity)| activity.idle_since.map(|since| (since, activity)))
+            .min_by_key(|(since, _)| *since);
+        let Some((_, activity)) = oldest else {
+            return false;
+        };
+        activity.idle_since = None;
+        let _ = activity.stream.shutdown(Shutdown::Both);
+        true
+    }
+}
+
+fn wait_readable(stream: &UnixStream) -> bool {
+    loop {
+        let mut descriptors = [PollFd::new(stream, PollFlags::IN)];
+        match poll(&mut descriptors, None) {
+            Ok(_) => return true,
+            Err(Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 struct Slot(Arc<AtomicUsize>);
@@ -66,6 +138,10 @@ impl Slot {
             })
             .ok()
             .map(|_| Self(Arc::clone(counter)))
+    }
+
+    fn take_after_eviction(counter: &Arc<AtomicUsize>) -> Option<Self> {
+        Self::take(counter, MAXIMUM_CONNECTIONS + EVICTION_MARGIN)
     }
 }
 
@@ -89,6 +165,7 @@ impl Daemon {
             signer,
             connections: Arc::new(AtomicUsize::new(0)),
             pending_brokers: Arc::new(AtomicUsize::new(0)),
+            table: ConnectionTable::default(),
         })
     }
 
@@ -151,8 +228,25 @@ impl Daemon {
         Some(sign_response(&signature))
     }
 
-    fn serve(&self, mut stream: UnixStream, peer: Peer) {
-        while let Ok(Some(message)) = read_message(&mut stream) {
+    fn serve(&self, mut stream: UnixStream, peer: Peer, id: u64) {
+        if stream
+            .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            self.table.set_idle(id, true);
+            if !wait_readable(&stream) {
+                break;
+            }
+            self.table.set_idle(id, false);
+            let Ok(Some(message)) = read_message(&mut DeadlineReader {
+                stream: &stream,
+                deadline: Instant::now() + FRAME_TIMEOUT,
+            }) else {
+                break;
+            };
             let reply = self.dispatch(&message, peer, Some(stream.as_fd()));
             if write_reply(&mut stream, &reply).is_err() {
                 break;
@@ -175,21 +269,36 @@ impl Daemon {
             ));
             return;
         }
-        let Some(slot) = Slot::take(&self.connections, MAXIMUM_CONNECTIONS) else {
+        let slot = Slot::take(&self.connections, MAXIMUM_CONNECTIONS).or_else(|| {
+            self.table
+                .evict_oldest_idle()
+                .then(|| Slot::take_after_eviction(&self.connections))
+                .flatten()
+        });
+        let Some(slot) = slot else {
             log::warning(format_args!(
                 "refused the agent connection of process {}: too many connections",
                 peer.pid
             ));
             return;
         };
+        let id = match self.table.insert(&stream) {
+            Ok(id) => id,
+            Err(error) => {
+                log::warning(format_args!("a client connection is not usable: {error}"));
+                return;
+            }
+        };
         let daemon = Arc::clone(self);
         let spawned = thread::Builder::new()
             .name("agent-client".into())
             .spawn(move || {
                 let _slot = slot;
-                daemon.serve(stream, peer);
+                daemon.serve(stream, peer, id);
+                daemon.table.remove(id);
             });
         if let Err(error) = spawned {
+            self.table.remove(id);
             log::error(format_args!("no thread for a client: {error}"));
         }
     }

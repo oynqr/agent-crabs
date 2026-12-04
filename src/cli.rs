@@ -45,12 +45,13 @@ pub enum Command {
     Daemon(DaemonOptions),
 }
 
-fn parse_daemon(parser: &mut lexopt::Parser) -> Result<DaemonOptions, lexopt::Error> {
+fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, lexopt::Error> {
     use lexopt::prelude::*;
 
     let mut options = DaemonOptions::default();
     while let Some(argument) = parser.next()? {
         match argument {
+            Short('h') | Long("help") => return Ok(None),
             Long("agent-socket") => options.agent_socket = Some(parser.value()?.into()),
             Long("prompt-socket") => options.prompt_socket = Some(parser.value()?.into()),
             Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
@@ -65,7 +66,7 @@ fn parse_daemon(parser: &mut lexopt::Parser) -> Result<DaemonOptions, lexopt::Er
             _ => return Err(argument.unexpected()),
         }
     }
-    Ok(options)
+    Ok(Some(options))
 }
 
 pub fn parse<I>(arguments: I) -> Result<Command, lexopt::Error>
@@ -85,7 +86,10 @@ where
         Value(value) => match value.string()?.as_str() {
             "help" => Command::Help,
             "version" => Command::Version,
-            "daemon" => return parse_daemon(&mut parser).map(Command::Daemon),
+            "daemon" => {
+                return parse_daemon(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::Daemon));
+            }
             unknown => return Err(format!("unknown command \"{unknown}\"").into()),
         },
         _ => return Err(argument.unexpected()),
@@ -190,6 +194,7 @@ mod tests {
         assert!(parse(["daemon", "--touch-timeout", "soon"]).is_err());
         assert!(parse(["daemon", "--agent-socket"]).is_err());
         assert!(parse(["daemon", "extra"]).is_err());
+        assert_eq!(parse(["daemon", "--help"]).unwrap(), Command::Help);
     }
 
     #[test]

@@ -11,12 +11,14 @@ use listenfd::ListenFd;
 pub const AGENT_SOCKET_NAME: &str = "agent";
 pub const PROMPT_SOCKET_NAME: &str = "prompt";
 pub const NAMES_VARIABLE: &str = "LISTEN_FDNAMES";
+pub const PID_VARIABLE: &str = "LISTEN_PID";
 const NAME_SEPARATOR: char = ':';
 const PRIVATE_SOCKET_MODE: u32 = 0o600;
 
 #[derive(Debug)]
 pub enum ActivationError {
     NoNames,
+    OtherProcess,
     Names(String),
     MissingSocket(&'static str),
     Io(io::Error),
@@ -28,6 +30,10 @@ impl fmt::Display for ActivationError {
             Self::NoNames => write!(
                 formatter,
                 "systemd did not give socket names in {NAMES_VARIABLE}"
+            ),
+            Self::OtherProcess => write!(
+                formatter,
+                "the sockets in {PID_VARIABLE} are for another process"
             ),
             Self::Names(names) => write!(
                 formatter,
@@ -94,6 +100,10 @@ fn take(
 }
 
 pub fn from_environment() -> Result<Listeners, ActivationError> {
+    let pid = env::var(PID_VARIABLE).map_err(|_| ActivationError::OtherProcess)?;
+    if pid.parse::<u32>().ok() != Some(std::process::id()) {
+        return Err(ActivationError::OtherProcess);
+    }
     let names = env::var(NAMES_VARIABLE).map_err(|_| ActivationError::NoNames)?;
     let indices = socket_indices(&names)?;
     let mut descriptors = ListenFd::from_env();

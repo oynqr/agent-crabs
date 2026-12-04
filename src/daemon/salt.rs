@@ -5,6 +5,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
+use super::keys::require_regular_file;
 use crate::keyfile::{SECRET_LENGTH, SaltSecret};
 use crate::storage::write_atomically;
 
@@ -19,6 +20,11 @@ pub enum SaltSource {
 }
 
 fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
+    match require_regular_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -45,7 +51,11 @@ fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
     Ok(Some(SaltSecret::from_bytes(&bytes)))
 }
 
-pub fn load(credentials: Option<&Path>, state: &Path) -> io::Result<(SaltSecret, SaltSource)> {
+pub fn load(
+    credentials: Option<&Path>,
+    state: &Path,
+    may_generate: bool,
+) -> io::Result<(SaltSecret, SaltSource)> {
     if let Some(credentials) = credentials
         && let Some(secret) = read_secret(&credentials.join(SALT_SECRET_NAME))?
     {
@@ -54,6 +64,12 @@ pub fn load(credentials: Option<&Path>, state: &Path) -> io::Result<(SaltSecret,
     let stored = state.join(SALT_SECRET_NAME);
     if let Some(secret) = read_secret(&stored)? {
         return Ok((secret, SaltSource::Stored));
+    }
+    if !may_generate {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "there are declared keys but no salt secret; declare the salt secret of these keys",
+        ));
     }
     let secret = SaltSecret::generate().map_err(|error| io::Error::other(error.to_string()))?;
     write_atomically(state, SALT_SECRET_NAME, secret.as_bytes())?;

@@ -71,7 +71,19 @@ impl KeyStore {
     }
 }
 
+pub fn require_regular_file(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path is not a regular file",
+        ))
+    }
+}
+
 fn read_bounded(path: &Path) -> io::Result<String> {
+    require_regular_file(path)?;
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -152,6 +164,14 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
             "the file has a plaintext private key; use \"agent-crabs import\" to encrypt it".into(),
         ),
     }
+}
+
+pub fn has_declared_keys(credentials: &Path) -> bool {
+    sorted_entries(credentials).is_ok_and(|entries| {
+        entries.iter().any(|(name, _)| {
+            name.starts_with(DECLARED_KEY_PREFIX) || name.starts_with(DECLARED_SK_KEY_PREFIX)
+        })
+    })
 }
 
 fn is_ignored(name: &str) -> bool {

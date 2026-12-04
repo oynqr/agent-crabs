@@ -158,8 +158,11 @@ fn the_first_path_of_a_list_is_used() {
 #[test]
 fn journal_lines_have_a_priority_and_no_control_characters() {
     assert_eq!(
-        journal_line(Level::Warning, format_args!("key {}", "a\nb\x1b[1m")),
-        "<4>key a?b?[1m\n"
+        journal_line(
+            Level::Warning,
+            format_args!("key {}", "a\nb\x1b[1m\u{202e}c")
+        ),
+        "<4>key a?b?[1m?c\n"
     );
     assert_eq!(Level::from_name("debug"), Some(Level::Debug));
     assert_eq!(Level::from_name("loud"), None);
@@ -169,21 +172,21 @@ fn journal_lines_have_a_priority_and_no_control_characters() {
 fn the_salt_secret_is_generated_once_and_then_read() {
     let directory = Directory::new();
     let state = directory.subdirectory("state");
-    let (generated, source) = salt::load(None, &state).unwrap();
+    let (generated, source) = salt::load(None, &state, true).unwrap();
     assert_eq!(source, SaltSource::Generated);
     let metadata = fs::metadata(state.join(SALT_SECRET_NAME)).unwrap();
     assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
     assert_eq!(metadata.len(), SECRET_LENGTH as u64);
-    let (stored, source) = salt::load(None, &state).unwrap();
+    let (stored, source) = salt::load(None, &state, true).unwrap();
     assert_eq!(source, SaltSource::Stored);
     assert_eq!(stored.as_bytes(), generated.as_bytes());
 
     let credentials = directory.subdirectory("credentials");
-    let (stored_again, source) = salt::load(Some(&credentials), &state).unwrap();
+    let (stored_again, source) = salt::load(Some(&credentials), &state, true).unwrap();
     assert_eq!(source, SaltSource::Stored);
     assert_eq!(stored_again.as_bytes(), generated.as_bytes());
     fs::write(credentials.join(SALT_SECRET_NAME), SALT).unwrap();
-    let (declared, source) = salt::load(Some(&credentials), &state).unwrap();
+    let (declared, source) = salt::load(Some(&credentials), &state, true).unwrap();
     assert_eq!(source, SaltSource::Declared);
     assert_eq!(declared.as_bytes(), &SALT);
 }
@@ -193,10 +196,45 @@ fn a_salt_secret_of_the_wrong_length_is_an_error() {
     let directory = Directory::new();
     let state = directory.subdirectory("state");
     fs::write(state.join(SALT_SECRET_NAME), &SALT[1..]).unwrap();
-    assert!(salt::load(None, &state).is_err());
+    assert!(salt::load(None, &state, true).is_err());
     fs::remove_file(state.join(SALT_SECRET_NAME)).unwrap();
     fs::create_dir(state.join(SALT_SECRET_NAME)).unwrap();
-    assert!(salt::load(None, &state).is_err());
+    assert!(salt::load(None, &state, true).is_err());
+    fs::remove_dir(state.join(SALT_SECRET_NAME)).unwrap();
+    std::os::unix::fs::symlink(directory.path("elsewhere"), state.join(SALT_SECRET_NAME)).unwrap();
+    fs::write(directory.path("elsewhere"), SALT).unwrap();
+    assert!(salt::load(None, &state, true).is_err());
+}
+
+#[test]
+fn no_salt_secret_is_made_for_declared_keys() {
+    let directory = Directory::new();
+    let state = directory.subdirectory("state");
+    assert!(salt::load(None, &state, false).is_err());
+    assert!(!state.join(SALT_SECRET_NAME).exists());
+}
+
+#[test]
+fn fifos_and_links_are_not_read_as_keys() {
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let directory = Directory::new();
+    let state = directory.subdirectory("state");
+    let key_directory = directory.subdirectory("state/keys");
+    let status = std::process::Command::new("mkfifo")
+        .arg(key_directory.join("fifo.key"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let target = directory.path("target.key");
+    write_key(
+        &directory.0,
+        "target.key",
+        &key_file(&salt_secret, 1, "linked"),
+    );
+    std::os::unix::fs::symlink(&target, key_directory.join("link.key")).unwrap();
+    let (store, problems) = keys::load(None, &state, &salt_secret.id());
+    assert_eq!(store.keys().len(), 0);
+    assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
 fn write_key(directory: &Path, name: &str, file: &KeyFile) {

@@ -1,6 +1,7 @@
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -177,4 +178,141 @@ fn the_daemon_makes_a_salt_secret_and_needs_both_sockets() {
             .unwrap()
             .contains("--prompt-socket")
     );
+}
+
+const MAXIMUM_CONNECTIONS: usize = 128;
+const REQUEST_IDENTITIES: [u8; 5] = [0, 0, 0, 1, 11];
+const IDENTITIES_ANSWER: u8 = 12;
+
+fn wait_for_socket(socket: &Path) {
+    let deadline = Instant::now() + START_TIMEOUT;
+    while !socket.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon did not make its socket"
+        );
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn activate(directory: &Directory, state: &Path, sockets: &[(&str, &str)]) -> Command {
+    let mut command = Command::new("systemd-socket-activate");
+    let names: Vec<&str> = sockets.iter().map(|(name, _)| *name).collect();
+    for (_, file) in sockets {
+        command.arg("--listen").arg(directory.path(file));
+    }
+    command
+        .arg(format!("--fdname={}", names.join(":")))
+        .arg(format!("--setenv=STATE_DIRECTORY={}", state.display()))
+        .args([EXECUTABLE, "daemon", "--log-level", "debug"])
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn activated_sockets_are_found_by_their_names() {
+    let directory = Directory::new("activate");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let child = activate(
+        &directory,
+        &state,
+        &[("prompt", "prompt.sock"), ("agent", "agent.sock")],
+    )
+    .spawn()
+    .expect("systemd-socket-activate must be in PATH");
+    let _daemon = Daemon(child);
+    let listed = wait_for_listing(&directory.path("agent.sock"));
+    assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+    assert!(state.join("salt-secret").exists());
+    let mut prompt = UnixStream::connect(directory.path("prompt.sock")).unwrap();
+    prompt.set_read_timeout(Some(START_TIMEOUT)).unwrap();
+    prompt.write_all(&REQUEST_IDENTITIES).unwrap();
+    let mut answer = Vec::new();
+    let _ = prompt.read_to_end(&mut answer);
+    assert_ne!(answer.get(4), Some(&IDENTITIES_ANSWER));
+}
+
+#[test]
+fn extra_activated_sockets_are_refused() {
+    let directory = Directory::new("extra");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let child = activate(
+        &directory,
+        &state,
+        &[
+            ("agent", "agent.sock"),
+            ("prompt", "prompt.sock"),
+            ("extra", "extra.sock"),
+        ],
+    )
+    .spawn()
+    .expect("systemd-socket-activate must be in PATH");
+    let socket = directory.path("agent.sock");
+    wait_for_socket(&socket);
+    let _trigger = UnixStream::connect(&socket).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr).unwrap().contains("extra"),
+        "the error must name the sockets"
+    );
+}
+
+#[test]
+fn sockets_for_another_process_are_refused() {
+    let directory = Directory::new("pid");
+    let output = Command::new(EXECUTABLE)
+        .args(["daemon", "--state-directory"])
+        .arg(directory.path("state"))
+        .env("LISTEN_PID", "1")
+        .env("LISTEN_FDS", "2")
+        .env("LISTEN_FDNAMES", "agent:prompt")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("another process")
+    );
+}
+
+#[test]
+fn the_daemon_cannot_be_inspected_by_other_processes() {
+    let directory = Directory::new("dumpable");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let daemon = start(&directory, &state);
+    wait_for_socket(&directory.path("agent.sock"));
+    let environment = fs::read(format!("/proc/{}/environ", daemon.0.id()));
+    assert_eq!(
+        environment.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::PermissionDenied)
+    );
+}
+
+#[test]
+fn idle_connections_do_not_lock_out_new_clients() {
+    let directory = Directory::new("idle");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let _daemon = start(&directory, &state);
+    let socket = directory.path("agent.sock");
+    wait_for_socket(&socket);
+    let idle: Vec<UnixStream> = (0..MAXIMUM_CONNECTIONS + 8)
+        .map(|_| UnixStream::connect(&socket).unwrap())
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+    let mut client = UnixStream::connect(&socket).unwrap();
+    client.set_read_timeout(Some(START_TIMEOUT)).unwrap();
+    client.write_all(&REQUEST_IDENTITIES).unwrap();
+    let mut answer = [0; 9];
+    client.read_exact(&mut answer).unwrap();
+    assert_eq!(answer[4], IDENTITIES_ANSWER);
+    drop(idle);
 }

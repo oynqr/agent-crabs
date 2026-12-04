@@ -61,15 +61,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn remaining(deadline: Instant) -> Option<Duration> {
+pub fn remaining(deadline: Instant) -> Option<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
 }
 
-struct DeadlineReader<'a> {
-    stream: &'a UnixStream,
-    deadline: Instant,
+pub struct DeadlineReader<'a> {
+    pub stream: &'a UnixStream,
+    pub deadline: Instant,
 }
 
 impl Read for DeadlineReader<'_> {

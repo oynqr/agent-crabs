@@ -336,7 +336,7 @@ const HIDDEN_CHARACTERS: [(char, char); 10] = [
     ('\u{e0020}', '\u{e007f}'),
 ];
 
-fn is_hidden(character: char) -> bool {
+pub fn is_hidden(character: char) -> bool {
     character.is_control()
         || HIDDEN_CHARACTERS
             .iter()
