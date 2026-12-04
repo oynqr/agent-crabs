@@ -493,3 +493,48 @@ fn signatures_use_the_given_hash_and_can_skip_the_touch() {
     }
     assert_eq!(device.transport_mut().emulator.touches, touches + 1);
 }
+
+#[test]
+fn one_key_agreement_serves_the_token_and_the_hmac_secret() {
+    for protocol in [PinProtocol::One, PinProtocol::Two] {
+        let mut device = open(protocol_config(protocol));
+        pin::set_pin(&mut device, protocol, PIN, deadline()).unwrap();
+        let pin_token = token(&mut device, protocol).unwrap();
+        let created = enroll(
+            &mut device,
+            Verification::Token(&pin_token),
+            CRED_PROTECT_UV_REQUIRED,
+            &[],
+        )
+        .unwrap();
+        let id = created.credential_id;
+        let expected = assert_with(
+            &mut device,
+            protocol,
+            &id,
+            Verification::Token(&pin_token),
+            &SALT,
+        )
+        .unwrap();
+        let agreement = pin::key_agreement(&mut device, protocol, deadline()).unwrap();
+        let permissions = Permissions {
+            permissions: PERMISSION_GET_ASSERTION,
+            rp_id: RP_ID,
+        };
+        let shared_token =
+            pin::pin_token_with(&mut device, &agreement, PIN, Some(permissions), deadline())
+                .unwrap();
+        let request = GetAssertion {
+            rp_id: RP_ID,
+            credential_id: &id,
+            client_data_hash: None,
+            user_presence: true,
+            verification: Verification::Token(&shared_token),
+            hmac_secret: Some((&agreement, &SALT)),
+        };
+        let assertion =
+            credential::get_assertion(&mut device, &request, deadline(), &mut NoObserver).unwrap();
+        assert!(assertion.user_verified());
+        assert_eq!(assertion.hmac_secret_output, expected.hmac_secret_output);
+    }
+}

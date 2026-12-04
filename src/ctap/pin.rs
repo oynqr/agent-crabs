@@ -445,6 +445,17 @@ pub fn pin_token<T: Transport>(
     deadline: Instant,
 ) -> Result<PinToken, CtapError> {
     let agreement = key_agreement(device, protocol, deadline)?;
+    pin_token_with(device, &agreement, pin, permissions, deadline)
+}
+
+pub fn pin_token_with<T: Transport>(
+    device: &mut Device<T>,
+    agreement: &KeyAgreement,
+    pin: &[u8],
+    permissions: Option<Permissions<'_>>,
+    deadline: Instant,
+) -> Result<PinToken, CtapError> {
+    let protocol = agreement.shared_secret.protocol();
     let pin_hash_encrypted = agreement.shared_secret.encrypt(&pin_hash(pin)[..])?;
     let subcommand = if permissions.is_some() {
         SUBCOMMAND_GET_PIN_TOKEN_WITH_PERMISSIONS
@@ -472,7 +483,7 @@ pub fn pin_token<T: Transport>(
     }
     read_token(
         client_pin(device, parameters, deadline)?.as_ref(),
-        &agreement,
+        agreement,
     )
 }
 
@@ -483,6 +494,16 @@ pub fn uv_token<T: Transport>(
     deadline: Instant,
 ) -> Result<PinToken, CtapError> {
     let agreement = key_agreement(device, protocol, deadline)?;
+    uv_token_with(device, &agreement, permissions, deadline)
+}
+
+pub fn uv_token_with<T: Transport>(
+    device: &mut Device<T>,
+    agreement: &KeyAgreement,
+    permissions: Permissions<'_>,
+    deadline: Instant,
+) -> Result<PinToken, CtapError> {
+    let protocol = agreement.shared_secret.protocol();
     let mut parameters = base_parameters(protocol, SUBCOMMAND_GET_UV_TOKEN);
     parameters.push((
         Value::Unsigned(PARAMETER_KEY_AGREEMENT),
@@ -498,7 +519,7 @@ pub fn uv_token<T: Transport>(
     ));
     read_token(
         client_pin(device, parameters, deadline)?.as_ref(),
-        &agreement,
+        agreement,
     )
 }
 

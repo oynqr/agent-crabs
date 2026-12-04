@@ -66,6 +66,33 @@ fn hmac_secret(
     HmacSecretOutput::from_bytes(&assertion.hmac_secret_output.unwrap())
 }
 
+fn shared_hmac_secret(
+    device: &mut Device<HidrawTransport>,
+    protocol: PinProtocol,
+    credential_id: &[u8],
+    salt: &[u8; HMAC_SECRET_LENGTH],
+) -> HmacSecretOutput {
+    let agreement = pin::key_agreement(device, protocol, deadline()).unwrap();
+    let permissions = Permissions {
+        permissions: PERMISSION_GET_ASSERTION,
+        rp_id: keyfile::RP_ID,
+    };
+    let pin_token =
+        pin::pin_token_with(device, &agreement, PIN, Some(permissions), deadline()).unwrap();
+    let request = GetAssertion {
+        rp_id: keyfile::RP_ID,
+        credential_id,
+        client_data_hash: None,
+        user_presence: true,
+        verification: Verification::Token(&pin_token),
+        hmac_secret: Some((&agreement, salt)),
+    };
+    let assertion =
+        credential::get_assertion(device, &request, deadline(), &mut NoObserver).unwrap();
+    assert!(assertion.user_verified());
+    HmacSecretOutput::from_bytes(&assertion.hmac_secret_output.unwrap())
+}
+
 #[test]
 #[ignore = "needs a FIDO2 security key, run in the vm-ctap check"]
 fn a_real_security_key_protects_a_key_file() {
@@ -144,6 +171,9 @@ fn a_real_security_key_protects_a_key_file() {
     let salt = file.salt(&salt_secret, 0).unwrap();
     let output = hmac_secret(&mut device, protocol, &credential_id, salt.as_bytes());
     let decrypted = file.decrypt(0, &output).unwrap();
+    assert_eq!(decrypted.as_bytes(), seed.as_bytes());
+    let shared = shared_hmac_secret(&mut device, protocol, &credential_id, salt.as_bytes());
+    let decrypted = file.decrypt(0, &shared).unwrap();
     assert_eq!(decrypted.as_bytes(), seed.as_bytes());
 
     let hash = [5; credential::CLIENT_DATA_HASH_LENGTH];

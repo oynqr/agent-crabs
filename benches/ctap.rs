@@ -98,6 +98,60 @@ fn assertions(criterion: &mut Criterion) {
             )
         });
     });
+    let unlock_permissions = Permissions {
+        permissions: PERMISSION_GET_ASSERTION,
+        rp_id: RP_ID,
+    };
+    criterion.bench_function("ctap/unlock_with_two_agreements", |bench| {
+        bench.iter(|| {
+            let unlock_token = pin::pin_token(
+                &mut device,
+                protocol,
+                PIN,
+                Some(unlock_permissions),
+                deadline(),
+            )
+            .unwrap();
+            let agreement = pin::key_agreement(&mut device, protocol, deadline()).unwrap();
+            let request = GetAssertion {
+                rp_id: RP_ID,
+                credential_id: &created.credential_id,
+                client_data_hash: None,
+                user_presence: true,
+                verification: Verification::Token(&unlock_token),
+                hmac_secret: Some((&agreement, &SALT)),
+            };
+            black_box(
+                credential::get_assertion(&mut device, &request, deadline(), &mut NoObserver)
+                    .unwrap(),
+            )
+        });
+    });
+    criterion.bench_function("ctap/unlock_with_one_agreement", |bench| {
+        bench.iter(|| {
+            let agreement = pin::key_agreement(&mut device, protocol, deadline()).unwrap();
+            let unlock_token = pin::pin_token_with(
+                &mut device,
+                &agreement,
+                PIN,
+                Some(unlock_permissions),
+                deadline(),
+            )
+            .unwrap();
+            let request = GetAssertion {
+                rp_id: RP_ID,
+                credential_id: &created.credential_id,
+                client_data_hash: None,
+                user_presence: true,
+                verification: Verification::Token(&unlock_token),
+                hmac_secret: Some((&agreement, &SALT)),
+            };
+            black_box(
+                credential::get_assertion(&mut device, &request, deadline(), &mut NoObserver)
+                    .unwrap(),
+            )
+        });
+    });
 }
 
 criterion_group!(benches, framing, encoding, assertions);
