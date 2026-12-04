@@ -169,7 +169,6 @@ impl fmt::Debug for SaltSecret {
     }
 }
 
-#[derive(PartialEq, Eq)]
 pub struct HmacSecretSalt(Box<[u8; SECRET_LENGTH]>);
 
 impl HmacSecretSalt {
@@ -212,23 +211,33 @@ impl fmt::Debug for HmacSecretOutput {
     }
 }
 
-pub struct Dek(Box<[u8; DEK_LENGTH]>);
+pub struct Dek {
+    key: Box<[u8; DEK_LENGTH]>,
+    file_id: [u8; FILE_ID_LENGTH],
+}
 
 impl Dek {
-    fn generate() -> Result<Self, KeyFileError> {
-        let mut dek = Self(Box::new([0; DEK_LENGTH]));
-        getrandom::fill(&mut dek.0[..]).map_err(|_| KeyFileError::Randomness)?;
+    fn empty(file_id: &[u8; FILE_ID_LENGTH]) -> Self {
+        Self {
+            key: Box::new([0; DEK_LENGTH]),
+            file_id: *file_id,
+        }
+    }
+
+    fn generate(file_id: &[u8; FILE_ID_LENGTH]) -> Result<Self, KeyFileError> {
+        let mut dek = Self::empty(file_id);
+        getrandom::fill(&mut dek.key[..]).map_err(|_| KeyFileError::Randomness)?;
         Ok(dek)
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new_from_slice(&self.0[..]).expect("the DEK has the key length")
+        XChaCha20Poly1305::new_from_slice(&self.key[..]).expect("the DEK has the key length")
     }
 }
 
 impl Drop for Dek {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.key.zeroize();
     }
 }
 
@@ -469,6 +478,9 @@ impl KeyFile {
 
     pub fn prepare_wrap(&self, salt_secret: &SaltSecret) -> Result<PendingWrap, KeyFileError> {
         self.check_salt_secret(salt_secret)?;
+        if self.wraps.len() >= MAXIMUM_WRAPS {
+            return Err(KeyFileError::TooManyWraps);
+        }
         prepare_wrap(salt_secret, &self.file_id)
     }
 
@@ -482,13 +494,13 @@ impl KeyFile {
             &wrap.nonce,
         );
         let (ciphertext, tag) = wrap.wrapped_dek.split_at(DEK_LENGTH);
-        let mut dek = Dek(Box::new([0; DEK_LENGTH]));
-        dek.0.copy_from_slice(ciphertext);
+        let mut dek = Dek::empty(&self.file_id);
+        dek.key.copy_from_slice(ciphertext);
         kek(output, &self.file_id, &wrap.credential.credential_id)
             .decrypt_inout_detached(
                 &XNonce::from(wrap.nonce),
                 &associated_data,
-                (&mut dek.0[..]).into(),
+                (&mut dek.key[..]).into(),
                 &Tag::try_from(tag).expect("the wrapped DEK has a tag"),
             )
             .map_err(|_| KeyFileError::DecryptionFailed)?;
@@ -527,13 +539,19 @@ impl KeyFile {
         &mut self,
         dek: &Dek,
         credential: Credential,
-        pending: &PendingWrap,
+        pending: PendingWrap,
         output: &HmacSecretOutput,
     ) -> Result<(), KeyFileError> {
+        let PendingWrap {
+            file_id,
+            salt_nonce,
+            salt,
+        } = pending;
+        drop(salt);
         if self.wraps.len() >= MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
         }
-        if pending.file_id != self.file_id {
+        if file_id != self.file_id || dek.file_id != self.file_id {
             return Err(KeyFileError::OtherFile);
         }
         credential.check()?;
@@ -549,19 +567,19 @@ impl KeyFile {
             &self.file_id,
             &self.public_key,
             &credential,
-            &pending.salt_nonce,
+            &salt_nonce,
             &nonce,
         );
         let mut wrapped_dek = [0; WRAPPED_DEK_LENGTH];
         let (ciphertext, tag) = wrapped_dek.split_at_mut(DEK_LENGTH);
-        ciphertext.copy_from_slice(&dek.0[..]);
+        ciphertext.copy_from_slice(&dek.key[..]);
         let computed_tag = kek(output, &self.file_id, &credential.credential_id)
             .encrypt_inout_detached(&XNonce::from(nonce), &associated_data, ciphertext.into())
             .expect("XChaCha20-Poly1305 encrypts a DEK");
         tag.copy_from_slice(&computed_tag);
         self.wraps.push(Wrap {
             credential,
-            salt_nonce: pending.salt_nonce,
+            salt_nonce,
             nonce,
             wrapped_dek,
         });
@@ -667,10 +685,11 @@ pub struct NewKeyFile {
 
 impl NewKeyFile {
     pub fn new(salt_secret: &SaltSecret) -> Result<Self, KeyFileError> {
+        let file_id = random()?;
         Ok(Self {
-            file_id: random()?,
+            file_id,
             salt_secret_id: salt_secret.id(),
-            dek: Dek::generate()?,
+            dek: Dek::generate(&file_id)?,
         })
     }
 
@@ -717,7 +736,7 @@ impl NewKeyFile {
             .expect("XChaCha20-Poly1305 encrypts a seed");
         tag.copy_from_slice(&computed_tag);
         for (credential, pending, output) in wraps {
-            file.add_wrap(&self.dek, credential, &pending, &output)?;
+            file.add_wrap(&self.dek, credential, pending, &output)?;
         }
         Ok(file)
     }
@@ -859,12 +878,15 @@ mod tests {
         let salt_secret = SaltSecret::generate().unwrap();
         let (_, file) = make_file(&salt_secret, &mut two_devices());
         assert_ne!(
-            file.salt(&salt_secret, 0).unwrap(),
-            file.salt(&salt_secret, 1).unwrap()
+            file.salt(&salt_secret, 0).unwrap().as_bytes(),
+            file.salt(&salt_secret, 1).unwrap().as_bytes()
         );
         let other = SaltSecret::from_bytes(&[0; SECRET_LENGTH]);
         let same_nonce = other.salt(&file.file_id, &file.wraps[0].salt_nonce);
-        assert_ne!(same_nonce, file.salt(&salt_secret, 0).unwrap());
+        assert_ne!(
+            same_nonce.as_bytes(),
+            file.salt(&salt_secret, 0).unwrap().as_bytes()
+        );
     }
 
     #[test]
@@ -936,13 +958,13 @@ mod tests {
         let (device, credential) = &mut devices[1];
         let pending = file.prepare_wrap(&salt_secret).unwrap();
         let output = device.hmac_secret(credential, &pending.salt).unwrap();
-        file.add_wrap(&dek, credential.clone(), &pending, &output)
+        file.add_wrap(&dek, credential.clone(), pending, &output)
             .unwrap();
         let decrypted = decrypt_with(&file, &salt_secret, 1, device).unwrap();
         assert_eq!(decrypted.as_bytes(), seed.as_bytes());
         let pending = file.prepare_wrap(&salt_secret).unwrap();
         assert_eq!(
-            file.add_wrap(&dek, credential.clone(), &pending, &output)
+            file.add_wrap(&dek, credential.clone(), pending, &output)
                 .unwrap_err(),
             KeyFileError::DuplicateCredential
         );
@@ -958,10 +980,19 @@ mod tests {
         let foreign = second.prepare_wrap(&salt_secret).unwrap();
         assert_eq!(
             first
-                .add_wrap(&dek, credential(b"new"), &foreign, &output)
+                .add_wrap(&dek, credential(b"new"), foreign, &output)
                 .unwrap_err(),
             KeyFileError::OtherFile
         );
+        let (other_dek, _) = unlock(&second, &salt_secret, &mut devices[0]);
+        let own = first.prepare_wrap(&salt_secret).unwrap();
+        assert_eq!(
+            first
+                .add_wrap(&other_dek, credential(b"new"), own, &output)
+                .unwrap_err(),
+            KeyFileError::OtherFile
+        );
+        assert_eq!(first.wraps.len(), 1);
         let seed = CompositeSeed::generate().unwrap();
         let new = NewKeyFile::new(&salt_secret).unwrap();
         let other = NewKeyFile::new(&salt_secret).unwrap();
@@ -1022,23 +1053,82 @@ mod tests {
         ] {
             let pending = file.prepare_wrap(&salt_secret).unwrap();
             assert_eq!(
-                file.add_wrap(&dek, credential, &pending, &output)
+                file.add_wrap(&dek, credential, pending, &output)
                     .unwrap_err(),
                 error
             );
         }
-        for number in 1..MAXIMUM_WRAPS {
+        for number in 1..MAXIMUM_WRAPS - 1 {
             let id = format!("extra {number}");
             let pending = file.prepare_wrap(&salt_secret).unwrap();
-            file.add_wrap(&dek, credential(id.as_bytes()), &pending, &output)
+            file.add_wrap(&dek, credential(id.as_bytes()), pending, &output)
                 .unwrap();
         }
-        let pending = file.prepare_wrap(&salt_secret).unwrap();
+        let spare = file.prepare_wrap(&salt_secret).unwrap();
+        let last = file.prepare_wrap(&salt_secret).unwrap();
+        file.add_wrap(&dek, credential(b"last"), last, &output)
+            .unwrap();
+        assert_eq!(file.wraps.len(), MAXIMUM_WRAPS);
         assert_eq!(
-            file.add_wrap(&dek, credential(b"one more"), &pending, &output)
+            file.prepare_wrap(&salt_secret).unwrap_err(),
+            KeyFileError::TooManyWraps
+        );
+        assert_eq!(
+            file.add_wrap(&dek, credential(b"one more"), spare, &output)
                 .unwrap_err(),
             KeyFileError::TooManyWraps
         );
+    }
+
+    fn wire_string(bytes: &[u8]) -> Vec<u8> {
+        let mut encoded = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+        encoded.extend_from_slice(bytes);
+        encoded
+    }
+
+    #[test]
+    fn associated_data_has_the_planned_layout() {
+        let seed = CompositeSeed::from_bytes(&[2; composite::SEED_LENGTH]);
+        let public_key = seed.public_key();
+        let file_id = [1; FILE_ID_LENGTH];
+        let credential = Credential {
+            rp_id: RP_ID.into(),
+            credential_id: b"cred".as_slice().into(),
+            flags: WrapFlags::new(true, true),
+            aaguid: [4; AAGUID_LENGTH],
+            label: "Key".into(),
+        };
+        let salt_nonce = [5; SALT_NONCE_LENGTH];
+        let nonce = [6; NONCE_LENGTH];
+        let mut expected = b"agent-crabs wrap v1".to_vec();
+        expected.extend_from_slice(&file_id);
+        expected.extend_from_slice(public_key.as_bytes());
+        expected.extend(wire_string(b"agent-crabs"));
+        expected.extend(wire_string(b"cred"));
+        expected.extend(wire_string(&salt_nonce));
+        expected.push(3);
+        expected.extend(wire_string(&[4; AAGUID_LENGTH]));
+        expected.extend(wire_string(b"Key"));
+        expected.extend(wire_string(&nonce));
+        assert_eq!(
+            Wrap::associated_data(&file_id, &public_key, &credential, &salt_nonce, &nonce),
+            expected
+        );
+        let file = KeyFile {
+            public_key: public_key.clone(),
+            comment: "user@host".into(),
+            file_id,
+            salt_secret_id: [7; SALT_SECRET_ID_LENGTH],
+            wraps: Vec::new(),
+            payload_nonce: [0; NONCE_LENGTH],
+            payload: [0; PAYLOAD_LENGTH],
+        };
+        let mut expected = b"agent-crabs payload v1".to_vec();
+        expected.extend_from_slice(&file_id);
+        expected.extend_from_slice(&[7; SALT_SECRET_ID_LENGTH]);
+        expected.extend_from_slice(public_key.as_bytes());
+        expected.extend(wire_string(b"user@host"));
+        assert_eq!(file.payload_associated_data(), expected);
     }
 
     #[test]
