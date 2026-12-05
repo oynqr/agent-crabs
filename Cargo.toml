@@ -139,6 +139,10 @@ harness = false
 name = "manage"
 harness = false
 
+[[bench]]
+name = "constraints"
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"

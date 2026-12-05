@@ -38,7 +38,38 @@ struct KnownHost {
     authority: bool,
 }
 
+struct KnownHostFields<'a> {
+    patterns: &'a str,
+    algorithm: &'a str,
+    encoded: &'a str,
+    authority: bool,
+}
+
+#[derive(Debug, Default)]
+struct KnownHosts {
+    names: Vec<String>,
+    keys: Vec<KnownHost>,
+    keys_of_names: Vec<Vec<usize>>,
+}
+
+impl KnownHosts {
+    fn keys_of(&self, name: &str) -> Vec<&KnownHost> {
+        let Some(index) = self.names.iter().position(|known| known == name) else {
+            return Vec::new();
+        };
+        self.keys_of_names[index]
+            .iter()
+            .map(|&key| &self.keys[key])
+            .collect()
+    }
+}
+
+#[cfg(test)]
 fn known_host(line: &str) -> Option<Result<KnownHost, &'static str>> {
+    known_host_fields(line).map(|fields| fields.and_then(|fields| known_host_key(&fields)))
+}
+
+fn known_host_fields(line: &str) -> Option<Result<KnownHostFields<'_>, &'static str>> {
     let line = line.trim_start_matches(FIELD_SEPARATORS);
     if line.is_empty() || line.starts_with(COMMENT_START) {
         return None;
@@ -64,18 +95,33 @@ fn known_host(line: &str) -> Option<Result<KnownHost, &'static str>> {
     let (Some(algorithm), Some(encoded)) = (fields.next(), fields.next()) else {
         return Some(Err("the line has no key"));
     };
+    Some(Ok(KnownHostFields {
+        patterns: hosts,
+        algorithm,
+        encoded,
+        authority,
+    }))
+}
+
+fn known_host_key(fields: &KnownHostFields<'_>) -> Result<KnownHost, &'static str> {
+    let KnownHostFields {
+        patterns,
+        algorithm,
+        encoded,
+        authority,
+    } = *fields;
     let Ok(blob) = Base64::decode_vec(encoded) else {
-        return Some(Err("the key is not valid Base64"));
+        return Err("the key is not valid Base64");
     };
     let algorithm = match algorithm {
         RSA_SHA256_ALGORITHM | RSA_SHA512_ALGORITHM => RSA_ALGORITHM,
         other => other,
     };
     if Reader::new(&blob).str() != Ok(algorithm) {
-        return Some(Err("the key type does not agree with the key data"));
+        return Err("the key type does not agree with the key data");
     }
     if hostkey::certificate_base(algorithm).is_some() {
-        return Some(Err("the key is a certificate"));
+        return Err("the key is a certificate");
     }
     let valid = if authority {
         hostkey::check_authority(&blob).is_ok()
@@ -83,20 +129,28 @@ fn known_host(line: &str) -> Option<Result<KnownHost, &'static str>> {
         HostKey::parse(&blob).is_ok()
     };
     if !valid {
-        return Some(Err("the key is not valid"));
+        return Err("the key is not valid");
     }
-    Some(Ok(KnownHost {
-        patterns: hosts.into(),
+    Ok(KnownHost {
+        patterns: patterns.into(),
         blob: blob.into_boxed_slice(),
         authority,
-    }))
+    })
 }
 
-fn known_hosts(credentials: &Path, problems: &mut Vec<String>) -> Vec<KnownHost> {
-    let mut found = Vec::new();
+fn known_hosts(credentials: &Path, names: Vec<String>, problems: &mut Vec<String>) -> KnownHosts {
+    let mut found = KnownHosts {
+        keys_of_names: vec![Vec::new(); names.len()],
+        names,
+        keys: Vec::new(),
+    };
+    if found.names.is_empty() {
+        return found;
+    }
     let Ok(entries) = keys::sorted_entries(credentials) else {
         return found;
     };
+    let mut matched = Vec::with_capacity(found.names.len());
     for (name, path) in entries {
         if !name.starts_with(KNOWN_HOSTS_PREFIX) {
             continue;
@@ -109,14 +163,28 @@ fn known_hosts(credentials: &Path, problems: &mut Vec<String>) -> Vec<KnownHost>
             }
         };
         for (index, line) in text.lines().enumerate() {
-            match known_host(line) {
-                None => {}
-                Some(Ok(host)) => found.push(host),
-                Some(Err(reason)) => problems.push(format!(
+            let result = known_host_fields(line).map(|fields| -> Result<(), &'static str> {
+                let fields = fields?;
+                matched.clear();
+                matched.extend(found.names.iter().enumerate().filter_map(|(name, host)| {
+                    pattern::host_list_matches(host, fields.patterns).then_some(name)
+                }));
+                if matched.is_empty() {
+                    return Ok(());
+                }
+                let key = known_host_key(&fields)?;
+                for &name in &matched {
+                    found.keys_of_names[name].push(found.keys.len());
+                }
+                found.keys.push(key);
+                Ok(())
+            });
+            if let Some(Err(reason)) = result {
+                problems.push(format!(
                     "ignored line {} of {}: {reason}",
                     index + 1,
                     path.display()
-                )),
+                ));
             }
         }
     }
@@ -135,12 +203,43 @@ fn encode_hop(user: &str, hostname: &str, keys: &[&KnownHost]) -> Vec<u8> {
     hop
 }
 
-fn hop(text: &str, hosts: &[KnownHost], first: bool) -> Result<Vec<u8>, String> {
+fn user_and_host(text: &str) -> (&str, &str) {
     let (user, host) = text.rsplit_once(USER_SEPARATOR).unwrap_or(("", text));
     let host = host
         .strip_prefix(ADDRESS_START)
         .and_then(|host| host.strip_suffix(ADDRESS_END))
         .unwrap_or(host);
+    (user, host)
+}
+
+fn hops(destination: &str) -> impl Iterator<Item = &str> {
+    let (from, to) = destination
+        .split_once(HOP_SEPARATOR)
+        .map_or((None, destination), |(from, to)| (Some(from), to));
+    from.into_iter().chain([to])
+}
+
+fn named_hosts(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_), Some(DESTINATION_RULE), Some(destination), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        for hop in hops(destination) {
+            let name = user_and_host(hop).1.to_ascii_lowercase();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+fn hop(text: &str, hosts: &KnownHosts, first: bool) -> Result<Vec<u8>, String> {
+    let (user, host) = user_and_host(text);
     if host.is_empty() {
         return Err(format!("the destination {text} has no host"));
     }
@@ -149,18 +248,14 @@ fn hop(text: &str, hosts: &[KnownHost], first: bool) -> Result<Vec<u8>, String> 
             "the first host {text} of a destination cannot have a user"
         ));
     }
-    let lowercase = host.to_ascii_lowercase();
-    let keys: Vec<&KnownHost> = hosts
-        .iter()
-        .filter(|known| pattern::host_list_matches(&lowercase, &known.patterns))
-        .collect();
+    let keys = hosts.keys_of(&host.to_ascii_lowercase());
     if keys.is_empty() {
         return Err(format!("the known hosts files have no key for {host}"));
     }
     Ok(encode_hop(user, host, &keys))
 }
 
-fn encode_destination(text: &str, hosts: &[KnownHost]) -> Result<Vec<u8>, String> {
+fn encode_destination(text: &str, hosts: &KnownHosts) -> Result<Vec<u8>, String> {
     let (from, to) = match text.split_once(HOP_SEPARATOR) {
         Some((from, to)) => (hop(from, hosts, true)?, hop(to, hosts, false)?),
         None => (encode_hop("", "", &[]), hop(text, hosts, false)?),
@@ -210,7 +305,7 @@ impl Configured {
                 return configured;
             }
         };
-        let hosts = known_hosts(credentials, problems);
+        let hosts = known_hosts(credentials, named_hosts(&text), problems);
         let mut destinations: HashMap<Box<str>, Vec<u8>> = HashMap::new();
         for (index, line) in text.lines().enumerate() {
             if line.trim_start().starts_with(COMMENT_START) {

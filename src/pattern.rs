@@ -40,7 +40,12 @@ pub fn host_list_matches(host: &str, list: &str) -> bool {
         if subpattern.len() > MAXIMUM_SUBPATTERN_LENGTH {
             return false;
         }
-        if is_match(host, &subpattern.to_ascii_lowercase()) {
+        let matched = if subpattern.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            is_match(host, &subpattern.to_ascii_lowercase())
+        } else {
+            is_match(host, subpattern)
+        };
+        if matched {
             if negated {
                 return false;
             }
