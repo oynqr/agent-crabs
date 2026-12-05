@@ -49,7 +49,13 @@ let
     AGENT_CRABS_QT_PLUGIN_PATH = qtPluginPath;
   };
 
-  cargoArtifacts = craneLib.buildDepsOnly dependencyArgs;
+  cargoArtifacts = craneLib.buildDepsOnly (
+    dependencyArgs
+    // {
+      doCheck = false;
+      cargoCheckExtraArgs = "--all-targets";
+    }
+  );
 
   package = craneLib.buildPackage (
     commonArgs
@@ -68,6 +74,8 @@ let
     dependencyArgs
     // {
       CARGO_PROFILE = "test";
+      doCheck = false;
+      buildPhaseCargoCommand = "cargoWithProfile test --locked --no-run";
     }
   );
 
@@ -79,6 +87,8 @@ let
     dependencyArgs
     // {
       CARGO_PROFILE = "bench";
+      doCheck = false;
+      buildPhaseCargoCommand = "cargoWithProfile bench --locked --all-features --no-run";
     }
   );
 
@@ -104,31 +114,26 @@ let
     }
   );
 
-  testExecutable =
-    target:
-    craneLib.mkCargoDerivation (
-      testArgs
-      // {
-        pnameSuffix = "-${target}-tests";
-        cargoArtifacts = testArtifacts;
-        doInstallCargoArtifacts = false;
-        nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
-        buildPhaseCargoCommand = ''
-          cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
-          cargoWithProfile test --locked --test ${target} --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
-        '';
-        installPhaseCommand = ''
-          mkdir -p "$out/bin"
-          executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "${target}" and .executable != null) | .executable' "$cargoBuildLog")
-          install -m 755 "$executable" "$out/bin/agent-crabs-${target}-tests"
-        '';
-        meta.mainProgram = "agent-crabs-${target}-tests";
-      }
-    );
-
-  hardwareTests = testExecutable "hardware";
-
-  desktopTests = testExecutable "desktop";
+  testPrograms = craneLib.mkCargoDerivation (
+    testArgs
+    // {
+      pnameSuffix = "-test-programs";
+      cargoArtifacts = testArtifacts;
+      doInstallCargoArtifacts = false;
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
+      buildPhaseCargoCommand = ''
+        cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
+        cargoWithProfile test --locked --test hardware --test desktop --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
+      '';
+      installPhaseCommand = ''
+        mkdir -p "$out/bin"
+        for target in hardware desktop; do
+          executable=$(jq -r --arg target "$target" 'select(.reason == "compiler-artifact" and .target.name == $target and .executable != null) | .executable' "$cargoBuildLog")
+          install -m 755 "$executable" "$out/bin/agent-crabs-$target-tests"
+        done
+      '';
+    }
+  );
 
   devShell = craneLib.devShell {
     packages = [
@@ -150,13 +155,12 @@ in
     cargoArtifacts
     commonArgs
     craneLib
-    desktopTests
     devShell
-    hardwareTests
     jobserver
     package
     qtPluginPath
     testArgs
     testArtifacts
+    testPrograms
     ;
 }

@@ -1,6 +1,6 @@
 {
   pkgs,
-  desktopTests,
+  testPrograms,
   package,
   jobserver,
 }:
@@ -17,8 +17,14 @@ in
   enableOCR = true;
   nodes.machine = {
     imports = [ "${pkgs.path}/nixos/tests/common/user-account.nix" ];
+    programs.kde-pim.enable = false;
     services = {
       xserver.enable = true;
+      fwupd.enable = false;
+      geoclue2.enable = false;
+      orca.enable = false;
+      pipewire.enable = false;
+      power-profiles-daemon.enable = false;
       desktopManager.plasma6.enable = true;
       displayManager = {
         plasma-login-manager.enable = true;
@@ -30,9 +36,31 @@ in
     };
     environment = {
       sessionVariables.QT_LOGGING_RULES = "kwin_scripting.debug=true";
-      plasma6.excludePackages = [ pkgs.kdePackages.elisa ];
-      systemPackages = [ desktopTests ];
+      plasma6.excludePackages = with pkgs.kdePackages; [
+        ark
+        baloo-widgets
+        dolphin
+        dolphin-plugins
+        elisa
+        ffmpegthumbs
+        gwenview
+        kate
+        khelpcenter
+        krdp
+        ktexteditor
+        okular
+        plasma-browser-integration
+        plasma-keyboard
+        plasma-workspace-wallpapers
+        qtvirtualkeyboard
+        spectacle
+        union
+      ];
+      systemPackages = [ testPrograms ];
       etc = {
+        "xdg/baloofilerc".text = lib.generators.toINI { } {
+          "Basic Settings".Indexing-Enabled = false;
+        };
         "xdg/kscreenlockerrc".text = lib.generators.toINI { } {
           Daemon = {
             Autolock = false;
@@ -50,7 +78,7 @@ in
     };
     virtualisation = {
       memorySize = 4096;
-      cores = 2;
+      cores = 4;
     };
   };
   testScript = ''
@@ -64,6 +92,7 @@ in
     activation_source = "${../src/broker/kwin.rs}"
     pin = "2468"
     open_timeout = 300
+    text_timeout = 180
     answer_timeout = 30
     light_minimum = 160
     dark_maximum = 96
@@ -93,6 +122,22 @@ in
             time.sleep(0.5)
         show_log()
         raise Exception(f"timed out before: {line}")
+
+    def screen_has(patterns, variants):
+        return all(any(re.search(pattern, text) for text in variants) for pattern in patterns)
+
+    def wait_for_texts(patterns, timeout):
+        deadline = time.monotonic() + timeout
+        variants = []
+        while time.monotonic() < deadline:
+            variants = [machine.get_screen_text()]
+            if screen_has(patterns, variants):
+                return
+            variants = machine.get_screen_text_variants()
+            if screen_has(patterns, variants):
+                return
+        machine.log(f"last OCR text: {variants}")
+        raise Exception(f"timed out before the screen showed: {patterns}")
 
     def script_state(plugin, state):
         command = f"busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting isScriptLoaded s {plugin}"
@@ -203,7 +248,7 @@ in
     machine.wait_until_succeeds(as_user("systemctl --user is-active plasma-plasmashell.service"))
     machine.execute(as_user(f"WAYLAND_DISPLAY={socket} konsole >&2 &"))
     machine.wait_until_succeeds("pgrep -u ${user} -x .konsole-wrappe", timeout=timedelta(minutes=1))
-    machine.wait_for_text("alice@machine|Konsole", timeout=timedelta(minutes=5))
+    wait_for_texts(["alice@machine|Konsole"], open_timeout)
     machine.succeed(as_user(f"kwriteconfig6 --file kwinrc --group Windows --key FocusStealingPreventionLevel {extreme_focus_protection}"))
     machine.succeed(as_user("busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure"))
     machine.succeed(f"install -d -m 700 -o ${user} {directory}")
@@ -235,8 +280,7 @@ in
             machine.succeed(f"touch {directory}/close-{number}")
             wait_for_line(f"answered {number}", answer_timeout)
             return
-        machine.wait_for_text(program, timeout=timedelta(minutes=2))
-        machine.wait_for_text(heading, timeout=timedelta(minutes=1))
+        wait_for_texts([program, heading], text_timeout)
         machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(minutes=1))
         names = machine.succeed(f"ls {scripts}").split()
         loaded = [name.removesuffix(".js") for name in names if name.endswith(".js")]

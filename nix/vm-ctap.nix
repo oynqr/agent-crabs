@@ -1,6 +1,6 @@
 {
   pkgs,
-  hardwareTests,
+  testPrograms,
   jobserver,
 }:
 (pkgs.testers.runNixOSTest {
@@ -11,7 +11,7 @@
       "-device pci-ohci,id=usb-bus"
       "-device canokey,bus=usb-bus.0,file=/tmp/canokey-file"
     ];
-    environment.systemPackages = [ hardwareTests ];
+    environment.systemPackages = [ testPrograms ];
   };
   testScript = ''
     machine.wait_for_unit("multi-user.target")

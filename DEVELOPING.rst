@@ -42,7 +42,8 @@ script can give the keyboard to a prompt window. In one step, the broker
 cannot write the script, and the check makes sure that the keys go to
 Konsole. The check compares each script that KWin loads with
 ``ACTIVATION_SCRIPT``. It also measures the brightness of the window in the
-light and the dark color scheme.
+light and the dark color scheme. The virtual machine has only the parts of
+Plasma that the check needs.
 
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools

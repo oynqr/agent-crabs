@@ -47,12 +47,12 @@ let
 
     vm-ctap = import ./vm-ctap.nix {
       inherit pkgs jobserver;
-      inherit (project) hardwareTests;
+      inherit (project) testPrograms;
     };
 
     vm-window = import ./vm-window.nix {
       inherit pkgs jobserver;
-      inherit (project) desktopTests package;
+      inherit (project) testPrograms package;
     };
 
     tests = craneLib.cargoTest (
@@ -265,7 +265,7 @@ let
     // toolChecks
     // {
       inherit cargoArtifacts testArtifacts;
-      inherit (project) benchArtifacts benches hardwareTests;
+      inherit (project) benchArtifacts benches testPrograms;
     };
 
   jobserverSettings = [
