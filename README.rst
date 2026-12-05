@@ -147,8 +147,8 @@ Commands
 ``agent-crabs salt-secret generate``
   Make a new salt secret. Only root can use this command. This is possible only
   if no key uses the current salt secret. If the salt secret is missing, this
-  is possible only if there are no keys. Then import the backup instead. If the
-  configuration declares a salt secret, change the configuration instead.
+  is possible only if no key file exists. Then import the backup instead. If
+  the configuration declares a salt secret, change the configuration instead.
 
   The three salt-secret commands also accept ``--socket <path>``.
 

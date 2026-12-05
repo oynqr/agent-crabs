@@ -426,6 +426,9 @@ impl Daemon {
         let Some(management) = self.management.get() else {
             return status(false);
         };
+        if name == LIST_EXTENSION || name == STATUS_EXTENSION {
+            drop(self.store());
+        }
         let mut payload = Zeroizing::new(Vec::with_capacity(SECRET_REPLY_CAPACITY));
         let result = match name {
             LIST_EXTENSION | STATUS_EXTENSION | SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION

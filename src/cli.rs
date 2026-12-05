@@ -89,7 +89,9 @@ Subcommands of the salt-secret command:
                              is possible only if no key uses the current
                              salt secret.
   generate                   Make a new salt secret. This is possible only
-                             if no key uses the current salt secret.
+                             if no key uses the current salt secret. If the
+                             salt secret is missing, this is possible only
+                             if no key file exists.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

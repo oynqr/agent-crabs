@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::manage::EXPORTS_DIRECTORY;
 use crate::agent::{Identities, IdentityError};
 use crate::key::PublicKey;
 use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH};
@@ -404,17 +405,21 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
     }
 }
 
+fn has_files(directory: &Path, matches: impl Fn(&str) -> bool) -> bool {
+    match sorted_entries(directory) {
+        Ok(entries) => entries.iter().any(|(name, _)| matches(name)),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 pub fn has_stored_keys(state: &Path) -> bool {
-    sorted_entries(&state.join(KEYS_DIRECTORY))
-        .is_ok_and(|entries| entries.iter().any(|(name, _)| name.ends_with(KEY_SUFFIX)))
+    let is_key = |name: &str| name.ends_with(KEY_SUFFIX);
+    has_files(&state.join(KEYS_DIRECTORY), is_key)
+        || has_files(&state.join(EXPORTS_DIRECTORY), is_key)
 }
 
 pub fn has_declared_keys(credentials: &Path) -> bool {
-    sorted_entries(credentials).is_ok_and(|entries| {
-        entries
-            .iter()
-            .any(|(name, _)| name.starts_with(DECLARED_KEY_PREFIX))
-    })
+    has_files(credentials, |name| name.starts_with(DECLARED_KEY_PREFIX))
 }
 
 pub fn is_ignored(name: &str) -> bool {

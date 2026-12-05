@@ -1663,29 +1663,35 @@ fn list_and_status_do_not_block_salt_secret_changes() {
     );
     let (done, finished) = std::sync::mpsc::channel();
     let reader = Arc::clone(&daemon);
+    let listed = done.clone();
     let listing = std::thread::spawn(move || {
         for _ in 0..CONCURRENT_ROUNDS {
             management_call(&reader, own_peer(), LIST_EXTENSION, &[]).unwrap();
             status_of(&reader);
         }
+        listed.send(()).unwrap();
+    });
+    let importing = std::thread::spawn(move || {
+        let secrets = [
+            SaltSecret::from_bytes(&OTHER_SALT),
+            SaltSecret::from_bytes(&SALT),
+        ];
+        for round in 0..CONCURRENT_ROUNDS {
+            let text = salt::to_text(&secrets[round % secrets.len()]);
+            management_call(
+                &daemon,
+                root_peer(),
+                SALT_IMPORT_EXTENSION,
+                &salt_request(&text),
+            )
+            .unwrap();
+        }
         done.send(()).unwrap();
     });
-    let secrets = [
-        SaltSecret::from_bytes(&OTHER_SALT),
-        SaltSecret::from_bytes(&SALT),
-    ];
-    for round in 0..CONCURRENT_ROUNDS {
-        let text = salt::to_text(&secrets[round % secrets.len()]);
-        management_call(
-            &daemon,
-            root_peer(),
-            SALT_IMPORT_EXTENSION,
-            &salt_request(&text),
-        )
-        .unwrap();
-    }
+    finished.recv_timeout(DEADLOCK_TIMEOUT).unwrap();
     finished.recv_timeout(DEADLOCK_TIMEOUT).unwrap();
     listing.join().unwrap();
+    importing.join().unwrap();
 }
 
 #[test]
@@ -1773,4 +1779,49 @@ fn reloaded_stored_sk_keys_keep_their_constraints() {
     assert_eq!(store.keys().len(), 1);
     assert_eq!(store.keys()[0].constraints, constraints);
     assert_eq!(store.keys()[0].source, KeySource::State);
+}
+
+#[test]
+fn list_and_status_do_not_show_expired_keys() {
+    let directory = Directory::new();
+    let (daemon, _) = management_daemon(
+        &directory,
+        Some(SaltSecret::from_bytes(&SALT)),
+        SaltOrigin::Stored,
+    );
+    let expired = add_message(
+        &sk_public_key(6),
+        "expired",
+        &[CONSTRAIN_LIFETIME, 0, 0, 0, 0],
+    );
+    assert_eq!(
+        &daemon.dispatch(&expired, own_peer(), None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(status_of(&daemon).keys, 0);
+    let list =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(list.keys, Vec::new());
+}
+
+#[test]
+fn unreadable_or_exported_keys_stop_a_new_salt_secret_at_the_start() {
+    let directory = Directory::new();
+    let state = directory.subdirectory("state");
+    assert!(!keys::has_stored_keys(&state));
+    let exports = directory.subdirectory("state/exports");
+    write_key(
+        &exports,
+        EXPORTED_KEY,
+        &key_file(&SaltSecret::from_bytes(&SALT), 1, "exported"),
+    );
+    assert!(keys::has_stored_keys(&state));
+    fs::remove_file(exports.join(EXPORTED_KEY)).unwrap();
+    let keys_directory = directory.subdirectory("state/keys");
+    fs::set_permissions(&keys_directory, fs::Permissions::from_mode(NO_ACCESS_MODE)).unwrap();
+    let readable = fs::read_dir(&keys_directory).is_ok();
+    let found = keys::has_stored_keys(&state);
+    fs::set_permissions(&keys_directory, fs::Permissions::from_mode(DIRECTORY_MODE)).unwrap();
+    assert!(readable || found);
 }
