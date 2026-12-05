@@ -1317,6 +1317,26 @@ fn a_queued_ticket_line_arrives_after_the_program_ended() {
 }
 
 #[test]
+fn a_ticket_line_arrives_when_the_program_ended_before_the_notice() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let mut ended = Command::new("sleep").arg("60").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.kill().unwrap();
+    ended.wait().unwrap();
+    let (shown, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    let mut used = ticket(Some(pty.path.clone()));
+    used.requester.pid = ended_pid;
+    used.requester.ancestors = vec![crate::requester::Ancestor {
+        pid: holder.pid(),
+        comm: "bash".into(),
+    }];
+    shown.ticket_used(&used);
+    let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
+    assert!(text.contains("agent-crabs: the key"), "{text}");
+}
+
+#[test]
 fn queued_ticket_lines_have_a_limit() {
     const EXTRA_LINES: usize = 3;
     let mut pty = pty();

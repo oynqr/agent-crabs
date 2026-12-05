@@ -1017,6 +1017,9 @@ impl Signer for FidoSigner {
     }
 
     fn forget(&self, scope: Forget) -> usize {
+        if matches!(scope, Forget::All) {
+            self.source.close_idle();
+        }
         let Some(tickets) = &self.tickets else {
             return 0;
         };

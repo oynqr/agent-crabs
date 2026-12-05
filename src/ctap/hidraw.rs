@@ -145,6 +145,11 @@ impl HidrawTransport {
         })
     }
 
+    #[cfg(test)]
+    pub fn from_file(file: File) -> Self {
+        Self { file }
+    }
+
     pub fn discard_pending(&mut self) -> io::Result<()> {
         let no_wait = Timespec::try_from(Duration::ZERO).map_err(io::Error::other)?;
         for _ in 0..MAXIMUM_PENDING_REPORTS {
@@ -218,6 +223,37 @@ mod tests {
     const KEYBOARD_DESCRIPTOR: &[u8] = &[
         0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0xc0,
     ];
+
+    fn socket_transport() -> (HidrawTransport, std::os::unix::net::UnixStream) {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let file = File::from(std::os::fd::OwnedFd::from(ours));
+        (HidrawTransport { file }, theirs)
+    }
+
+    #[test]
+    fn queued_reports_are_discarded() {
+        let (mut transport, mut peer) = socket_transport();
+        peer.write_all(&[1; PACKET_SIZE * 3]).unwrap();
+        transport.discard_pending().unwrap();
+        peer.write_all(&[2; PACKET_SIZE]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(transport.receive(deadline).unwrap(), Some([2; PACKET_SIZE]));
+    }
+
+    #[test]
+    fn a_closed_security_key_is_not_used_again() {
+        let (mut transport, peer) = socket_transport();
+        drop(peer);
+        assert!(transport.discard_pending().is_err());
+    }
+
+    #[test]
+    fn a_security_key_that_does_not_stop_sending_is_not_used_again() {
+        let (mut transport, mut peer) = socket_transport();
+        let flood = vec![3; PACKET_SIZE * (MAXIMUM_PENDING_REPORTS + 1)];
+        peer.write_all(&flood).unwrap();
+        assert!(transport.discard_pending().is_err());
+    }
 
     #[test]
     fn fido_descriptors_are_recognised() {

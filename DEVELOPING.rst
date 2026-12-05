@@ -274,13 +274,20 @@ standard error. The kernel keyring of a process is only available to the
 threads that start after the agent opens it. Thus the agent, the tests and
 the benchmark open the ticket store before they start other threads.
 
-The kernel starts the USB endpoint of a security key each time a program
-opens its hidraw file. In a virtual machine this open takes about 50 ms. Thus
-the agent keeps the file of a security key open for 20 seconds after a
-request and uses it again for the next request. Before it uses the file
-again, it reads and discards the reports that other programs caused. If the
-file fails, the agent opens the security key again. A thread closes the files
-when their time ends and stops when no file is open.
+When a program opens the hidraw file of a security key that no program has
+open, the kernel wakes the security key from USB autosuspend and starts its
+USB endpoint. In a virtual machine this open takes about 50 ms. Thus the
+agent keeps the file of a security key open for 20 seconds after a request
+and uses it again for the next request. Each request starts the 20 seconds
+again. While the file is open, the security key cannot go to autosuspend and
+the USB controller asks it for reports, which uses some power. The agent
+keeps a file only if the security key answered the initialisation. Before
+the agent uses the file again, it reads and discards all queued reports, for
+example late replies and the reports for other programs. If the security key
+does not answer on that file within 0.5 seconds, the agent opens the
+security key again one time. ``agent-crabs forget --all``, which runs before
+the computer goes to sleep, closes the files. A thread closes the files when
+their time ends and stops when no file is open.
 
 To show the prompt window above other windows, the broker gives KWin a
 script and then calls ``org.kde.kwin.Scripting.start``. This call also

@@ -115,10 +115,11 @@ in
     import re
     import shlex
     import time
+    from datetime import timedelta
 
     pin = "${pin}"
     open_timeout = 300
-    answer_timeout = 60
+    answer_timeout = timedelta(seconds=60)
 
     def as_user(command):
         return f"su - ${user} -c {shlex.quote('${session} ' + command)}"
@@ -179,6 +180,11 @@ in
     socket = os.path.join("${runtime}", display.group(1).strip())
     machine.wait_until_succeeds(f"test -S {socket}")
     machine.wait_until_succeeds(as_user("systemctl --user is-active plasma-plasmashell.service"))
+    splash_ended = (
+        "test \"$(systemctl --user -M ${user}@ show -P InactiveEnterTimestampMonotonic plasma-ksplash.service)\" != 0"
+        " && systemctl --user -M ${user}@ show -P ActiveState plasma-ksplash.service | grep -qxE 'inactive|failed'"
+    )
+    machine.wait_until_succeeds(splash_ended, timeout=timedelta(seconds=180))
     machine.wait_until_succeeds(as_user("systemctl --user is-active agent-crabs-prompt.service"))
     machine.wait_until_succeeds("journalctl -u agent-crabs-${user}.service --grep 'prompt broker .* is registered'")
     device = machine.succeed("fido2-token -L | grep -o '^/dev/hidraw[0-9]*' | head -n 1").strip()

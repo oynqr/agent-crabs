@@ -2,14 +2,16 @@ use std::collections::BTreeSet;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::log;
+use crate::ctap::CtapError;
 use crate::ctap::hid::Packet;
-use crate::ctap::hidraw::{self, HidrawTransport};
+use crate::ctap::hidraw::{self, DeviceEntry, HidrawTransport};
 use crate::ctap::select::Hotplug;
 use crate::ctap::{Device, Info, Transport, get_info};
 
@@ -17,6 +19,7 @@ pub type AnyTransport = Box<dyn Transport + Send>;
 
 const OPEN_SHARE_DIVISOR: u32 = 2;
 const IDLE_LIFETIME: Duration = Duration::from_secs(20);
+const REUSE_LIMIT: Duration = Duration::from_millis(500);
 
 static BUSY_PATHS: BusyPaths = BusyPaths::new();
 static IDLE_FILES: IdleFiles<HidrawTransport> = IdleFiles::new();
@@ -116,14 +119,16 @@ struct PooledTransport {
     path: PathBuf,
     transport: Option<HidrawTransport>,
     healthy: bool,
+    proven: Arc<AtomicBool>,
 }
 
 impl PooledTransport {
-    fn boxed(path: &Path, transport: HidrawTransport) -> AnyTransport {
+    fn boxed(path: &Path, transport: HidrawTransport, proven: Arc<AtomicBool>) -> AnyTransport {
         Box::new(Self {
             path: path.to_path_buf(),
             transport: Some(transport),
             healthy: true,
+            proven,
         })
     }
 
@@ -152,10 +157,24 @@ impl Drop for PooledTransport {
     fn drop(&mut self) {
         if let Some(transport) = self.transport.take()
             && self.healthy
+            && self.proven.load(Ordering::Acquire)
+            && !thread::panicking()
         {
             keep_idle(std::mem::take(&mut self.path), transport);
         }
     }
+}
+
+fn open_pooled(
+    entry: &DeviceEntry,
+    transport: HidrawTransport,
+    deadline: Instant,
+) -> Result<Candidate, CtapError> {
+    let proven = Arc::new(AtomicBool::new(false));
+    let pooled = PooledTransport::boxed(&entry.path, transport, Arc::clone(&proven));
+    let candidate = open_candidate(entry.name.clone(), pooled, deadline)?;
+    proven.store(true, Ordering::Release);
+    Ok(candidate)
 }
 
 fn open_or_reuse(path: &Path) -> io::Result<(HidrawTransport, bool)> {
@@ -210,6 +229,8 @@ pub struct Candidate {
 
 pub trait DeviceSource: Send + Sync {
     fn open(&self, deadline: Instant) -> Vec<Candidate>;
+
+    fn close_idle(&self) {}
 
     fn hotplug(&self) -> Option<Hotplug> {
         None
@@ -325,26 +346,22 @@ impl DeviceSource for HidrawSource {
                 .map(|(transport, reused)| (entry, claim, transport, reused))
         });
         open_in_parallel(files, deadline, move |(entry, _busy, transport, reused)| {
-            let opened = open_candidate(
-                entry.name.clone(),
-                PooledTransport::boxed(&entry.path, transport),
-                deadline,
-            );
-            let opened = match opened {
-                Err(error) if reused => {
+            let first_deadline = if reused {
+                deadline.min(Instant::now() + REUSE_LIMIT)
+            } else {
+                deadline
+            };
+            let opened = match open_pooled(&entry, transport, first_deadline) {
+                Err(error)
+                    if reused && !matches!(error, CtapError::Busy | CtapError::Status(_)) =>
+                {
                     log::info(format_args!(
                         "the open security key {} is opened again: {error}",
                         entry.path.display()
                     ));
                     HidrawTransport::open(&entry.path)
-                        .map_err(crate::ctap::CtapError::Io)
-                        .and_then(|transport| {
-                            open_candidate(
-                                entry.name,
-                                PooledTransport::boxed(&entry.path, transport),
-                                deadline,
-                            )
-                        })
+                        .map_err(CtapError::Io)
+                        .and_then(|transport| open_pooled(&entry, transport, deadline))
                 }
                 other => other,
             };
@@ -357,6 +374,10 @@ impl DeviceSource for HidrawSource {
                 })
                 .ok()
         })
+    }
+
+    fn close_idle(&self) {
+        IDLE_FILES.clear();
     }
 
     fn hotplug(&self) -> Option<Hotplug> {
@@ -412,7 +433,37 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{BusyPaths, IDLE_LIFETIME, IdleFiles, open_deadline, open_in_parallel};
+    use std::fs::File;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    use super::{
+        BusyPaths, IDLE_FILES, IDLE_LIFETIME, IdleFiles, PooledTransport, open_deadline,
+        open_in_parallel,
+    };
+    use crate::ctap::Transport as _;
+    use crate::ctap::hid::PACKET_SIZE;
+    use crate::ctap::hidraw::HidrawTransport;
+
+    fn socket_transport() -> (HidrawTransport, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (
+            HidrawTransport::from_file(File::from(OwnedFd::from(ours))),
+            theirs,
+        )
+    }
+
+    fn pooled(path: &str, proven: bool) -> (Box<dyn crate::ctap::Transport + Send>, UnixStream) {
+        let (transport, peer) = socket_transport();
+        let pooled = PooledTransport::boxed(
+            Path::new(path),
+            transport,
+            Arc::new(AtomicBool::new(proven)),
+        );
+        (pooled, peer)
+    }
 
     const ITEMS: usize = 3;
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -487,6 +538,32 @@ mod tests {
         assert!(files.keep(second.to_path_buf(), 4, now));
         files.clear();
         assert_eq!(files.take(second, now), None);
+    }
+
+    #[test]
+    fn a_security_key_that_answered_is_kept_open() {
+        let path = "/test/pool/answered";
+        let (transport, _peer) = pooled(path, true);
+        drop(transport);
+        assert!(IDLE_FILES.take(Path::new(path), Instant::now()).is_some());
+    }
+
+    #[test]
+    fn a_security_key_that_did_not_answer_is_closed() {
+        let path = "/test/pool/unproven";
+        let (transport, _peer) = pooled(path, false);
+        drop(transport);
+        assert!(IDLE_FILES.take(Path::new(path), Instant::now()).is_none());
+    }
+
+    #[test]
+    fn a_security_key_that_failed_is_closed() {
+        let path = "/test/pool/failed";
+        let (mut transport, peer) = pooled(path, true);
+        drop(peer);
+        assert!(transport.send(&[0; PACKET_SIZE]).is_err());
+        drop(transport);
+        assert!(IDLE_FILES.take(Path::new(path), Instant::now()).is_none());
     }
 
     #[test]

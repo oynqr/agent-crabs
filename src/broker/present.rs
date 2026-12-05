@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -166,10 +166,7 @@ impl Presenter {
         }
     }
 
-    fn tell_terminal_when_free(&self, pid: u32, path: &str, line: String) {
-        let Ok(terminal) = tty::open_for(pid, path) else {
-            return;
-        };
+    fn tell_terminal_when_free(&self, terminal: File, path: &str, line: String) {
         let terminal_lock = self.terminal_lock(path);
         let mut pending = lock(&self.pending);
         let queued = pending.entry(path.to_owned()).or_default();
@@ -372,8 +369,17 @@ impl Presenter {
         if self.notifier.notify(TICKET_SUMMARY, &escape_markup(&body)) {
             return;
         }
-        if let Some(path) = &ticket.requester.tty {
-            self.tell_terminal_when_free(ticket.requester.pid, path, format!("{NAME}: {body}"));
+        let requester = &ticket.requester;
+        let Some(path) = &requester.tty else {
+            return;
+        };
+        let holders = std::iter::once(requester.pid)
+            .chain(requester.ancestors.iter().map(|ancestor| ancestor.pid));
+        if let Some(terminal) = holders
+            .into_iter()
+            .find_map(|pid| tty::open_for(pid, path).ok())
+        {
+            self.tell_terminal_when_free(terminal, path, format!("{NAME}: {body}"));
         }
     }
 }

@@ -259,6 +259,16 @@ in
         output = alice("git -C /home/alice/repository verify-commit HEAD 2>&1")
         assert "Good \"git\" signature" in output, output
 
+    with subtest("the agent signs again after another program used the security key"):
+        client.succeed(sign("before-other"))
+        cursor = journal_cursor()
+        client.succeed(f"fido2-token -I {fido_devices()[0]}")
+        client.succeed(sign("after-other"))
+        client.succeed("journalctl --sync")
+        client.fail(
+            f"journalctl -u agent-crabs-alice.service --after-cursor={shlex.quote(cursor)} --grep 'is opened again'"
+        )
+
     with subtest("a FIDO2 key of OpenSSH works through the agent"):
         client.succeed(
             "ssh-keygen -q -t ed25519-sk -N \"\" -C sk -f /home/alice/sk",
