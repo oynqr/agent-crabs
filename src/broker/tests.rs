@@ -1339,3 +1339,42 @@ fn queued_ticket_lines_have_a_limit() {
         "{text}"
     );
 }
+
+#[test]
+fn an_activation_queues_its_unload_after_its_run() {
+    let scratch = Scratch::new("queue");
+    let directory = scratch.0.join("runtime");
+    let (jobs, queued) = std::sync::mpsc::channel();
+    let activator = super::kwin::KwinActivator::with_queue(directory, jobs);
+    let loaded = super::kwin::Activator::activate(&activator, 4321).unwrap();
+    let super::kwin::ScriptJob::Run { path, plugin } = queued.try_recv().unwrap() else {
+        panic!("the first job is not a run");
+    };
+    assert!(path.exists());
+    assert!(queued.try_recv().is_err());
+    drop(loaded);
+    assert_eq!(
+        queued.try_recv().unwrap(),
+        super::kwin::ScriptJob::Unload { plugin }
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_activation_script_stops_listening_after_a_match() {
+    let script = super::kwin::ACTIVATION_SCRIPT;
+    assert!(script.contains("workspace.windowAdded.connect(added);"));
+    assert!(script.contains("workspace.windowAdded.disconnect(added);"));
+}
+
+#[test]
+fn the_dropped_line_count_has_the_correct_number() {
+    assert_eq!(
+        super::present::dropped_text(1),
+        "agent-crabs: 1 more key signed without a prompt."
+    );
+    assert_eq!(
+        super::present::dropped_text(2),
+        "agent-crabs: 2 more keys signed without a prompt."
+    );
+}

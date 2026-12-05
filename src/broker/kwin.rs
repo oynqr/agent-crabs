@@ -2,10 +2,13 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 
-use super::dbus::Bus;
+use zbus::Connection;
+
+use super::dbus::{connect, is_connection_error};
 
 pub const KWIN_SERVICE: &str = "org.kde.KWin";
 pub const SCRIPTING_PATH: &str = "/Scripting";
@@ -19,6 +22,7 @@ pub const OWN_DIRECTORY: &str = "agent-crabs-prompt";
 const PID_PLACEHOLDER: &str = "PROMPT_WINDOW_PID";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
+const UNLOAD_ATTEMPTS: usize = 2;
 
 pub const ACTIVATION_SCRIPT: &str = "const target = PROMPT_WINDOW_PID;
 function activate(window) {
@@ -28,8 +32,13 @@ function activate(window) {
     workspace.activeWindow = window;
     return true;
 }
+function added(window) {
+    if (activate(window)) {
+        workspace.windowAdded.disconnect(added);
+    }
+}
 if (!workspace.windowList().some(activate)) {
-    workspace.windowAdded.connect(activate);
+    workspace.windowAdded.connect(added);
 }
 ";
 
@@ -90,16 +99,107 @@ pub fn script_directory() -> Option<PathBuf> {
         .filter(|directory| directory.is_absolute())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptJob {
+    Run { path: PathBuf, plugin: String },
+    Unload { plugin: String },
+}
+
+async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus::Result<()> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| zbus::Error::Failure("the script path is not UTF-8".into()))?;
+    let reply = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "loadScript",
+            &(path, plugin),
+        )
+        .await?;
+    let id: i32 = reply.body().deserialize()?;
+    if id < 0 {
+        return Err(zbus::Error::Failure("KWin did not load the script".into()));
+    }
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            format!("{SCRIPT_PATH_PREFIX}{id}").as_str(),
+            Some(SCRIPT_INTERFACE),
+            "run",
+            &(),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn unload_script(connection: &Connection, plugin: &str) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "unloadScript",
+            &(plugin,),
+        )
+        .await?;
+    Ok(())
+}
+
+fn perform(connection: &mut Option<Connection>, job: &ScriptJob) -> bool {
+    zbus::block_on(async {
+        if connection.is_none() {
+            *connection = connect().await.ok();
+        }
+        let Some(current) = connection.as_ref() else {
+            return false;
+        };
+        let result = match job {
+            ScriptJob::Run { path, plugin } => run_script(current, path, plugin).await,
+            ScriptJob::Unload { plugin } => unload_script(current, plugin).await,
+        };
+        if matches!(&result, Err(error) if is_connection_error(error)) {
+            *connection = None;
+            return false;
+        }
+        true
+    })
+}
+
+fn serve(jobs: &Receiver<ScriptJob>) {
+    let mut connection = None;
+    for job in jobs {
+        let attempts = match job {
+            ScriptJob::Run { .. } => 1,
+            ScriptJob::Unload { .. } => UNLOAD_ATTEMPTS,
+        };
+        for _ in 0..attempts {
+            if perform(&mut connection, &job) {
+                break;
+            }
+        }
+    }
+}
+
 pub struct KwinActivator {
-    bus: Arc<Bus>,
+    jobs: Sender<ScriptJob>,
     directory: PathBuf,
     sequence: AtomicU64,
 }
 
 impl KwinActivator {
-    pub const fn new(bus: Arc<Bus>, directory: PathBuf) -> Self {
+    pub fn start(directory: PathBuf) -> io::Result<Self> {
+        let (jobs, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("kwin".into())
+            .spawn(move || serve(&receiver))?;
+        Ok(Self::with_queue(directory, jobs))
+    }
+
+    pub const fn with_queue(directory: PathBuf, jobs: Sender<ScriptJob>) -> Self {
         Self {
-            bus,
+            jobs,
             directory,
             sequence: AtomicU64::new(0),
         }
@@ -107,13 +207,15 @@ impl KwinActivator {
 }
 
 struct Loaded {
-    bus: Arc<Bus>,
+    jobs: Sender<ScriptJob>,
     script: ScriptFile,
 }
 
 impl Drop for Loaded {
     fn drop(&mut self) {
-        self.bus.unload_script(&self.script.plugin);
+        let _ = self.jobs.send(ScriptJob::Unload {
+            plugin: self.script.plugin.clone(),
+        });
     }
 }
 
@@ -121,9 +223,14 @@ impl Activator for KwinActivator {
     fn activate(&self, pid: u32) -> Option<Box<dyn Send>> {
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let script = ScriptFile::write(&self.directory, pid, sequence).ok()?;
-        self.bus.run_script(&script.path, &script.plugin);
+        self.jobs
+            .send(ScriptJob::Run {
+                path: script.path.clone(),
+                plugin: script.plugin.clone(),
+            })
+            .ok()?;
         Some(Box::new(Loaded {
-            bus: Arc::clone(&self.bus),
+            jobs: self.jobs.clone(),
             script,
         }))
     }

@@ -28,6 +28,7 @@ mod ui {
             in property <string> decline-label;
             in property <string> cancel-label;
             in property <bool> return-accepts;
+            in property <string> problem;
             in-out property <string> pin;
             callback accepted();
             callback declined();
@@ -67,6 +68,11 @@ mod ui {
 
                     Text {
                         text: root.details;
+                        wrap: word-wrap;
+                    }
+
+                    if root.problem != "": Text {
+                        text: root.problem;
                         wrap: word-wrap;
                     }
 
@@ -125,6 +131,7 @@ const OK: &str = "OK";
 const CANCEL: &str = "Cancel";
 const APPROVE: &str = "Approve";
 const DENY: &str = "Deny";
+pub const PIN_TOO_LONG: &str = "The PIN is too long.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Content {
@@ -217,8 +224,17 @@ fn show(
             let Some(dialog) = weak.upgrade() else {
                 return;
             };
-            if let Some(chosen) = accepted_answer(asks_pin, &dialog.get_pin()) {
-                finish(chosen);
+            let pin = dialog.get_pin();
+            let entered = !pin.is_empty();
+            let chosen = accepted_answer(asks_pin, &pin);
+            drop(pin);
+            if asks_pin {
+                dialog.set_pin(slint::SharedString::new());
+            }
+            match chosen {
+                Some(chosen) => finish(chosen),
+                None if entered => dialog.set_problem(PIN_TOO_LONG.into()),
+                None => {}
             }
         });
     }

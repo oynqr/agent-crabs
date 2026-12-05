@@ -710,13 +710,22 @@ ATTRIBUTE_PROBLEMS = {
 
 UNSAFE_SCOPE_FILE = "src/dialog.rs"
 FORBID_UNSAFE = "forbid("
-CRATE_ROOT = re.compile(r"src/main\.rs|tests/[^/]+\.rs|benches/[^/]+\.rs")
+CRATE_ROOT = re.compile(r"src/main\.rs|(?:tests|benches)/(?:[^/]+|[^/]+/main)\.rs")
 CRATE_ROOT_FORBID = "#![forbid(unsafe_code)]\n"
 LIBRARY_ROOT = "src/lib.rs"
 LIBRARY_MODULE = re.compile(r"(#\[forbid\(unsafe_code\)\]\n)?pub mod (\w+);\n")
 SLINT_MACRO = re.compile(r"\bslint\s*!")
 SLINT_SCOPE = "\nmod ui {\n    slint::slint! {\n"
 SLINT_SCOPE_MACRO = len("\nmod ui {\n    slint::")
+SLINT_PATH = re.compile(
+    r"\bslint\s*::\s*(?:slint\b|\*|\{[^;]*\b(?:slint|self)\b)"
+    r"|\bslint\s+as\b|\bslint\s*;|\bextern\s+crate\b"
+)
+SLINT_SCOPE_PATH = len("\nmod ui {\n    ")
+DIALOG_ONLY_PROBLEMS = (
+    (re.compile(r"\bmacro_rules\s*!"), "macro_rules is not permitted in the dialog"),
+    (re.compile(r"\bmod\s+\w+\s*;"), "the dialog may not load other module files"),
+)
 SLINT_INTERNALS = (
     "private_unstable_api",
     "FieldOffsets",
@@ -751,6 +760,16 @@ def unsafe_scope_problems(relative, text):
         text.find(SLINT_SCOPE) + SLINT_SCOPE_MACRO
     ]:
         yield 0, "the slint macro must be used once, directly in mod ui"
+    allowed_path = None
+    if relative == UNSAFE_SCOPE_FILE and SLINT_SCOPE in text:
+        allowed_path = text.find(SLINT_SCOPE) + SLINT_SCOPE_PATH
+    for match in SLINT_PATH.finditer(text):
+        if match.start() != allowed_path:
+            yield match.start(), "the slint macro may not be imported or renamed"
+    if relative == UNSAFE_SCOPE_FILE:
+        for pattern, message in DIALOG_ONLY_PROBLEMS:
+            for match in pattern.finditer(text):
+                yield match.start(), message
     for name in SLINT_INTERNALS:
         for match in re.finditer(rf"\b{name}\b", text):
             yield match.start(), f"{name} is not permitted"
@@ -776,7 +795,10 @@ def rust_problems(text, relative=""):
                 yield index, ATTRIBUTE_PROBLEMS[token]
 
 
-ACTIVATION_SCRIPT = re.compile(r'const ACTIVATION_SCRIPT: &str = "(.*?)";', re.DOTALL)
+ACTIVATION_SCRIPT = re.compile(
+    r'const ACTIVATION_SCRIPT: &str = "((?:[^"\\]|\\.)*)";', re.DOTALL
+)
+SCRIPT_COMMENTS = ("//", "/*", "<!--", "-->")
 
 
 def activation_script_problems(relative, text):
@@ -787,7 +809,7 @@ def activation_script_problems(relative, text):
         yield 1, "the KWin activation script was not found"
         return
     script = match.group(1)
-    for marker in ("//", "/*"):
+    for marker in SCRIPT_COMMENTS:
         position = script.find(marker)
         if position >= 0:
             yield line_of(text, match.start(1) + position), "comments are not permitted"
@@ -999,6 +1021,15 @@ def check_cargo(root, problems):
         problems.add("Cargo.toml", 1, "package.build must be false")
     if manifest.get("workspace") is not None:
         problems.add("Cargo.toml", 1, "a workspace is not permitted")
+    if manifest.get("lib", {}).get("path") != LIBRARY_ROOT:
+        problems.add("Cargo.toml", 1, f"the library path must be {LIBRARY_ROOT}")
+    binaries = manifest.get("bin", [])
+    if [binary.get("path") for binary in binaries] != ["src/main.rs"]:
+        problems.add("Cargo.toml", 1, "the only binary path must be src/main.rs")
+    for kind in ("test", "bench", "example"):
+        for target in manifest.get(kind, []):
+            if "path" in target:
+                problems.add("Cargo.toml", 1, f"a {kind} target may not set a path")
     targets = [manifest.get("lib", {})]
     for kind in ("bin", "test", "bench", "example"):
         targets.extend(manifest.get(kind, []))

@@ -133,7 +133,8 @@ struct PendingLines {
 }
 
 pub fn dropped_text(count: usize) -> String {
-    format!("{NAME}: {count} more keys signed without a prompt.")
+    let keys = if count == 1 { "key" } else { "keys" };
+    format!("{NAME}: {count} more {keys} signed without a prompt.")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -332,9 +333,14 @@ impl Presenter {
                 drop(guard);
                 let announced = Cell::new(false);
                 let answer = self.in_window(requested, stopped, &announced);
-                if answer == Answer::Unavailable && announced.get() && !stopped() {
+                if answer == Answer::Unavailable && !stopped() {
                     let _guard = lock(&terminal_lock);
-                    let _ = tty::write_line(&terminal, &format!("{WINDOW_FAILED}\n{refused}"));
+                    let correction = if announced.get() {
+                        format!("{WINDOW_FAILED}\n{refused}")
+                    } else {
+                        refused
+                    };
+                    let _ = tty::write_line(&terminal, &correction);
                 }
                 return Some(answer);
             }
