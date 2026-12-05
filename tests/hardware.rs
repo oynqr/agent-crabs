@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::process::Command;
 
 const EXECUTABLE: &str = env!("CARGO_BIN_EXE_agent-crabs");

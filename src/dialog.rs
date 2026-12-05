@@ -1,6 +1,9 @@
 use std::cell::RefCell;
-use std::io::{self, Write as _};
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd as _;
 use std::rc::Rc;
+use std::time::Duration;
 
 use slint::ComponentHandle as _;
 use zeroize::Zeroizing;
@@ -11,7 +14,6 @@ use crate::prompt::protocol::{
     Answer, BrokerMessage, MAXIMUM_PIN_LENGTH, PROTOCOL_VERSION, PromptKind, WindowRequest,
 };
 
-#[allow(unsafe_code)]
 mod ui {
     slint::slint! {
         #[style = "qt"]
@@ -25,6 +27,7 @@ mod ui {
             in property <string> accept-label;
             in property <string> decline-label;
             in property <string> cancel-label;
+            in property <bool> return-accepts;
             in-out property <string> pin;
             callback accepted();
             callback declined();
@@ -46,6 +49,10 @@ mod ui {
                 key-pressed(event) => {
                     if (event.text == Key.Escape) {
                         root.cancelled();
+                        return accept;
+                    }
+                    if (event.text == Key.Return && root.return-accepts) {
+                        root.accepted();
                         return accept;
                     }
                     return reject;
@@ -74,13 +81,19 @@ mod ui {
                         }
                     }
 
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+
                     HorizontalBox {
                         padding: 0px;
                         alignment: end;
+                        vertical-stretch: 0;
 
                         if root.accept-label != "": Button {
                             text: root.accept-label;
                             primary: true;
+                            enabled: !root.asks-pin || root.pin != "";
                             clicked => {
                                 root.accepted();
                             }
@@ -120,6 +133,7 @@ pub struct Content {
     pub accept: &'static str,
     pub decline: &'static str,
     pub cancel: &'static str,
+    pub return_accepts: bool,
 }
 
 pub fn content(kind: &PromptKind) -> Content {
@@ -129,6 +143,7 @@ pub fn content(kind: &PromptKind) -> Content {
         accept: "",
         decline: "",
         cancel,
+        return_accepts: false,
     };
     match kind {
         PromptKind::Pin { retries } => Content {
@@ -140,6 +155,7 @@ pub fn content(kind: &PromptKind) -> Content {
             accept: OK,
             decline: "",
             cancel: CANCEL,
+            return_accepts: false,
         },
         PromptKind::Confirm => Content {
             heading: "Do you approve this use of the key?".into(),
@@ -147,8 +163,16 @@ pub fn content(kind: &PromptKind) -> Content {
             accept: APPROVE,
             decline: DENY,
             cancel: "",
+            return_accepts: false,
         },
-        PromptKind::Notice { .. } => plain(tty::instruction(kind), OK),
+        PromptKind::Notice { .. } => Content {
+            heading: tty::instruction(kind),
+            asks_pin: false,
+            accept: OK,
+            decline: "",
+            cancel: "",
+            return_accepts: true,
+        },
         PromptKind::Touch | PromptKind::NoDevice { .. } => plain(tty::instruction(kind), CANCEL),
     }
 }
@@ -161,7 +185,10 @@ pub fn accepted_answer(asks_pin: bool, pin: &str) -> Option<Answer> {
         .then(|| Answer::Pin(Zeroizing::new(pin.as_bytes().to_vec())))
 }
 
-fn show(request: &WindowRequest, shown_now: impl FnOnce() -> io::Result<()>) -> io::Result<Answer> {
+fn show(
+    request: &WindowRequest,
+    shown_now: impl FnOnce() -> io::Result<()> + 'static,
+) -> io::Result<Answer> {
     let shown = content(&request.kind);
     let dialog = PromptDialog::new().map_err(io::Error::other)?;
     dialog.set_heading(shown.heading.as_str().into());
@@ -170,6 +197,7 @@ fn show(request: &WindowRequest, shown_now: impl FnOnce() -> io::Result<()>) -> 
     dialog.set_accept_label(shown.accept.into());
     dialog.set_decline_label(shown.decline.into());
     dialog.set_cancel_label(shown.cancel.into());
+    dialog.set_return_accepts(shown.return_accepts);
     let answer: Rc<RefCell<Option<Answer>>> = Rc::new(RefCell::new(None));
     let finish = {
         let answer = Rc::clone(&answer);
@@ -201,8 +229,20 @@ fn show(request: &WindowRequest, shown_now: impl FnOnce() -> io::Result<()>) -> 
     dialog.on_cancelled(move || finish(Answer::Cancelled));
     dialog.show().map_err(io::Error::other)?;
     dialog.invoke_focus_input();
-    shown_now()?;
+    let ready_error: Rc<RefCell<Option<io::Error>>> = Rc::default();
+    {
+        let ready_error = Rc::clone(&ready_error);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Err(error) = shown_now() {
+                *ready_error.borrow_mut() = Some(error);
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }
     slint::run_event_loop().map_err(io::Error::other)?;
+    if let Some(error) = ready_error.take() {
+        return Err(error);
+    }
     Ok(answer.take().unwrap_or(Answer::Cancelled))
 }
 
@@ -216,18 +256,17 @@ pub fn run() -> io::Result<()> {
     })?;
     let request = WindowRequest::decode(&frame)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    let answer = show(&request, || {
-        let mut output = io::stdout().lock();
+    let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let mut ready_output = output.try_clone()?;
+    let answer = show(&request, move || {
         write_frame(
-            &mut output,
+            &mut ready_output,
             &BrokerMessage::Hello {
                 version: PROTOCOL_VERSION,
             }
             .encode(),
-        )?;
-        output.flush()
+        )
     })?;
-    let mut output = io::stdout().lock();
     write_frame(
         &mut output,
         &BrokerMessage::Answer {
@@ -235,8 +274,7 @@ pub fn run() -> io::Result<()> {
             answer,
         }
         .encode(),
-    )?;
-    output.flush()
+    )
 }
 
 #[cfg(test)]
@@ -251,15 +289,18 @@ mod tests {
             "Type the PIN of the security key (4 attempts remain)."
         );
         assert!(pin.asks_pin);
+        assert!(!pin.return_accepts);
         assert_eq!((pin.accept, pin.decline, pin.cancel), (OK, "", CANCEL));
         let confirm = content(&PromptKind::Confirm);
         assert!(!confirm.asks_pin);
+        assert!(!confirm.return_accepts);
         assert_eq!(
             (confirm.accept, confirm.decline, confirm.cancel),
             (APPROVE, DENY, "")
         );
         let touch = content(&PromptKind::Touch);
         assert_eq!(touch.heading, "Touch the security key.");
+        assert!(!touch.return_accepts);
         assert_eq!(
             (touch.accept, touch.decline, touch.cancel),
             ("", "", CANCEL)
@@ -275,7 +316,8 @@ mod tests {
             text: "a\u{202e}b".into(),
         });
         assert!(!notice.heading.contains('\u{202e}'));
-        assert_eq!(notice.cancel, OK);
+        assert!(notice.return_accepts);
+        assert_eq!((notice.accept, notice.decline, notice.cancel), (OK, "", ""));
     }
 
     #[test]

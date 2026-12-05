@@ -708,20 +708,63 @@ ATTRIBUTE_PROBLEMS = {
 }
 
 
-UNSAFE_ALLOWED_FILE = "src/dialog.rs"
+UNSAFE_SCOPE_FILE = "src/dialog.rs"
+FORBID_UNSAFE = "forbid("
+CRATE_ROOT = re.compile(r"src/main\.rs|tests/[^/]+\.rs|benches/[^/]+\.rs")
+CRATE_ROOT_FORBID = "#![forbid(unsafe_code)]\n"
+LIBRARY_ROOT = "src/lib.rs"
+LIBRARY_MODULE = re.compile(r"(#\[forbid\(unsafe_code\)\]\n)?pub mod (\w+);\n")
+SLINT_MACRO = re.compile(r"\bslint\s*!")
+SLINT_SCOPE = "\nmod ui {\n    slint::slint! {\n"
+SLINT_SCOPE_MACRO = len("\nmod ui {\n    slint::")
+SLINT_INTERNALS = (
+    "private_unstable_api",
+    "FieldOffsets",
+    "const_field_offset",
+    "vtable",
+)
+
+
+def library_root_problems(text):
+    position = 0
+    while position < len(text):
+        match = LIBRARY_MODULE.match(text, position)
+        if match is None:
+            yield position, "src/lib.rs may have only module declarations"
+            return
+        forbidden = match.group(1) is not None
+        if forbidden == (match.group(2) == "dialog"):
+            yield position, "each module except dialog must forbid unsafe_code"
+        position = match.end()
+
+
+def unsafe_scope_problems(relative, text):
+    if CRATE_ROOT.fullmatch(relative) and not text.startswith(CRATE_ROOT_FORBID):
+        yield 0, "a crate root must start with #![forbid(unsafe_code)]"
+    if relative == LIBRARY_ROOT:
+        yield from library_root_problems(text)
+    macros = [match.start() for match in SLINT_MACRO.finditer(text)]
+    if relative != UNSAFE_SCOPE_FILE:
+        for index in macros:
+            yield index, f"only {UNSAFE_SCOPE_FILE} may use the slint macro"
+    elif text.count(SLINT_SCOPE) != 1 or macros != [
+        text.find(SLINT_SCOPE) + SLINT_SCOPE_MACRO
+    ]:
+        yield 0, "the slint macro must be used once, directly in mod ui"
+    for name in SLINT_INTERNALS:
+        for match in re.finditer(rf"\b{name}\b", text):
+            yield match.start(), f"{name} is not permitted"
 
 
 def rust_problems(text, relative=""):
-    allowances = 0
     for token, index in rust_tokens(text):
         if token is None:
             yield index, "comments are not permitted"
         elif token == "unsafe":
             yield index, "unsafe code is not permitted"
         elif token == "unsafe_code":
-            allowances += 1
-            if relative != UNSAFE_ALLOWED_FILE or allowances > 1:
-                yield index, f"only {UNSAFE_ALLOWED_FILE} may name unsafe_code, once"
+            if not text[:index].endswith(FORBID_UNSAFE):
+                yield index, "unsafe_code may only be forbidden"
         elif token == "include":
             yield index, "the include macro is not permitted"
         elif token in ATTRIBUTE_PROBLEMS:
@@ -901,6 +944,8 @@ def check_file(path, relative, problems):
             problems.add(relative, 1, ".gitignore must have only /result and /target")
     elif suffix == ".rs":
         for index, message in rust_problems(text, relative):
+            problems.add(relative, line_of(text, index), message)
+        for index, message in unsafe_scope_problems(relative, text):
             problems.add(relative, line_of(text, index), message)
         for line, message in activation_script_problems(relative, text):
             problems.add(relative, line, message)

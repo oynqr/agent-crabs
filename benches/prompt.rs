@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::hint::black_box;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};

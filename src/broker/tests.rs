@@ -1298,3 +1298,44 @@ fn the_activation_script_activates_only_the_prompt_window() {
     drop(written);
     assert!(!path.exists());
 }
+
+#[test]
+fn a_queued_ticket_line_arrives_after_the_program_ended() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let (shown, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    let mut used = ticket(Some(pty.path.clone()));
+    used.requester.pid = holder.pid();
+    let terminal_lock = shown.terminal_lock(&pty.path);
+    let guard = terminal_lock.lock().unwrap();
+    shown.ticket_used(&used);
+    drop(holder);
+    drop(guard);
+    shown.flush_pending(&pty.path);
+    let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
+    assert!(text.contains("agent-crabs: the key"), "{text}");
+}
+
+#[test]
+fn queued_ticket_lines_have_a_limit() {
+    const EXTRA_LINES: usize = 3;
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let (shown, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    let mut used = ticket(Some(pty.path.clone()));
+    used.requester.pid = holder.pid();
+    let terminal_lock = shown.terminal_lock(&pty.path);
+    let guard = terminal_lock.lock().unwrap();
+    for _ in 0..super::present::MAXIMUM_PENDING_LINES + EXTRA_LINES {
+        shown.ticket_used(&used);
+    }
+    drop(guard);
+    shown.flush_pending(&pty.path);
+    let last = super::present::dropped_text(EXTRA_LINES);
+    let text = read_available(&mut pty.master, |text| text.contains(&last));
+    assert_eq!(
+        text.matches("agent-crabs: the key").count(),
+        super::present::MAXIMUM_PENDING_LINES,
+        "{text}"
+    );
+}

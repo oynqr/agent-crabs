@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::os::unix::net::UnixListener;

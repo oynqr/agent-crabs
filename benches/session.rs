@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::hint::black_box;
 
 use agent_crabs::composite::{self, CompositeSeed};

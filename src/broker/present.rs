@@ -18,6 +18,7 @@ const NAME: &str = "agent-crabs";
 pub const TICKET_SUMMARY: &str = "agent-crabs: a key signed without a prompt";
 pub const PIN_IN_WINDOW: &str = "agent-crabs: type the PIN in the window, not in this terminal.";
 pub const WINDOW_FAILED: &str = "agent-crabs: the window did not open.";
+pub const MAXIMUM_PENDING_LINES: usize = 16;
 
 pub trait Window: Send + Sync {
     fn available(&self) -> bool;
@@ -122,7 +123,17 @@ pub struct Presenter {
     pub writer: Arc<Writer>,
     pub notice_timeout: Duration,
     terminals: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    pending: Mutex<HashMap<String, Vec<(u32, String)>>>,
+    pending: Mutex<HashMap<String, PendingLines>>,
+}
+
+#[derive(Default)]
+struct PendingLines {
+    lines: Vec<(fs::File, String)>,
+    dropped: usize,
+}
+
+pub fn dropped_text(count: usize) -> String {
+    format!("{NAME}: {count} more keys signed without a prompt.")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,50 +159,58 @@ impl Presenter {
     fn tell_terminal(&self, pid: u32, path: &str, line: &str) {
         if let Ok(terminal) = tty::open_for(pid, path) {
             let terminal_lock = self.terminal_lock(path);
-            let _guard = lock(&terminal_lock);
+            let guard = lock(&terminal_lock);
             let _ = tty::write_line(&terminal, line);
+            self.release(path, guard);
         }
     }
 
     fn tell_terminal_when_free(&self, pid: u32, path: &str, line: String) {
+        let Ok(terminal) = tty::open_for(pid, path) else {
+            return;
+        };
         let terminal_lock = self.terminal_lock(path);
         let mut pending = lock(&self.pending);
+        let queued = pending.entry(path.to_owned()).or_default();
+        if queued.lines.len() < MAXIMUM_PENDING_LINES {
+            queued.lines.push((terminal, line));
+        } else {
+            queued.dropped += 1;
+        }
         let guard = match terminal_lock.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                pending
-                    .entry(path.to_owned())
-                    .or_default()
-                    .push((pid, line));
-                return;
-            }
+            Err(TryLockError::WouldBlock) => return,
         };
         drop(pending);
-        if let Ok(terminal) = tty::open_for(pid, path) {
-            let _ = tty::write_line(&terminal, &line);
-        }
-        drop(guard);
+        self.release(path, guard);
     }
 
-    pub(super) fn flush_pending(&self, path: &str) {
-        let terminal_lock = self.terminal_lock(path);
-        let guard = lock(&terminal_lock);
+    fn release(&self, path: &str, guard: MutexGuard<'_, ()>) {
         loop {
             let mut pending = lock(&self.pending);
-            let lines = pending.remove(path).unwrap_or_default();
-            if lines.is_empty() {
+            let queued = pending.remove(path).unwrap_or_default();
+            if queued.lines.is_empty() {
                 drop(guard);
                 drop(pending);
                 return;
             }
             drop(pending);
-            for (pid, line) in lines {
-                if let Ok(terminal) = tty::open_for(pid, path) {
-                    let _ = tty::write_line(&terminal, &line);
-                }
+            for (terminal, line) in &queued.lines {
+                let _ = tty::write_line(terminal, line);
+            }
+            if queued.dropped > 0
+                && let Some((terminal, _)) = queued.lines.last()
+            {
+                let _ = tty::write_line(terminal, &dropped_text(queued.dropped));
             }
         }
+    }
+
+    pub(super) fn flush_pending(&self, path: &str) {
+        let terminal_lock = self.terminal_lock(path);
+        let guard = lock(&terminal_lock);
+        self.release(path, guard);
     }
 
     pub fn present(&self, prompt: &Prompt, pidfd: Option<&OwnedFd>, state: &PromptState) {
@@ -305,17 +324,21 @@ impl Presenter {
             return None;
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
+            let refused = format!(
+                "{request}\n{NAME}: input is not possible on this terminal: {}.",
+                refusal.reason()
+            );
             if window_available {
                 drop(guard);
-                return Some(self.in_window(requested, stopped, &Cell::new(false)));
+                let announced = Cell::new(false);
+                let answer = self.in_window(requested, stopped, &announced);
+                if answer == Answer::Unavailable && announced.get() && !stopped() {
+                    let _guard = lock(&terminal_lock);
+                    let _ = tty::write_line(&terminal, &format!("{WINDOW_FAILED}\n{refused}"));
+                }
+                return Some(answer);
             }
-            let _ = tty::write_line(
-                &terminal,
-                &format!(
-                    "{request}\n{NAME}: input is not possible on this terminal: {}.",
-                    refusal.reason()
-                ),
-            );
+            let _ = tty::write_line(&terminal, &refused);
             return Some(Answer::Unavailable);
         }
         if tty::write_text(&terminal, &format!("{request}\n{instruction}")).is_err() {

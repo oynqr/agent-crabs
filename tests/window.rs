@@ -1,5 +1,10 @@
+#![forbid(unsafe_code)]
+
 use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -10,19 +15,30 @@ use agent_crabs::prompt::protocol::{BrokerMessage, PROTOCOL_VERSION, PromptKind,
 const EXECUTABLE: &str = env!("CARGO_BIN_EXE_agent-crabs");
 const QT_PLUGIN_PATH: &str = env!("AGENT_CRABS_QT_PLUGIN_PATH");
 const STARTUP: Duration = Duration::from_secs(20);
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
-struct Window(Child);
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
+struct Window(Child, PathBuf);
 
 impl Drop for Window {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
 fn window() -> Window {
-    let runtime = std::env::temp_dir().join(format!("agent-crabs-window-{}", std::process::id()));
-    std::fs::create_dir_all(&runtime).unwrap();
+    let runtime = std::env::temp_dir().join(format!(
+        "agent-crabs-window-{}-{}",
+        std::process::id(),
+        WINDOWS.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::DirBuilder::new()
+        .mode(PRIVATE_DIRECTORY_MODE)
+        .create(&runtime)
+        .unwrap();
     Window(
         Command::new(EXECUTABLE)
             .arg("prompt-window")
@@ -35,6 +51,7 @@ fn window() -> Window {
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        runtime,
     )
 }
 

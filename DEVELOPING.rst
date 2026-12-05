@@ -66,6 +66,16 @@ forces the second version. The check compares compatible versions in the
 same way as Cargo: ``1.x`` and ``1.y`` are one version, ``0.1.x`` and
 ``0.1.y`` are one version, but ``0.0.1`` and ``0.0.2`` are two versions.
 
+``Cargo.lock`` keeps ``flate2`` at version 1.1.9 and ``clru`` at version
+0.6.2. Newer versions add a second version of ``miniz_oxide`` and
+``hashbrown``. If an update removes these versions, the ``duplicates`` check
+fails. Then use these commands:
+
+.. code-block:: bash
+
+  nix run .#update-lock -- --package flate2 --precise 1.1.9
+  nix run .#update-lock -- --package clru --precise 0.6.2
+
 Safety rules
 ------------
 

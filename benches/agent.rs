@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::hint::black_box;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
