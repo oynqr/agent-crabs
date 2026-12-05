@@ -712,6 +712,7 @@ impl Daemon {
             Some(Err(error)) => return refuse(&error.to_string()),
         };
         let fingerprint = public_key.fingerprint();
+        let algorithm = public_key.algorithm();
         let loaded = LoadedKey {
             stored: StoredKey::Sk(SkKey {
                 application: application.into(),
@@ -731,7 +732,7 @@ impl Daemon {
         match self.store_mut().add(loaded) {
             Ok(()) => {
                 log::notice(format_args!(
-                    "process {} added the key {fingerprint}",
+                    "process {} added the key {fingerprint} ({algorithm})",
                     peer.pid
                 ));
                 true

@@ -3316,6 +3316,44 @@ fn security_key_certificates_are_added_listed_used_and_removed() {
 }
 
 #[test]
+fn two_certificates_of_one_key_are_separate_identities() {
+    use crate::agent::destination::testing::{CertificateFields, certificate_for, host};
+    let (daemon, _signer) = managed_daemon();
+    let key = sk_public_key(7);
+    let authority = host(9);
+    let for_alice = certificate_for(
+        &key,
+        &authority,
+        &CertificateFields {
+            principals: &["alice"],
+            host: false,
+            ..CertificateFields::default()
+        },
+    );
+    let for_bob = certificate_for(
+        &key,
+        &authority,
+        &CertificateFields {
+            principals: &["bob"],
+            host: false,
+            ..CertificateFields::default()
+        },
+    );
+    for (certificate, comment) in [(&for_alice, "alice"), (&for_bob, "bob")] {
+        let added = sk_certificate_message(certificate, &key, comment, &[]);
+        assert_eq!(&daemon.dispatch(&added, peer(), None)[..], SUCCESS_REPLY);
+    }
+    let before = listed(&daemon, peer());
+    assert_eq!(before[before.len() - 2..], ["alice", "bob"]);
+    let mut remove = vec![REMOVE_IDENTITY];
+    remove.put_string(&for_alice);
+    assert_eq!(&daemon.dispatch(&remove, peer(), None)[..], SUCCESS_REPLY);
+    let mut after = before;
+    after.retain(|comment| comment != "alice");
+    assert_eq!(listed(&daemon, peer()), after);
+}
+
+#[test]
 fn a_reload_keeps_the_destinations_of_an_added_key() {
     use crate::agent::destination::testing::{destination, hop, host, origin};
     let a = host(1);

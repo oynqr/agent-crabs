@@ -70,9 +70,18 @@ pub fn certificate_for(
     authority: &Host,
     fields: &CertificateFields<'_>,
 ) -> Vec<u8> {
+    certificate_named(key.certificate_algorithm(), key, authority, fields)
+}
+
+pub fn certificate_named(
+    name: &str,
+    key: &PublicKey,
+    authority: &Host,
+    fields: &CertificateFields<'_>,
+) -> Vec<u8> {
     let plain = key.to_blob();
     let mut certificate = Vec::new();
-    certificate.put_str(key.certificate_algorithm());
+    certificate.put_str(name);
     certificate.put_string(&NONCE);
     certificate.extend_from_slice(&plain[wire::string_length(key.algorithm().len())..]);
     certificate.put_bytes(&SERIAL.to_be_bytes());

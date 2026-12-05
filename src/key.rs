@@ -6,7 +6,7 @@ use base64ct::{Base64, Base64Unpadded, Encoding as _};
 use sha2::{Digest, Sha256};
 
 use crate::composite::{self, CompositeError, CompositePublicKey};
-use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM, Certificate};
+use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM};
 use crate::wire::{self, FormatError, Reader, Writer};
 
 pub const ED25519_ALGORITHM: &str = "ssh-ed25519";
@@ -19,6 +19,8 @@ pub const ED25519_SIGNATURE_LENGTH: usize = 64;
 const SHA256_LENGTH: usize = 32;
 const SK_SIGNED_DATA_LENGTH: usize = SHA256_LENGTH + 1 + size_of::<u32>() + SHA256_LENGTH;
 const UNKNOWN_ALGORITHM: FormatError = FormatError("the key algorithm is not supported");
+const CERTIFICATE_NAME_MISMATCH: FormatError =
+    FormatError("the certificate type does not agree with the type of its key");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureError {
@@ -55,29 +57,22 @@ impl From<CompositeError> for SignatureError {
 pub struct UserCertificate {
     blob: Box<[u8]>,
     key: PublicKey,
-    certificate: Certificate,
 }
 
 impl UserCertificate {
     pub fn parse(blob: &[u8]) -> wire::Result<Self> {
-        let (key, certificate) = hostkey::parse_user_certificate(blob)?;
+        let key = hostkey::parse_user_certificate(blob)?;
+        if Reader::new(blob).str()? != key.certificate_algorithm() {
+            return Err(CERTIFICATE_NAME_MISMATCH);
+        }
         Ok(Self {
             blob: blob.into(),
             key,
-            certificate,
         })
-    }
-
-    pub fn blob(&self) -> &[u8] {
-        &self.blob
     }
 
     pub const fn key(&self) -> &PublicKey {
         &self.key
-    }
-
-    pub const fn certificate(&self) -> &Certificate {
-        &self.certificate
     }
 }
 
@@ -161,36 +156,37 @@ impl PublicKey {
     }
 
     pub fn blob_length(&self) -> usize {
-        if let Self::Certificate(certificate) = self {
-            return certificate.blob.len();
-        }
-        wire::string_length(self.algorithm().len())
-            + match self {
-                Self::MlDsa44Ed25519(_) => wire::string_length(composite::PUBLIC_KEY_LENGTH),
-                Self::SkEd25519 { application, .. } => {
-                    wire::string_length(ED25519_PUBLIC_KEY_LENGTH)
-                        + wire::string_length(application.len())
-                }
-                Self::Ed25519(_) | Self::Certificate(_) => {
-                    wire::string_length(ED25519_PUBLIC_KEY_LENGTH)
-                }
+        let name_length = wire::string_length(self.algorithm().len());
+        match self {
+            Self::MlDsa44Ed25519(_) => {
+                name_length + wire::string_length(composite::PUBLIC_KEY_LENGTH)
             }
+            Self::SkEd25519 { application, .. } => {
+                name_length
+                    + wire::string_length(ED25519_PUBLIC_KEY_LENGTH)
+                    + wire::string_length(application.len())
+            }
+            Self::Ed25519(_) => name_length + wire::string_length(ED25519_PUBLIC_KEY_LENGTH),
+            Self::Certificate(certificate) => certificate.blob.len(),
+        }
     }
 
     pub fn write_blob(&self, output: &mut Vec<u8>) {
-        if let Self::Certificate(certificate) = self {
-            output.extend_from_slice(&certificate.blob);
-            return;
-        }
-        output.put_str(self.algorithm());
         match self {
-            Self::MlDsa44Ed25519(key) => output.put_string(key.as_bytes()),
+            Self::MlDsa44Ed25519(key) => {
+                output.put_str(self.algorithm());
+                output.put_string(key.as_bytes());
+            }
             Self::SkEd25519 { key, application } => {
+                output.put_str(self.algorithm());
                 output.put_string(key);
                 output.put_str(application);
             }
-            Self::Ed25519(key) => output.put_string(key),
-            Self::Certificate(_) => {}
+            Self::Ed25519(key) => {
+                output.put_str(self.algorithm());
+                output.put_string(key);
+            }
+            Self::Certificate(certificate) => output.extend_from_slice(&certificate.blob),
         }
     }
 
@@ -242,26 +238,31 @@ impl PublicKey {
         Ok((key, comment))
     }
 
-    pub fn verify(&self, data: &[u8], signature_blob: &[u8]) -> Result<(), SignatureError> {
-        if let Self::Certificate(certificate) = self {
-            return certificate.key.verify(data, signature_blob);
-        }
+    fn signature_reader<'a>(&self, signature_blob: &'a [u8]) -> Result<Reader<'a>, SignatureError> {
         let mut reader = Reader::new(signature_blob);
         if reader.str()? != self.algorithm() {
             return Err(SignatureError::WrongAlgorithm);
         }
+        Ok(reader)
+    }
+
+    pub fn verify(&self, data: &[u8], signature_blob: &[u8]) -> Result<(), SignatureError> {
         match self {
+            Self::Certificate(certificate) => certificate.key.verify(data, signature_blob),
             Self::MlDsa44Ed25519(key) => {
+                let mut reader = self.signature_reader(signature_blob)?;
                 let signature = reader.fixed_string::<{ composite::SIGNATURE_LENGTH }>()?;
                 reader.finish()?;
                 Ok(key.verify(data, signature)?)
             }
             Self::Ed25519(key) => {
+                let mut reader = self.signature_reader(signature_blob)?;
                 let signature = reader.fixed_string()?;
                 reader.finish()?;
                 verify_ed25519(key, data, signature)
             }
             Self::SkEd25519 { key, application } => {
+                let mut reader = self.signature_reader(signature_blob)?;
                 let signature = reader.fixed_string()?;
                 let flags = reader.u8()?;
                 let counter = reader.u32()?;
@@ -273,7 +274,6 @@ impl PublicKey {
                 signed.extend_from_slice(&Sha256::digest(data));
                 verify_ed25519(key, &signed, signature)
             }
-            Self::Certificate(_) => Err(SignatureError::WrongAlgorithm),
         }
     }
 }
@@ -488,5 +488,36 @@ mod tests {
             PublicKey::from_blob(&certificate_for(&sk, &authority, &user_fields)).unwrap();
         assert_eq!(sk_certificate.algorithm(), SK_ED25519_CERTIFICATE_ALGORITHM);
         assert_eq!(sk_certificate.plain(), &sk);
+    }
+
+    #[test]
+    fn certificates_need_the_name_of_their_key_type() {
+        use crate::agent::destination::testing::{CertificateFields, certificate_named, host};
+        use crate::composite::CompositeSeed;
+
+        let authority = host(9);
+        let user_fields = CertificateFields {
+            host: false,
+            ..CertificateFields::default()
+        };
+        let sk = PublicKey::SkEd25519 {
+            key: [4; ED25519_PUBLIC_KEY_LENGTH],
+            application: "ssh:".into(),
+        };
+        let composite = PublicKey::MlDsa44Ed25519(CompositeSeed::from_bytes(&[3; 64]).public_key());
+        let ed25519 = host(1).public_key();
+        for (key, alias) in [
+            (&sk, "sk-ssh-ed25519@openssh.com-cert-v01@openssh.com"),
+            (&composite, "ssh-mldsa44-ed25519-cert-v01@openssh.com"),
+            (&ed25519, COMPOSITE_CERTIFICATE_ALGORITHM),
+            (&ed25519, SK_ED25519_CERTIFICATE_ALGORITHM),
+            (&sk, ED25519_CERTIFICATE_ALGORITHM),
+        ] {
+            let blob = certificate_named(alias, key, &authority, &user_fields);
+            assert!(PublicKey::from_blob(&blob).is_err(), "{alias}");
+            let right =
+                certificate_named(key.certificate_algorithm(), key, &authority, &user_fields);
+            assert_eq!(PublicKey::from_blob(&right).unwrap().plain(), key);
+        }
     }
 }

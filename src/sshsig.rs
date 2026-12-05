@@ -11,6 +11,8 @@ const NOT_SSHSIG: FormatError = FormatError("the data is not an SSH signature");
 const UNSUPPORTED_VERSION: FormatError = FormatError("the SSH signature version is not supported");
 const UNKNOWN_HASH: FormatError = FormatError("the hash algorithm is not supported");
 const WRONG_HASH_LENGTH: FormatError = FormatError("the message hash has the wrong length");
+const CERTIFICATE_SIGNER: FormatError =
+    FormatError("SSH signatures with a certificate are not supported");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlgorithm {
@@ -125,6 +127,9 @@ impl Signature {
             return Err(UNSUPPORTED_VERSION);
         }
         let public_key = PublicKey::from_blob(reader.string()?)?;
+        if matches!(public_key, PublicKey::Certificate(_)) {
+            return Err(CERTIFICATE_SIGNER);
+        }
         let namespace = reader.str()?.to_owned();
         reader.string()?;
         let hash_algorithm = HashAlgorithm::from_name(reader.str()?)?;
@@ -239,5 +244,26 @@ mod tests {
         let mut data = signature_for(&seed, b"message").encode();
         data[MAGIC.len() + 3] = 2;
         assert_eq!(Signature::parse(&data), Err(UNSUPPORTED_VERSION));
+    }
+
+    #[test]
+    fn signatures_with_a_certificate_are_refused() {
+        use crate::agent::destination::testing::{CertificateFields, certificate_for, host};
+
+        let seed = CompositeSeed::from_bytes(&[5; 64]);
+        let mut signature = signature_for(&seed, b"message");
+        let certificate = certificate_for(
+            &signature.public_key,
+            &host(9),
+            &CertificateFields {
+                host: false,
+                ..CertificateFields::default()
+            },
+        );
+        signature.public_key = PublicKey::from_blob(&certificate).unwrap();
+        assert_eq!(
+            Signature::parse(&signature.encode()).map(drop),
+            Err(CERTIFICATE_SIGNER)
+        );
     }
 }

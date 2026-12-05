@@ -21,6 +21,11 @@ pub const RSA_ALGORITHM: &str = "ssh-rsa";
 pub const RSA_SHA256_ALGORITHM: &str = "rsa-sha2-256";
 pub const RSA_SHA512_ALGORITHM: &str = "rsa-sha2-512";
 pub const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
+pub const ED25519_HOST_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
+pub const ECDSA_P256_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp256-cert-v01@openssh.com";
+pub const ECDSA_P384_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp384-cert-v01@openssh.com";
+pub const ECDSA_P521_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp521-cert-v01@openssh.com";
+pub const RSA_CERTIFICATE_ALGORITHM: &str = "ssh-rsa-cert-v01@openssh.com";
 pub const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
 pub const MINIMUM_RSA_BITS: usize = 1024;
 pub const MAXIMUM_RSA_BITS: usize = 16384;
@@ -241,7 +246,12 @@ pub fn certificate_base(algorithm: &str) -> Option<&str> {
         COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
         SK_ED25519_CERTIFICATE_ALGORITHM => Some(SK_ED25519_ALGORITHM),
         SK_ECDSA_P256_CERTIFICATE_ALGORITHM => Some(SK_ECDSA_P256_ALGORITHM),
-        _ => algorithm.strip_suffix(CERTIFICATE_SUFFIX),
+        ED25519_HOST_CERTIFICATE_ALGORITHM => Some(ED25519_ALGORITHM),
+        ECDSA_P256_CERTIFICATE_ALGORITHM => Some(ECDSA_P256_ALGORITHM),
+        ECDSA_P384_CERTIFICATE_ALGORITHM => Some(ECDSA_P384_ALGORITHM),
+        ECDSA_P521_CERTIFICATE_ALGORITHM => Some(ECDSA_P521_ALGORITHM),
+        RSA_CERTIFICATE_ALGORITHM => Some(RSA_ALGORITHM),
+        _ => None,
     }
 }
 
@@ -406,12 +416,10 @@ impl Plain {
     }
 }
 
-pub fn parse_user_certificate(blob: &[u8]) -> Result<(PublicKey, Certificate)> {
+pub fn parse_user_certificate(blob: &[u8]) -> Result<PublicKey> {
     let parsed = HostKey::parse_as(blob, Role::User)?;
     match (parsed.key, parsed.certificate) {
-        (Plain::Ssh(key), Some(certificate)) if certificate.kind == USER_CERTIFICATE => {
-            Ok((key, certificate))
-        }
+        (Plain::Ssh(key), Some(certificate)) if certificate.kind == USER_CERTIFICATE => Ok(key),
         _ => Err(NOT_USER_CERTIFICATE),
     }
 }
