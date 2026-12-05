@@ -15,6 +15,8 @@ pub const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
 pub const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";
 pub const DELETE_EXTENSION: &str = "delete@agent-crabs";
 pub const EXPORT_EXTENSION: &str = "export@agent-crabs";
+pub const CERTIFY_EXTENSION: &str = "certify@agent-crabs";
+pub const UNCERTIFY_EXTENSION: &str = "uncertify@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;

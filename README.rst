@@ -179,8 +179,9 @@ Commands
 ``agent-crabs delete <key>``
   Remove a key from the state directory of the agent. Touch a security key of
   the key. Root does not touch a security key. Thus root can remove a key if
-  all its security keys are lost. The agent also removes the file of the key
-  in the ``exports`` directory and the tickets of the key. To remove a key
+  all its security keys are lost. The agent also removes the certificate of
+  the key, the file of the key in the ``exports`` directory and the tickets of
+  the key. To remove a key
   that the configuration declares, change the configuration. For such a key,
   the command removes only the copies of the key file in the state directory
   of the agent.
@@ -194,6 +195,17 @@ Commands
     Write the key file to this file. The file must not exist.
 
   The unenroll, delete and export commands also accept ``--socket <path>``.
+
+``agent-crabs certify <path>``
+  Add an OpenSSH user certificate to a key in the state directory. The agent
+  shows the certificate as one more key and signs with the key. The agent
+  keeps the certificate in the file ``<fingerprint>-cert.pub`` next to the
+  key file. To add a certificate to a key that the configuration declares,
+  declare the certificate in the configuration.
+
+``agent-crabs uncertify <key>``
+  Remove the certificate of a key from the state directory. Give the
+  fingerprint of the key.
 
 ``agent-crabs forget``
   Remove the tickets of this terminal from the agent.

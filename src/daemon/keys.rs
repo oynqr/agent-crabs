@@ -17,6 +17,8 @@ use crate::openssh_key::{self, PrivateKey};
 pub const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
 pub const KEYS_DIRECTORY: &str = "keys";
 pub const KEY_SUFFIX: &str = ".key";
+pub const CERTIFICATE_FILE_SUFFIX: &str = "-cert.pub";
+pub const NOT_A_CERTIFICATE_OF_THE_KEY: &str = "the file is not a user certificate of the key";
 pub const DECLARED_KEY_PREFIX: &str = "key-";
 pub const DECLARED_SK_KEY_PREFIX: &str = "sk-";
 pub const MISSING_SALT_SECRET: &str =
@@ -50,7 +52,7 @@ pub struct SkKey {
     pub key_handle: Box<[u8]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StoredKey {
     Composite(Box<KeyFile>),
     Sk(SkKey),
@@ -400,6 +402,41 @@ fn composite_key(
     })
 }
 
+pub fn certificate_path(key: &Path) -> PathBuf {
+    let name = key
+        .file_name()
+        .map_or_else(Default::default, |name| name.to_string_lossy());
+    let base = name.strip_suffix(KEY_SUFFIX).unwrap_or(&name);
+    key.with_file_name(format!("{base}{CERTIFICATE_FILE_SUFFIX}"))
+}
+
+fn certified(key: &LoadedKey) -> Option<Result<LoadedKey, String>> {
+    let path = certificate_path(&key.path);
+    let ignored = |reason: &dyn std::fmt::Display| format!("ignored {}: {reason}", path.display());
+    let text = match read_bounded(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(Err(ignored(&error))),
+    };
+    let certificate = match PublicKey::from_openssh_line(&text) {
+        Ok((certificate @ PublicKey::Certificate(_), _))
+            if *certificate.plain() == key.public_key =>
+        {
+            certificate
+        }
+        Ok(_) => return Some(Err(ignored(&NOT_A_CERTIFICATE_OF_THE_KEY))),
+        Err(error) => return Some(Err(ignored(&error))),
+    };
+    Some(Ok(LoadedKey {
+        stored: key.stored.clone(),
+        public_key: certificate,
+        comment: key.comment.clone(),
+        source: key.source,
+        path: key.path.clone(),
+        constraints: KeyConstraints::default(),
+    }))
+}
+
 fn sk_key(path: &Path) -> Result<LoadedKey, String> {
     let text = read_bounded(path).map_err(|error| error.to_string())?;
     let parsed = openssh_key::parse(&text).map_err(|error| error.to_string())?;
@@ -466,6 +503,9 @@ fn candidates(
         match sorted_entries(credentials) {
             Ok(entries) => {
                 for (name, path) in entries {
+                    if name.ends_with(CERTIFICATE_FILE_SUFFIX) {
+                        continue;
+                    }
                     if name.starts_with(DECLARED_KEY_PREFIX) {
                         found.push((path, KeySource::Declared, false));
                     } else if name.starts_with(DECLARED_SK_KEY_PREFIX) {
@@ -526,10 +566,30 @@ pub fn load_with(
             Ok(key)
         });
         match result {
-            Ok(key) => entries.push(Entry {
-                key: Arc::new(key),
-                hidden: false,
-            }),
+            Ok(key) => {
+                let certificate = certified(&key);
+                entries.push(Entry {
+                    key: Arc::new(key),
+                    hidden: false,
+                });
+                match certificate.map(|loaded| {
+                    loaded.and_then(|certificate| {
+                        identities
+                            .push(certificate.public_key.clone(), &certificate.comment)
+                            .map_err(|error| {
+                                format!("ignored the certificate of {}: {error}", path.display())
+                            })?;
+                        Ok(certificate)
+                    })
+                }) {
+                    None => {}
+                    Some(Ok(certificate)) => entries.push(Entry {
+                        key: Arc::new(certificate),
+                        hidden: false,
+                    }),
+                    Some(Err(problem)) => problems.push(problem),
+                }
+            }
             Err(problem) => problems.push(format!("ignored {}: {problem}", path.display())),
         }
     }

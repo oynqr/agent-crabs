@@ -40,9 +40,10 @@ use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
 use crate::key::{Fingerprint, PublicKey, UserCertificate};
 use crate::manage::{
-    self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
-    LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
-    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, UNENROLL_EXTENSION,
+    self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION,
+    IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, UNCERTIFY_EXTENSION,
+    UNENROLL_EXTENSION,
 };
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 use crate::requester::ProcessStat;
@@ -195,6 +196,10 @@ fn change_keys(
         EXPORT_EXTENSION => management
             .export(caller.keys, &manage::decode_fingerprint(contents).ok()?)
             .map(|text| manage::encode_text(&text)),
+        CERTIFY_EXTENSION => made(management.certify(caller, &manage::decode_text(contents).ok()?)),
+        UNCERTIFY_EXTENSION => {
+            made(management.uncertify(caller, &manage::decode_fingerprint(contents).ok()?))
+        }
         _ => return None,
     })
 }
@@ -483,6 +488,8 @@ impl Daemon {
                     | UNENROLL_EXTENSION
                     | DELETE_EXTENSION
                     | EXPORT_EXTENSION
+                    | CERTIFY_EXTENSION
+                    | UNCERTIFY_EXTENSION
                     | SALT_EXPORT_EXTENSION
                     | SALT_IMPORT_EXTENSION
                     | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer, client),
@@ -532,7 +539,7 @@ impl Daemon {
                 return status(false);
             }
             KEYGEN_EXTENSION | IMPORT_EXTENSION | ENROLL_EXTENSION | UNENROLL_EXTENSION
-            | DELETE_EXTENSION | EXPORT_EXTENSION => {
+            | DELETE_EXTENSION | EXPORT_EXTENSION | CERTIFY_EXTENSION | UNCERTIFY_EXTENSION => {
                 match change_keys(management, &caller, name, contents) {
                     Some(result) => result.map(|reply| payload.extend(reply)),
                     None => return status(false),

@@ -462,3 +462,72 @@ fn ssh_add_adds_security_key_certificates() {
     assert!(removed.status.success(), "{removed:?}");
     assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
 }
+
+#[test]
+fn certify_adds_a_certificate_of_openssh_to_a_key() {
+    let directory = Directory::new("certify");
+    let state = directory.path("state");
+    fs::create_dir_all(state.join("keys")).unwrap();
+    fs::write(state.join("salt-secret"), SALT).unwrap();
+    let file = key_file(&SaltSecret::from_bytes(&SALT));
+    fs::write(state.join("keys/test.key"), file.to_armored()).unwrap();
+    let public_key = PublicKey::MlDsa44Ed25519(file.public_key().clone());
+    let public_path = directory.path("key.pub");
+    fs::write(&public_path, public_key.to_openssh_line(COMMENT) + "\n").unwrap();
+    let authority = directory.path("ca");
+    let authority = authority.to_str().unwrap();
+    ssh_keygen(&["-q", "-t", "ed25519", "-N", "", "-f", authority]);
+    ssh_keygen(&[
+        "-q",
+        "-s",
+        authority,
+        "-I",
+        "test",
+        "-n",
+        "alice",
+        public_path.to_str().unwrap(),
+    ]);
+    let certificate_path = directory.path("key-cert.pub");
+    let certificate = fs::read_to_string(&certificate_path).unwrap();
+    let certificate_blob = certificate.split_whitespace().nth(1).unwrap().to_owned();
+
+    let _daemon = start(&directory, &state);
+    let socket = directory.path("agent.sock");
+    assert!(wait_for_listing(&socket).status.success());
+    let socket_text = socket.to_str().unwrap();
+    let certified = Command::new(EXECUTABLE)
+        .args([
+            "certify",
+            "--socket",
+            socket_text,
+            certificate_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(certified.status.success(), "{certified:?}");
+    assert!(state.join("keys/test-cert.pub").exists());
+    let listed = String::from_utf8(ssh_add(&socket, &["-L"]).stdout).unwrap();
+    assert!(
+        listed
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(certificate_blob.as_str())),
+        "{listed}"
+    );
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+
+    let uncertified = Command::new(EXECUTABLE)
+        .args([
+            "uncertify",
+            "--socket",
+            socket_text,
+            &public_key.fingerprint().to_string(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(uncertified.status.success(), "{uncertified:?}");
+    assert!(!state.join("keys/test-cert.pub").exists());
+    let listed = String::from_utf8(ssh_add(&socket, &["-L"]).stdout).unwrap();
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+}

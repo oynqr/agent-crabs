@@ -31,6 +31,9 @@ const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agen
 const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 private key";
 const ALREADY_KNOWN: &str = "the agent has this key already";
 const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";
+const NOT_A_CERTIFICATE: &str = "the file is not an OpenSSH user certificate";
+const DECLARED_CERTIFICATE: &str =
+    "the configuration declares this key; declare its certificate in the configuration";
 const KEY_CHANGED: &str =
     "the key file changed; the agent loaded the keys again, so try the request again";
 const LOCKED_DURING_CREATION: &str =
@@ -640,6 +643,9 @@ impl Management {
     }
 
     fn removable(&self, key: &LoadedKey) -> Vec<PathBuf> {
+        let certificate = (key.source == KeySource::State)
+            .then(|| keys::certificate_path(&key.path))
+            .filter(|path| path.symlink_metadata().is_ok());
         let state_file = if key.source == KeySource::State {
             Some(key.path.clone()).filter(|path| path.symlink_metadata().is_ok())
         } else {
@@ -648,6 +654,7 @@ impl Management {
         };
         state_file
             .into_iter()
+            .chain(certificate)
             .chain(Some(self.export_path(key)).filter(|path| has_key(path, key)))
             .collect()
     }
@@ -686,6 +693,60 @@ impl Management {
                 path.display()
             )),
         }
+    }
+
+    pub fn certify(&self, caller: &Caller<'_>, text: &str) -> Result<Made, String> {
+        let (certificate, comment) = PublicKey::from_openssh_line(text)
+            .map_err(|error| format!("the certificate is not valid: {error}"))?;
+        if !matches!(certificate, PublicKey::Certificate(_)) {
+            return Err(NOT_A_CERTIFICATE.into());
+        }
+        let (key, _) = find_encrypted(caller.keys, &certificate.fingerprint().to_string())?;
+        if *certificate.plain() != key.public_key {
+            return Err(keys::NOT_A_CERTIFICATE_OF_THE_KEY.into());
+        }
+        if key.source != KeySource::State {
+            return Err(DECLARED_CERTIFICATE.into());
+        }
+        let mut store = self.store();
+        let path = keys::certificate_path(&key.path);
+        let line = certificate.to_openssh_line(comment);
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(NO_SUCH_KEY.into());
+        };
+        write_atomically(
+            directory,
+            &name.to_string_lossy(),
+            format!("{line}\n").as_bytes(),
+        )
+        .map_err(failure("the certificate file cannot be written"))?;
+        let id = self.salt.current().map(|secret| secret.id());
+        self.reload(&mut store, caller.keys, id.as_ref());
+        Ok(Made {
+            line,
+            notes: vec![format!("wrote the file {}", path.display())],
+        })
+    }
+
+    pub fn uncertify(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
+        let (key, _) = find_encrypted(caller.keys, fingerprint)?;
+        if key.source != KeySource::State {
+            return Err(DECLARED_CERTIFICATE.into());
+        }
+        let mut store = self.store();
+        let path = keys::certificate_path(&key.path);
+        if !remove_synced(&path)? {
+            return Err(format!(
+                "the key has no certificate file {}",
+                path.display()
+            ));
+        }
+        let id = self.salt.current().map(|secret| secret.id());
+        self.reload(&mut store, caller.keys, id.as_ref());
+        Ok(Made {
+            line: key.public_key.to_openssh_line(&key.comment),
+            notes: vec![format!("removed the file {}", path.display())],
+        })
     }
 
     fn write_key(&self, file: &KeyFile) -> Result<String, String> {

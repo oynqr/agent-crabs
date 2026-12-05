@@ -3347,3 +3347,125 @@ fn a_reload_keeps_the_destinations_of_an_added_key() {
     store.reload(loaded).unwrap();
     assert_eq!(store.keys()[0].constraints.destinations, Some(list));
 }
+
+fn user_certificate_of(key: &PublicKey, comment: &str) -> (PublicKey, String) {
+    use crate::agent::destination::testing::{CertificateFields, certificate_for, host};
+    let user_fields = CertificateFields {
+        host: false,
+        ..CertificateFields::default()
+    };
+    let certificate = PublicKey::from_blob(&certificate_for(key, &host(9), &user_fields)).unwrap();
+    let line = certificate.to_openssh_line(comment);
+    (certificate, line)
+}
+
+fn listed_blobs(daemon: &Daemon) -> Vec<Vec<u8>> {
+    let answer = daemon.dispatch(&[REQUEST_IDENTITIES], own_peer(), None);
+    let mut reader = Reader::new(&answer[4..]);
+    assert_eq!(reader.u8(), Ok(IDENTITIES_ANSWER));
+    let count = reader.u32().unwrap();
+    (0..count)
+        .map(|_| {
+            let blob = reader.string().unwrap().to_vec();
+            reader.str().unwrap();
+            blob
+        })
+        .collect()
+}
+
+#[test]
+fn certificates_of_state_keys_are_added_listed_and_removed() {
+    use crate::agent::destination::testing::{CertificateFields, certificate_for, host};
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let (certificate, line) = user_certificate_of(&key, "certified");
+    let certify = |text: &str| {
+        key_call(
+            &enrolling,
+            manage::CERTIFY_EXTENSION,
+            &manage::encode_text(text),
+        )
+    };
+
+    let other = key_file(&SaltSecret::from_bytes(&SALT), 2, "other");
+    let (_, other_line) = user_certificate_of(
+        &PublicKey::MlDsa44Ed25519(other.public_key().clone()),
+        "other",
+    );
+    assert!(certify(&other_line).is_err());
+    let host_certificate = PublicKey::from_blob(&certificate_for(
+        &key,
+        &host(9),
+        &CertificateFields::default(),
+    ));
+    assert!(host_certificate.is_err());
+    assert!(certify(&key.to_openssh_line("plain")).is_err());
+    assert!(certify("not a key").is_err());
+
+    certify(&line).unwrap();
+    let certificate_file = keys::certificate_path(&enrolling.path);
+    assert_eq!(
+        fs::read_to_string(&certificate_file).unwrap(),
+        format!("{line}\n")
+    );
+    let blobs = listed_blobs(&enrolling.daemon);
+    assert!(blobs.contains(&key.to_blob()));
+    assert!(blobs.contains(&certificate.to_blob()));
+
+    let fingerprint = manage::encode_fingerprint(&enrolling.fingerprint);
+    key_call(&enrolling, manage::UNCERTIFY_EXTENSION, &fingerprint).unwrap();
+    assert!(!certificate_file.exists());
+    assert!(!listed_blobs(&enrolling.daemon).contains(&certificate.to_blob()));
+    assert!(key_call(&enrolling, manage::UNCERTIFY_EXTENSION, &fingerprint).is_err());
+
+    certify(&line).unwrap();
+    key_call(&enrolling, DELETE_EXTENSION, &fingerprint).unwrap();
+    assert!(!certificate_file.exists());
+    assert_eq!(listed_blobs(&enrolling.daemon), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn declared_keys_take_certificates_from_the_credentials() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, true);
+    let key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let (certificate, line) = user_certificate_of(&key, "declared");
+    assert!(
+        key_call(
+            &enrolling,
+            manage::CERTIFY_EXTENSION,
+            &manage::encode_text(&line)
+        )
+        .is_err()
+    );
+    let credentials = directory.subdirectory("credentials");
+    let state = directory.subdirectory("state");
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let certificate_file = credentials.join("key-0-cert.pub");
+    fs::write(&certificate_file, &line).unwrap();
+    let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_secret.id()));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(store.keys().len(), 2);
+    assert_eq!(store.keys()[0].public_key, key);
+    assert_eq!(store.keys()[1].public_key, certificate);
+    assert_eq!(store.keys()[1].comment, store.keys()[0].comment);
+    assert!(matches!(store.keys()[1].stored, StoredKey::Composite(_)));
+
+    let other = key_file(&SaltSecret::from_bytes(&SALT), 2, "other");
+    let (_, other_line) = user_certificate_of(
+        &PublicKey::MlDsa44Ed25519(other.public_key().clone()),
+        "other",
+    );
+    fs::write(&certificate_file, &other_line).unwrap();
+    let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_secret.id()));
+    assert_eq!(store.keys().len(), 1);
+    assert_eq!(
+        problems,
+        [format!(
+            "ignored {}: {}",
+            certificate_file.display(),
+            keys::NOT_A_CERTIFICATE_OF_THE_KEY
+        )]
+    );
+}

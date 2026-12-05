@@ -45,6 +45,11 @@ Commands:
                  security key of the key. Root does not touch a security key.
   export <key>   Show the encrypted key file of a key. You can declare this
                  file in the configuration.
+  certify <path> Add an OpenSSH user certificate to a key in the state
+                 directory. The agent shows the certificate as one more key.
+  uncertify <key>
+                 Remove the certificate of a key from the state directory.
+                 Give the fingerprint of the key.
   forget         Remove the tickets of this terminal from the agent.
   list           Show the keys of the agent, their fingerprints and the
                  security keys that can decrypt each key.
@@ -156,6 +161,8 @@ pub enum Command {
     Unenroll(KeyCommandOptions),
     Delete(KeyCommandOptions),
     Export(KeyCommandOptions),
+    Certify(KeyCommandOptions),
+    Uncertify(KeyCommandOptions),
     List(ClientOptions),
     Status(ClientOptions),
     SaltSecret(SaltCommand, ClientOptions),
@@ -434,6 +441,14 @@ where
                 return parse_key_command(&mut parser, &["fingerprint of the key"], true)
                     .map(|options| options.map_or(Command::Help, Command::Export));
             }
+            "certify" => {
+                return parse_key_command(&mut parser, &["path of the certificate"], false)
+                    .map(|options| options.map_or(Command::Help, Command::Certify));
+            }
+            "uncertify" => {
+                return parse_key_command(&mut parser, &["fingerprint of the key"], false)
+                    .map(|options| options.map_or(Command::Help, Command::Uncertify));
+            }
             "list" => {
                 return parse_client(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::List));
@@ -469,6 +484,8 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Unenroll(options) => client::unenroll(&options, output),
         Command::Delete(options) => client::delete(&options, output),
         Command::Export(options) => client::export(&options, output),
+        Command::Certify(options) => client::certify(&options, output),
+        Command::Uncertify(options) => client::uncertify(&options, output),
         Command::List(options) => client::list(&options, output),
         Command::Status(options) => client::status(&options, output),
         Command::SaltSecret(command, options) => {
@@ -624,6 +641,21 @@ mod tests {
             })
         );
         assert_eq!(parse(["export", "--help"]).unwrap(), Command::Help);
+        assert_eq!(
+            parse(["certify", "/tmp/key-cert.pub"]).unwrap(),
+            Command::Certify(KeyCommandOptions {
+                key: "/tmp/key-cert.pub".into(),
+                ..KeyCommandOptions::default()
+            })
+        );
+        assert_eq!(
+            parse(["uncertify", "SHA256:abc"]).unwrap(),
+            Command::Uncertify(KeyCommandOptions {
+                key: "SHA256:abc".into(),
+                ..KeyCommandOptions::default()
+            })
+        );
+        assert!(parse(["certify"]).is_err());
         assert!(parse(["export"]).is_err());
     }
 

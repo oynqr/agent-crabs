@@ -13,10 +13,10 @@ use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_messa
 use crate::key::PublicKey;
 use crate::keyfile::is_hidden;
 use crate::manage::{
-    self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest, IMPORT_EXTENSION,
-    KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
-    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status, UNENROLL_EXTENSION,
-    UnenrollRequest,
+    self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest,
+    IMPORT_EXTENSION, KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome,
+    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
 };
 use crate::wire::{Reader, Writer as _};
 
@@ -530,6 +530,42 @@ pub fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
         DELETE_EXTENSION,
         &manage::encode_fingerprint(&options.key),
         KEYGEN_REPLY_TIMEOUT,
+    )?;
+    show_notes(&payload, output)
+}
+
+const MAXIMUM_CERTIFICATE_FILE_LENGTH: u64 = 64 * 1024;
+
+fn read_certificate(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    io::Read::read_to_string(
+        &mut io::Read::take(File::open(path)?, MAXIMUM_CERTIFICATE_FILE_LENGTH + 1),
+        &mut text,
+    )?;
+    if text.len() as u64 > MAXIMUM_CERTIFICATE_FILE_LENGTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the certificate file is too large",
+        ));
+    }
+    Ok(text)
+}
+
+pub fn certify(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+    let text = read_certificate(Path::new(&options.key))?;
+    let payload = call(
+        options.socket.as_deref(),
+        CERTIFY_EXTENSION,
+        &manage::encode_text(&text),
+    )?;
+    show_notes(&payload, output)
+}
+
+pub fn uncertify(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+    let payload = call(
+        options.socket.as_deref(),
+        UNCERTIFY_EXTENSION,
+        &manage::encode_fingerprint(&options.key),
     )?;
     show_notes(&payload, output)
 }
