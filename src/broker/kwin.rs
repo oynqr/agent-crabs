@@ -3,18 +3,16 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 
 use zbus::Connection;
 
-use super::dbus::{connect, is_connection_error};
+use super::dbus::{CALL_TIMEOUT, connect, is_connection_error};
 
 pub const KWIN_SERVICE: &str = "org.kde.KWin";
 pub const SCRIPTING_PATH: &str = "/Scripting";
 pub const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
-pub const SCRIPT_PATH_PREFIX: &str = "/Scripting/Script";
-pub const SCRIPT_INTERFACE: &str = "org.kde.kwin.Script";
 pub const PLUGIN_PREFIX: &str = "agent-crabs-activate";
 pub const RUNTIME_DIRECTORY_VARIABLE: &str = "RUNTIME_DIRECTORY";
 pub const USER_RUNTIME_VARIABLE: &str = "XDG_RUNTIME_DIR";
@@ -125,9 +123,9 @@ async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus:
     connection
         .call_method(
             Some(KWIN_SERVICE),
-            format!("{SCRIPT_PATH_PREFIX}{id}").as_str(),
-            Some(SCRIPT_INTERFACE),
-            "run",
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "start",
             &(),
         )
         .await?;
@@ -147,35 +145,66 @@ async fn unload_script(connection: &Connection, plugin: &str) -> zbus::Result<()
     Ok(())
 }
 
-fn perform(connection: &mut Option<Connection>, job: &ScriptJob) -> bool {
-    zbus::block_on(async {
-        if connection.is_none() {
-            *connection = connect().await.ok();
+#[derive(Default)]
+struct Link {
+    connection: Option<Connection>,
+    pending: Option<Receiver<zbus::Result<Connection>>>,
+}
+
+impl Link {
+    fn current(&mut self) -> Option<&Connection> {
+        if self.connection.is_none() {
+            let pending = match self.pending.take() {
+                Some(pending) => pending,
+                None => start_connect()?,
+            };
+            match pending.recv_timeout(CALL_TIMEOUT) {
+                Ok(result) => self.connection = result.ok(),
+                Err(RecvTimeoutError::Timeout) => self.pending = Some(pending),
+                Err(RecvTimeoutError::Disconnected) => {}
+            }
         }
-        let Some(current) = connection.as_ref() else {
+        self.connection.as_ref()
+    }
+
+    fn perform(&mut self, job: &ScriptJob) -> bool {
+        let Some(current) = self.current() else {
             return false;
         };
-        let result = match job {
-            ScriptJob::Run { path, plugin } => run_script(current, path, plugin).await,
-            ScriptJob::Unload { plugin } => unload_script(current, plugin).await,
-        };
+        let result = zbus::block_on(async {
+            match job {
+                ScriptJob::Run { path, plugin } => run_script(current, path, plugin).await,
+                ScriptJob::Unload { plugin } => unload_script(current, plugin).await,
+            }
+        });
         if matches!(&result, Err(error) if is_connection_error(error)) {
-            *connection = None;
+            self.connection = None;
             return false;
         }
         true
-    })
+    }
+}
+
+fn start_connect() -> Option<Receiver<zbus::Result<Connection>>> {
+    let (result, pending) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("kwin-connect".into())
+        .spawn(move || {
+            let _ = result.send(zbus::block_on(connect()));
+        })
+        .ok()?;
+    Some(pending)
 }
 
 fn serve(jobs: &Receiver<ScriptJob>) {
-    let mut connection = None;
+    let mut link = Link::default();
     for job in jobs {
         let attempts = match job {
             ScriptJob::Run { .. } => 1,
             ScriptJob::Unload { .. } => UNLOAD_ATTEMPTS,
         };
         for _ in 0..attempts {
-            if perform(&mut connection, &job) {
+            if link.perform(&job) {
                 break;
             }
         }

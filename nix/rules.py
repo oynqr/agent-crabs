@@ -714,18 +714,49 @@ CRATE_ROOT = re.compile(r"src/main\.rs|(?:tests|benches)/(?:[^/]+|[^/]+/main)\.r
 CRATE_ROOT_FORBID = "#![forbid(unsafe_code)]\n"
 LIBRARY_ROOT = "src/lib.rs"
 LIBRARY_MODULE = re.compile(r"(#\[forbid\(unsafe_code\)\]\n)?pub mod (\w+);\n")
-SLINT_MACRO = re.compile(r"\bslint\s*!")
 SLINT_SCOPE = "\nmod ui {\n    slint::slint! {\n"
-SLINT_SCOPE_MACRO = len("\nmod ui {\n    slint::")
-SLINT_PATH = re.compile(
-    r"\bslint\s*::\s*(?:slint\b|\*|\{[^;]*\b(?:slint|self)\b)"
-    r"|\bslint\s+as\b|\bslint\s*;|\bextern\s+crate\b"
-)
 SLINT_SCOPE_PATH = len("\nmod ui {\n    ")
-DIALOG_ONLY_PROBLEMS = (
-    (re.compile(r"\bmacro_rules\s*!"), "macro_rules is not permitted in the dialog"),
-    (re.compile(r"\bmod\s+\w+\s*;"), "the dialog may not load other module files"),
-)
+SLINT_SCOPE_MACRO = len("\nmod ui {\n    slint::")
+SLINT_NAMES = {
+    "ComponentHandle",
+    "SharedString",
+    "Timer",
+    "quit_event_loop",
+    "run_event_loop",
+}
+PATH_NAME = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
+MACRO_CALL = re.compile(r"\s*!\s*[(\[{]")
+MACRO_NAMES = {
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cmsg_space",
+    "criterion_group",
+    "criterion_main",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprintln",
+    "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "matches",
+    "panic",
+    "println",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+}
+PREFIX_KEYWORDS = {"if", "while", "match", "return", "in", "else", "let", "break"}
+BANNED_TOKENS = {
+    "macro_rules": "macro_rules is not permitted",
+    "include_modules": "the include_modules macro is not permitted",
+    "extern": "extern items are not permitted",
+}
+DIALOG_MODULE_FILE = re.compile(r"\bmod\s+\w+\s*;")
 SLINT_INTERNALS = (
     "private_unstable_api",
     "FieldOffsets",
@@ -747,29 +778,48 @@ def library_root_problems(text):
         position = match.end()
 
 
+def token_scope_problems(relative, text):
+    dialog = relative == UNSAFE_SCOPE_FILE
+    scope = text.find(SLINT_SCOPE) if dialog and text.count(SLINT_SCOPE) == 1 else -1
+    if dialog and scope < 0:
+        yield 0, "the slint macro must be used once, directly in mod ui"
+    scope_path = scope + SLINT_SCOPE_PATH if scope >= 0 else None
+    scope_macro = scope + SLINT_SCOPE_MACRO if scope >= 0 else None
+    for token, index in rust_tokens(text):
+        if token is None:
+            continue
+        end = index + len(token)
+        if token in BANNED_TOKENS:
+            yield index, BANNED_TOKENS[token]
+        if token == "slint" and index != scope_macro:
+            path = PATH_NAME.match(text, end)
+            if not dialog:
+                yield index, f"only {UNSAFE_SCOPE_FILE} may name slint"
+            elif path is None:
+                yield index, "slint may only be used as a path to a permitted name"
+            elif path.group(1) == "slint":
+                if index != scope_path:
+                    yield index, "the slint macro must be used once, directly in mod ui"
+            elif path.group(1) not in SLINT_NAMES:
+                yield index, f"slint::{path.group(1)} is not permitted"
+        if (
+            index != scope_macro
+            and token not in PREFIX_KEYWORDS
+            and token not in MACRO_NAMES
+            and MACRO_CALL.match(text, end)
+        ):
+            yield index, f"the macro {token} is not permitted"
+
+
 def unsafe_scope_problems(relative, text):
     if CRATE_ROOT.fullmatch(relative) and not text.startswith(CRATE_ROOT_FORBID):
         yield 0, "a crate root must start with #![forbid(unsafe_code)]"
     if relative == LIBRARY_ROOT:
         yield from library_root_problems(text)
-    macros = [match.start() for match in SLINT_MACRO.finditer(text)]
-    if relative != UNSAFE_SCOPE_FILE:
-        for index in macros:
-            yield index, f"only {UNSAFE_SCOPE_FILE} may use the slint macro"
-    elif text.count(SLINT_SCOPE) != 1 or macros != [
-        text.find(SLINT_SCOPE) + SLINT_SCOPE_MACRO
-    ]:
-        yield 0, "the slint macro must be used once, directly in mod ui"
-    allowed_path = None
-    if relative == UNSAFE_SCOPE_FILE and SLINT_SCOPE in text:
-        allowed_path = text.find(SLINT_SCOPE) + SLINT_SCOPE_PATH
-    for match in SLINT_PATH.finditer(text):
-        if match.start() != allowed_path:
-            yield match.start(), "the slint macro may not be imported or renamed"
+    yield from token_scope_problems(relative, text)
     if relative == UNSAFE_SCOPE_FILE:
-        for pattern, message in DIALOG_ONLY_PROBLEMS:
-            for match in pattern.finditer(text):
-                yield match.start(), message
+        for match in DIALOG_MODULE_FILE.finditer(text):
+            yield match.start(), "the dialog may not load other module files"
     for name in SLINT_INTERNALS:
         for match in re.finditer(rf"\b{name}\b", text):
             yield match.start(), f"{name} is not permitted"
@@ -809,6 +859,9 @@ def activation_script_problems(relative, text):
         yield 1, "the KWin activation script was not found"
         return
     script = match.group(1)
+    escape = script.find("\\")
+    if escape >= 0:
+        yield line_of(text, match.start(1) + escape), "escapes are not permitted"
     for marker in SCRIPT_COMMENTS:
         position = script.find(marker)
         if position >= 0:
@@ -1013,6 +1066,14 @@ def check_workflows(root, problems):
                 )
 
 
+CARGO_CONFIG = """[registry]
+global-min-publish-age = "2 days"
+
+[resolver]
+incompatible-publish-age = "deny"
+"""
+
+
 def check_cargo(root, problems):
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
     if manifest.get("lints", {}).get("rust", {}).get("unsafe_code") != "deny":
@@ -1039,11 +1100,8 @@ def check_cargo(root, problems):
             not target_path.endswith(".rs") or DATA_PATH.fullmatch(target_path)
         ):
             problems.add("Cargo.toml", 1, "a target path must be Rust code")
-    config = tomllib.loads((root / ".cargo" / "config.toml").read_text())
-    if config.get("registry", {}).get("global-min-publish-age") != "2 days":
-        problems.add(".cargo/config.toml", 1, "the minimum publish age must be 2 days")
-    if config.get("resolver", {}).get("incompatible-publish-age") != "deny":
-        problems.add(".cargo/config.toml", 1, "new versions must be denied")
+    if (root / ".cargo" / "config.toml").read_text() != CARGO_CONFIG:
+        problems.add(".cargo/config.toml", 1, "the Cargo configuration must not change")
 
 
 def main():
