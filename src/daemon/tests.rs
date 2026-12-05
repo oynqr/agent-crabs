@@ -3153,6 +3153,29 @@ fn delete_keeps_an_exported_file_with_another_key() {
     assert!(export.exists());
 }
 
+#[test]
+fn delete_names_an_exported_file_that_it_keeps() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let export = export_path(&directory, &enrolling);
+    fs::write(&export, "not a key file").unwrap();
+    let reply = key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8_lossy(&reply).contains(&format!(
+            "kept the file {}, because it does not contain this key",
+            export.display()
+        )),
+        "{}",
+        String::from_utf8_lossy(&reply)
+    );
+    assert!(export.exists());
+}
+
 fn identity_names(daemon: &Daemon, session: &mut Session) -> Vec<String> {
     let answer = daemon.dispatch_on(&[REQUEST_IDENTITIES], peer(), None, session);
     let mut reader = Reader::new(&answer[4..]);

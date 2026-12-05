@@ -607,6 +607,13 @@ impl Management {
             return Err(DECLARED_DELETE.into());
         }
         let mut notes = Vec::new();
+        let export = self.export_path(&key);
+        if !paths.contains(&export) && export.symlink_metadata().is_ok() {
+            notes.push(format!(
+                "kept the file {}, because it does not contain this key",
+                export.display()
+            ));
+        }
         let mut failures = Vec::new();
         for path in &paths {
             match remove_synced(path) {

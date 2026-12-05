@@ -1002,6 +1002,44 @@ mod tests {
     }
 
     #[test]
+    fn a_checked_wrap_needs_the_right_output_and_an_unchanged_file() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let mut devices = two_devices();
+        let (_, file) = make_file(&salt_secret, &mut devices);
+        let wrong = HmacSecretOutput::from_bytes(&[9; SECRET_LENGTH]);
+        assert_eq!(
+            file.check_wrap(0, &wrong),
+            Err(KeyFileError::DecryptionFailed)
+        );
+        let body = file.encode();
+        for (index, (device, credential)) in devices.iter_mut().enumerate() {
+            let salt = file.salt(&salt_secret, index).unwrap();
+            let output = device.hmac_secret(credential, &salt).unwrap();
+            assert_eq!(file.check_wrap(index, &output), Ok(()));
+            for position in 0..body.len() {
+                for bit in 0..8 {
+                    let mut changed = body.clone();
+                    changed[position] ^= 1 << bit;
+                    let Ok(changed_file) = KeyFile::decode(&changed) else {
+                        continue;
+                    };
+                    let unchanged_path = changed_file.wraps.get(index) == file.wraps.get(index)
+                        && changed_file.public_key == file.public_key
+                        && changed_file.file_id == file.file_id
+                        && changed_file.comment == file.comment
+                        && changed_file.salt_secret_id == file.salt_secret_id
+                        && changed_file.payload == file.payload
+                        && changed_file.payload_nonce == file.payload_nonce;
+                    assert!(
+                        changed_file.check_wrap(index, &output).is_err() || unchanged_path,
+                        "bit {bit} of byte {position} was not detected"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_changed_bit_is_detected() {
         let salt_secret = SaltSecret::generate().unwrap();
         let mut devices = two_devices();

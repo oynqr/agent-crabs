@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use super::manage::EXPORTS_DIRECTORY;
 use crate::agent::destination::Destination;
+use crate::agent::identities::IdentitiesBuilder;
 use crate::agent::{Identities, IdentityError};
 use crate::key::{Fingerprint, PublicKey};
 use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH};
@@ -323,10 +324,11 @@ pub fn require_regular_file(path: &Path) -> io::Result<()> {
     }
 }
 
-fn no_follow_no_block() -> i32 {
+fn untrusted_file_flags() -> i32 {
     i32::try_from(
         rustix::fs::OFlags::NOFOLLOW
             .union(rustix::fs::OFlags::NONBLOCK)
+            .union(rustix::fs::OFlags::NOCTTY)
             .bits(),
     )
     .expect("the open flags fit")
@@ -335,7 +337,7 @@ fn no_follow_no_block() -> i32 {
 pub fn read_bounded(path: &Path) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(no_follow_no_block())
+        .custom_flags(untrusted_file_flags())
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -509,17 +511,33 @@ pub fn load_with(
     salt_secret_id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
 ) -> (KeyStore, Vec<String>) {
     let mut problems = Vec::new();
-    let mut store = KeyStore::default();
+    let mut entries = Vec::new();
+    let mut identities = IdentitiesBuilder::default();
     for (path, source, is_sk) in candidates(credentials, state, &mut problems) {
         let loaded = if is_sk {
             sk_key(&path)
         } else {
             composite_key(&path, source, salt_secret_id)
         };
-        let result = loaded.and_then(|key| store.push(key).map_err(|error| error.to_string()));
-        if let Err(problem) = result {
-            problems.push(format!("ignored {}: {problem}", path.display()));
+        let result = loaded.and_then(|key| {
+            identities
+                .push(key.public_key.clone(), &key.comment)
+                .map_err(|error| error.to_string())?;
+            Ok(key)
+        });
+        match result {
+            Ok(key) => entries.push(Entry {
+                key: Arc::new(key),
+                hidden: false,
+            }),
+            Err(problem) => problems.push(format!("ignored {}: {problem}", path.display())),
         }
     }
+    let store = KeyStore {
+        visible: entries.iter().map(|entry| Arc::clone(&entry.key)).collect(),
+        identities: identities.finish(),
+        next_expiry: next_expiry(&entries),
+        entries,
+    };
     (store, problems)
 }

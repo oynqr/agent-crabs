@@ -47,6 +47,33 @@ impl Default for Identities {
     }
 }
 
+#[derive(Debug)]
+pub struct IdentitiesBuilder {
+    identities: Identities,
+    answer: Vec<u8>,
+}
+
+impl Default for IdentitiesBuilder {
+    fn default() -> Self {
+        let identities = Identities::new();
+        let answer = identities.answer.to_vec();
+        Self { identities, answer }
+    }
+}
+
+impl IdentitiesBuilder {
+    pub fn push(&mut self, key: PublicKey, comment: &str) -> Result<(), IdentityError> {
+        self.identities.append(&mut self.answer, key, comment)
+    }
+
+    pub fn finish(self) -> Identities {
+        Identities {
+            answer: self.answer.into(),
+            ..self.identities
+        }
+    }
+}
+
 impl Identities {
     pub fn new() -> Self {
         let mut answer = empty_frame(IDENTITIES_ANSWER, COUNT_LENGTH);
@@ -60,13 +87,11 @@ impl Identities {
     pub fn from_keys<'a>(
         keys: impl IntoIterator<Item = (PublicKey, &'a str)>,
     ) -> Result<Self, IdentityError> {
-        let mut identities = Self::new();
-        let mut answer = identities.answer.to_vec();
+        let mut builder = IdentitiesBuilder::default();
         for (key, comment) in keys {
-            identities.append(&mut answer, key, comment)?;
+            builder.push(key, comment)?;
         }
-        identities.answer = answer.into();
-        Ok(identities)
+        Ok(builder.finish())
     }
 
     pub fn push(&mut self, key: PublicKey, comment: &str) -> Result<(), IdentityError> {
@@ -107,10 +132,6 @@ impl Identities {
         answer[COUNT_OFFSET..COUNT_OFFSET + COUNT_LENGTH].copy_from_slice(&count.to_be_bytes());
         patch_length(answer);
         Ok(())
-    }
-
-    pub fn blob(&self, identity: &Identity) -> &[u8] {
-        &self.answer[identity.blob.clone()]
     }
 
     pub fn shared_answer(&self) -> Arc<[u8]> {

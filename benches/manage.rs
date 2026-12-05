@@ -153,16 +153,16 @@ fn management(criterion: &mut Criterion) {
         EXPORT_EXTENSION,
         &encode_fingerprint(&fingerprints[KEYS / 2]),
     );
-    criterion.bench_function("list of 32 keys", |bencher| {
+    criterion.bench_function(&format!("list of {KEYS} keys"), |bencher| {
         bencher.iter(|| black_box(daemon.dispatch(black_box(&list), peer, None)));
     });
-    criterion.bench_function("status of 32 keys", |bencher| {
+    criterion.bench_function(&format!("status of {KEYS} keys"), |bencher| {
         bencher.iter(|| black_box(daemon.dispatch(black_box(&status), peer, None)));
     });
     criterion.bench_function("export of one key", |bencher| {
         bencher.iter(|| black_box(daemon.dispatch(black_box(&export), peer, None)));
     });
-    criterion.bench_function("reload of 32 keys", |bencher| {
+    criterion.bench_function(&format!("load of {KEYS} key files"), |bencher| {
         bencher.iter(|| black_box(load(&state.0, &salt_secret)));
     });
     criterion.bench_function("new key file with 2 checked wraps", |bencher| {
