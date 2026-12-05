@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use zeroize::Zeroizing;
+
 use agent_crabs::agent::SignPurpose;
 use agent_crabs::composite::CompositeSeed;
 use agent_crabs::daemon::keys::{KeyConstraints, KeySource, LoadedKey, StoredKey};
@@ -192,8 +194,9 @@ fn tickets(criterion: &mut Criterion) {
     criterion.bench_function("prepare", |bencher| {
         bencher.iter(|| black_box(tickets.prepare(black_box(&request), || Some(description()))));
     });
+    let mut seed = Zeroizing::new([0; SEED_LENGTH]);
     criterion.bench_function("take", |bencher| {
-        bencher.iter(|| black_box(tickets.take(black_box(&prepared))));
+        bencher.iter(|| black_box(tickets.take_into(black_box(&prepared), &mut seed)));
     });
     criterion.bench_function("proc terminal", |bencher| {
         bencher.iter(|| {

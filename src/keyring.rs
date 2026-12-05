@@ -5,7 +5,7 @@ use linux_keyutils::{
     Key, KeyError, KeyPermissions, KeyPermissionsBuilder, KeyRing, KeyRingIdentifier, KeySerialId,
     Permission,
 };
-use zeroize::Zeroizing;
+use zeroize::Zeroize as _;
 
 pub const SEED_LENGTH: usize = 64;
 const MINIMUM_LIFETIME_SECONDS: u64 = 1;
@@ -85,13 +85,27 @@ impl TicketStore {
         Ok(TicketSerial(key.get_id().as_raw_id()))
     }
 
-    pub fn read(&self, ticket: TicketSerial) -> Result<Zeroizing<[u8; SEED_LENGTH]>, KeyringError> {
-        let mut seed = Zeroizing::new([0; SEED_LENGTH]);
-        let length = ticket.key().read(&mut *seed)?;
+    #[cfg(test)]
+    pub fn read(
+        &self,
+        ticket: TicketSerial,
+    ) -> Result<zeroize::Zeroizing<[u8; SEED_LENGTH]>, KeyringError> {
+        let mut seed = zeroize::Zeroizing::new([0; SEED_LENGTH]);
+        self.read_into(ticket, &mut seed)?;
+        Ok(seed)
+    }
+
+    pub fn read_into(
+        &self,
+        ticket: TicketSerial,
+        seed: &mut [u8; SEED_LENGTH],
+    ) -> Result<(), KeyringError> {
+        let length = ticket.key().read(seed)?;
         if length != SEED_LENGTH {
+            seed.zeroize();
             return Err(KeyringError::WrongLength(length));
         }
-        Ok(seed)
+        Ok(())
     }
 
     pub fn remove(&self, ticket: TicketSerial) -> Result<(), KeyringError> {

@@ -7,7 +7,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use zeroize::Zeroizing;
 
 use super::keys::{LoadedKey, StoredKey};
 use super::log;
@@ -143,6 +142,7 @@ pub enum Refusal {
     NoBroker,
     Program,
     OtherTerminal,
+    Background,
 }
 
 impl fmt::Display for Refusal {
@@ -160,6 +160,7 @@ impl fmt::Display for Refusal {
             Self::NoBroker => "the prompt broker did not describe the program",
             Self::Program => "the program is not permitted",
             Self::OtherTerminal => "the prompt broker cannot see the terminal",
+            Self::Background => "the program is not in the foreground of its terminal",
         })
     }
 }
@@ -192,11 +193,18 @@ pub fn is_traced(status: &str) -> bool {
         .is_none_or(|tracer| tracer.trim() != NOT_TRACED)
 }
 
+pub const fn in_foreground(stat: &ProcessStat) -> bool {
+    stat.process_group == stat.terminal_process_group
+}
+
 impl TerminalSource for ProcTerminals {
     fn terminal(&self, pid: u32, pidfd: BorrowedFd<'_>) -> Result<Terminal, Refusal> {
         let stat = ProcessStat::read(pid).map_err(|_| Refusal::Gone)?;
         if stat.tty == NO_TERMINAL || stat.session <= NO_SESSION {
             return Err(Refusal::NoTerminal);
+        }
+        if !in_foreground(&stat) {
+            return Err(Refusal::Background);
         }
         let status = read_status(pid).map_err(|_| Refusal::Gone)?;
         if is_traced(&status) {
@@ -420,23 +428,26 @@ impl Tickets {
         })
     }
 
-    pub fn take(&self, prepared: &Prepared) -> Option<Zeroizing<[u8; SEED_LENGTH]>> {
+    #[cfg(test)]
+    pub fn take(&self, prepared: &Prepared) -> Option<zeroize::Zeroizing<[u8; SEED_LENGTH]>> {
+        let mut seed = zeroize::Zeroizing::new([0; SEED_LENGTH]);
+        self.take_into(prepared, &mut seed).then_some(seed)
+    }
+
+    pub fn take_into(&self, prepared: &Prepared, seed: &mut [u8; SEED_LENGTH]) -> bool {
         let mut state = self.inner.state();
         if state.epoch != prepared.epoch {
-            return None;
+            return false;
         }
-        let entry = state.entries.get(&prepared.binding)?;
-        let seed = if entry.is_valid(Instant::now()) {
-            self.inner.store.read(entry.serial).ok()
-        } else {
-            None
+        let Some(entry) = state.entries.get(&prepared.binding) else {
+            return false;
         };
-        if seed.is_none()
-            && let Some(entry) = state.entries.remove(&prepared.binding)
-        {
+        let taken = entry.is_valid(Instant::now())
+            && self.inner.store.read_into(entry.serial, seed).is_ok();
+        if !taken && let Some(entry) = state.entries.remove(&prepared.binding) {
             self.inner.discard(&entry);
         }
-        seed
+        taken
     }
 
     pub fn grant(&self, prepared: &Prepared, seed: &[u8; SEED_LENGTH]) -> bool {

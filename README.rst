@@ -54,9 +54,9 @@ Commands
     maximum is 60.
 
   ``--ticket-program <path>``
-    Give tickets only to this program, for example the ssh program of
-    OpenSSH. Tickets need at least one program. You can give this option more
-    than one time.
+    Give tickets only to the connections that this program opens, for example
+    the ssh program of OpenSSH. Tickets need at least one program. You can give
+    this option more than one time.
 
   ``--ticket-purpose <purpose>``
     Give tickets only for this purpose: userauth, userauth:<host key
@@ -73,6 +73,16 @@ Commands
   agent keeps the decrypted key of a ticket in the kernel keyring of the
   daemon. When you lock the agent or remove the keys, the agent removes all
   tickets. Each program that you start in that terminal can use the ticket.
+  Only a program in the foreground of the terminal can use a ticket. A ticket
+  is for all purposes that the ticket options permit, not only for the purpose
+  of the first request.
+
+  If a program in that terminal sends the agent socket to a different
+  computer, for example ``ssh -R <path>:$SSH_AUTH_SOCK``, the agent cannot see
+  this. Then the other computer can use the ticket while the program runs. Do
+  not send the agent socket from a terminal that has a ticket. Use
+  ``--ticket-purpose userauth:<host key fingerprint>`` to limit the tickets to
+  known hosts.
 
 ``agent-crabs prompt``
   Show the requests of the agent to the user. Usually, a systemd user service

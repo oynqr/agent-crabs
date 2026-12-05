@@ -27,8 +27,8 @@ use crate::agent::add::{
 };
 use crate::agent::message::{
     ADD_ID_CONSTRAINED, ADD_IDENTITY, EXTENSION, EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE,
-    FAILURE_REPLY, IDENTITIES_ANSWER, LOCK, REMOVE_ALL_IDENTITIES, REMOVE_IDENTITY,
-    REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, UNLOCK,
+    FAILURE_REPLY, IDENTITIES_ANSWER, LENGTH_PREFIX_LENGTH, LOCK, REMOVE_ALL_IDENTITIES,
+    REMOVE_IDENTITY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, UNLOCK,
 };
 use crate::client::forget_message;
 use crate::composite::CompositeSeed;
@@ -1229,4 +1229,73 @@ fn lock_and_remove_forget_tickets() {
             Forget::All
         ]
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RaceAction {
+    Lock,
+    Remove,
+    Nothing,
+}
+
+struct RacingSigner {
+    daemon: std::sync::OnceLock<std::sync::Weak<Daemon>>,
+    action: RaceAction,
+    scopes: Mutex<Vec<Forget>>,
+}
+
+impl Signer for Arc<RacingSigner> {
+    fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>> {
+        let daemon = self.daemon.get()?.upgrade()?;
+        let message = match self.action {
+            RaceAction::Lock => passphrase_message(LOCK, b"secret"),
+            RaceAction::Remove => {
+                let mut remove = vec![REMOVE_IDENTITY];
+                remove.put_string(&request.key.public_key.to_blob());
+                remove
+            }
+            RaceAction::Nothing => return Some(FAKE_SIGNATURE.to_vec()),
+        };
+        assert_eq!(
+            &daemon.dispatch(&message, own_peer(), None)[..],
+            SUCCESS_REPLY
+        );
+        self.scopes.lock().unwrap().clear();
+        Some(FAKE_SIGNATURE.to_vec())
+    }
+
+    fn forget(&self, scope: Forget) -> usize {
+        self.scopes.lock().unwrap().push(scope);
+        1
+    }
+}
+
+fn racing_scopes(action: RaceAction) -> Vec<Forget> {
+    let mut store = KeyStore::default();
+    let key = sk_key(TEST_APPLICATION);
+    let public_key = key.public_key.clone();
+    store.push(key).unwrap();
+    let signer = Arc::new(RacingSigner {
+        daemon: std::sync::OnceLock::new(),
+        action,
+        scopes: Mutex::new(Vec::new()),
+    });
+    let daemon = Daemon::new(
+        current_uid(),
+        store,
+        BrokerRegistry::new(),
+        Box::new(Arc::clone(&signer)),
+    );
+    signer.daemon.set(Arc::downgrade(&daemon)).unwrap();
+    let reply = daemon.dispatch(&sign_message(&public_key, b"data"), own_peer(), None);
+    assert_eq!(reply[LENGTH_PREFIX_LENGTH], SIGN_RESPONSE);
+    signer.scopes.lock().unwrap().clone()
+}
+
+#[test]
+fn tickets_made_while_the_agent_locks_or_removes_the_key_are_forgotten() {
+    assert_eq!(racing_scopes(RaceAction::Lock), [Forget::All]);
+    let key = sk_key(TEST_APPLICATION).public_key.fingerprint();
+    assert_eq!(racing_scopes(RaceAction::Remove), [Forget::Key(key)]);
+    assert_eq!(racing_scopes(RaceAction::Nothing), []);
 }

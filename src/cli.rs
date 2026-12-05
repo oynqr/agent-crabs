@@ -50,10 +50,10 @@ Options of the daemon command:
                              terminal can then use the key without a touch.
                              The default is 0 (no tickets). The maximum is
                              60.
-  --ticket-program <path>    Give tickets only to this program, for example
-                             the ssh program of OpenSSH. Tickets need at
-                             least one program. You can give this option
-                             more than one time.
+  --ticket-program <path>    Give tickets only to the connections that this
+                             program opens, for example the ssh program of
+                             OpenSSH. Tickets need at least one program. You
+                             can give this option more than one time.
   --ticket-purpose <purpose> Give tickets only for this purpose: userauth,
                              userauth:<host key fingerprint>, sshsig or
                              sshsig:<namespace>. You can give this option

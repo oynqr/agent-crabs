@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,11 +45,16 @@ struct State {
 pub struct AgentLock {
     state: Mutex<State>,
     attempts: Mutex<()>,
+    generation: AtomicU64,
 }
 
 impl AgentLock {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     pub fn is_locked(&self) -> bool {
@@ -69,6 +75,7 @@ impl AgentLock {
             digest: digest(&salt, passphrase),
             salt,
         });
+        self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 

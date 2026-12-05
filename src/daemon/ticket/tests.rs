@@ -583,3 +583,25 @@ fn a_real_terminal_session_is_described() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains(CHILD_PASSED), "{stdout}");
 }
+
+#[test]
+fn only_the_foreground_process_group_is_in_the_foreground() {
+    let foreground = ProcessStat {
+        ppid: 1,
+        process_group: 40,
+        session: 30,
+        tty: TTY,
+        terminal_process_group: 40,
+        start_time: LEADER_START,
+    };
+    assert!(in_foreground(&foreground));
+    let background = ProcessStat {
+        terminal_process_group: 41,
+        ..foreground
+    };
+    assert!(!in_foreground(&background));
+    assert_eq!(
+        Refusal::Background.to_string(),
+        "the program is not in the foreground of its terminal"
+    );
+}

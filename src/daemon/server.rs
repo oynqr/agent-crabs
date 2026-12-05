@@ -552,6 +552,7 @@ impl Daemon {
         client: Option<BorrowedFd<'_>>,
         session: &Session,
     ) -> Option<Vec<u8>> {
+        let generation = self.lock.generation();
         let key = Arc::clone(self.store().find(key_blob)?);
         let purpose = SignPurpose::parse(data, key_blob);
         if let StoredKey::Sk(sk) = &key.stored
@@ -574,8 +575,23 @@ impl Daemon {
             peer,
             forwarded_via: session.forwarding_chain(),
             session,
-        })?;
-        Some(sign_response(&signature))
+        });
+        self.forget_stale_tickets(&key, generation);
+        Some(sign_response(&signature?))
+    }
+
+    fn forget_stale_tickets(&self, key: &Arc<LoadedKey>, generation: u64) {
+        if self.lock.generation() != generation || self.lock.is_locked() {
+            self.signer.forget(Forget::All);
+        } else if !self
+            .store()
+            .keys()
+            .iter()
+            .any(|kept| Arc::ptr_eq(kept, key))
+        {
+            self.signer
+                .forget(Forget::Key(key.public_key.fingerprint()));
+        }
     }
 
     fn serve(&self, mut stream: UnixStream, peer: Peer, id: u64) {

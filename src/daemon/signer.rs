@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use sha2::{Digest as _, Sha256};
+use zeroize::Zeroizing;
 
 use super::fido::{Candidate, DeviceSource, FidoManager};
 use super::keys::{LoadedKey, SkKey, StoredKey};
@@ -26,6 +27,7 @@ use crate::ctap::select::{self, PlanError, UvPlan};
 use crate::ctap::{CtapError, NoObserver, Observer};
 use crate::key::{self, Fingerprint, PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{HmacSecretOutput, KeyFile, KeyFileError, RP_ID, SaltSecret};
+use crate::keyring::SEED_LENGTH;
 use crate::prompt::protocol::{KeyDescription, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
 use crate::requester::Requester;
@@ -744,7 +746,10 @@ impl FidoSigner {
         let StoredKey::Composite(file) = &request.key.stored else {
             return None;
         };
-        let seed = tickets.take(prepared)?;
+        let mut seed = Zeroizing::new([0; SEED_LENGTH]);
+        if !tickets.take_into(prepared, &mut seed) {
+            return None;
+        }
         let Ok(signing_key) = file.signing_key_from_seed(&seed) else {
             tickets.forget_key(request.key.public_key.fingerprint());
             return None;
