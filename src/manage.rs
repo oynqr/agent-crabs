@@ -12,6 +12,9 @@ pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
 pub const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
 pub const IMPORT_EXTENSION: &str = "import@agent-crabs";
 pub const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
+pub const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";
+pub const DELETE_EXTENSION: &str = "delete@agent-crabs";
+pub const EXPORT_EXTENSION: &str = "export@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;
@@ -124,6 +127,12 @@ pub struct KeygenRequest {
 pub struct EnrollRequest {
     pub fingerprint: String,
     pub user_verification: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnenrollRequest {
+    pub fingerprint: String,
+    pub security_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +327,45 @@ pub fn decode_enroll(contents: &[u8]) -> Result<EnrollRequest, FormatError> {
         fingerprint,
         user_verification,
     })
+}
+
+pub fn encode_unenroll(request: &UnenrollRequest) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.put_str(&request.fingerprint);
+    output.put_str(&request.security_key);
+    output
+}
+
+pub fn decode_unenroll(contents: &[u8]) -> Result<UnenrollRequest, FormatError> {
+    let mut reader = Reader::new(contents);
+    let fingerprint = reader.str()?.to_owned();
+    let security_key = reader.str()?.to_owned();
+    reader.finish()?;
+    Ok(UnenrollRequest {
+        fingerprint,
+        security_key,
+    })
+}
+
+pub fn encode_text(text: &str) -> Vec<u8> {
+    let mut output = Vec::with_capacity(LENGTH_PREFIX_LENGTH + text.len());
+    output.put_str(text);
+    output
+}
+
+pub fn decode_text(contents: &[u8]) -> Result<String, FormatError> {
+    let mut reader = Reader::new(contents);
+    let text = reader.str()?.to_owned();
+    reader.finish()?;
+    Ok(text)
+}
+
+pub fn encode_fingerprint(fingerprint: &str) -> Vec<u8> {
+    encode_text(fingerprint)
+}
+
+pub fn decode_fingerprint(contents: &[u8]) -> Result<String, FormatError> {
+    decode_text(contents)
 }
 
 pub fn encode_made(made: &Made) -> Vec<u8> {

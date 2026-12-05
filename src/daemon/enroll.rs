@@ -546,6 +546,88 @@ impl Addition {
     }
 }
 
+fn key_interaction(
+    signer: &FidoSigner,
+    key: &LoadedKey,
+    operation: String,
+    peer: Peer,
+    client: Option<BorrowedFd<'_>>,
+    deadline: Instant,
+) -> Interaction {
+    let (requester, requester_pidfd) = Requester::describe_with_pidfd(peer.pid, peer.uid, client);
+    let template = Prompt {
+        id: 0,
+        kind: PromptKind::Touch,
+        key: KeyDescription {
+            comment: key.comment.clone(),
+            fingerprint: key.public_key.fingerprint().to_string(),
+            algorithm: key.public_key.algorithm().into(),
+        },
+        requester,
+        purpose: Purpose::Management { operation },
+        forwarded_via: Vec::new(),
+    };
+    signer.interaction(template, requester_pidfd, client, deadline)
+}
+
+pub struct ProveRequest<'a> {
+    pub key: Arc<LoadedKey>,
+    pub file: KeyFile,
+    pub operation: String,
+    pub salt_secret: Arc<SaltSecret>,
+    pub peer: Peer,
+    pub client: Option<BorrowedFd<'a>>,
+}
+
+pub fn prove(signer: &FidoSigner, request: ProveRequest<'_>) -> Result<(), String> {
+    if !signer.is_registered() {
+        return Err(NO_PROMPT_BROKER.into());
+    }
+    let config = signer.config();
+    let Some(deadline) = (2 * config.probe_timeout + config.pin_timeout)
+        .checked_add(config.touch_timeout)
+        .and_then(|steps| steps.checked_add(config.device_wait))
+        .and_then(|duration| Instant::now().checked_add(duration))
+    else {
+        return Err("the configured timeouts are too long".into());
+    };
+    let fingerprint = request.key.public_key.fingerprint();
+    let interaction = key_interaction(
+        signer,
+        &request.key,
+        request.operation.clone(),
+        request.peer,
+        request.client,
+        deadline,
+    );
+    let job = Job::for_key(
+        interaction,
+        Some(Arc::clone(&request.salt_secret)),
+        Arc::clone(&request.key),
+    );
+    let file = request.file;
+    let pid = request.peer.pid;
+    let operation = request.operation;
+    let result = signer.run(deadline, move || {
+        if job.client_gone() {
+            return Err(SignError::Declined);
+        }
+        let (index, output) = job.unlock_any(&file)?;
+        file.decrypt(index, &output)?;
+        Ok(())
+    });
+    match result {
+        Some(Ok(())) => Ok(()),
+        Some(Err(error)) => {
+            log::warning(format_args!(
+                "did not {operation} for {fingerprint} and process {pid}: {error}"
+            ));
+            Err(error.to_string())
+        }
+        None => Err("the security key operation did not end in time".into()),
+    }
+}
+
 pub fn add(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added, String> {
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());
@@ -559,23 +641,14 @@ pub fn add(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added, Strin
         return Err("the configured timeouts are too long".into());
     };
     let fingerprint = request.key.public_key.fingerprint();
-    let (requester, requester_pidfd) =
-        Requester::describe_with_pidfd(request.peer.pid, request.peer.uid, request.client);
-    let template = Prompt {
-        id: 0,
-        kind: PromptKind::Touch,
-        key: KeyDescription {
-            comment: request.key.comment.clone(),
-            fingerprint: fingerprint.to_string(),
-            algorithm: request.key.public_key.algorithm().into(),
-        },
-        requester,
-        purpose: Purpose::Management {
-            operation: ADD_OPERATION.into(),
-        },
-        forwarded_via: Vec::new(),
-    };
-    let interaction = signer.interaction(template, requester_pidfd, request.client, deadline);
+    let interaction = key_interaction(
+        signer,
+        &request.key,
+        ADD_OPERATION.into(),
+        request.peer,
+        request.client,
+        deadline,
+    );
     let job = Addition {
         job: Job::for_key(
             interaction,

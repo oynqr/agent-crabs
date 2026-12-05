@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use crate::broker::{self, BrokerOptions};
 use crate::client::{
-    self, ClientOptions, EnrollOptions, ForgetOptions, KeygenOptions, SaltCommand,
+    self, ClientOptions, EnrollOptions, ForgetOptions, KeyCommandOptions, KeygenOptions,
+    SaltCommand,
 };
 use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
@@ -35,6 +36,15 @@ Commands:
                  --allowed-signers, also give --comment.
   enroll <key>   Add a connected security key to a key of the agent. Give
                  the fingerprint of the key. The list command shows it.
+  unenroll <key> <security key>
+                 Remove a security key from a key of the agent. Give the
+                 fingerprint of the key and the name of the security key or
+                 its position in the output of the list command. Touch one of
+                 the other security keys of the key.
+  delete <key>   Remove a key from the state directory of the agent. Touch a
+                 security key of the key. Root does not touch a security key.
+  export <key>   Show the encrypted key file of a key. You can declare this
+                 file in the configuration.
   forget         Remove the tickets of this terminal from the agent.
   list           Show the keys of the agent, their fingerprints and the
                  security keys that can decrypt each key.
@@ -107,11 +117,15 @@ Options of the enroll command:
                              security key of the key asks for it, the new
                              security key also asks for it.
 
+Options of the export command:
+  -o, --output <path>        Write the key file to this file. The file must
+                             not exist.
+
 Options of the forget command:
   --all                      Remove all tickets.
 
-Options of the forget, keygen, import, enroll, list, status and
-salt-secret commands:
+Options of the forget, keygen, import, enroll, unenroll, delete, export,
+list, status and salt-secret commands:
   --socket <path>            Use the agent socket at this path. The default
                              is the value of SSH_AUTH_SOCK.
 
@@ -139,6 +153,9 @@ pub enum Command {
     Keygen(KeygenOptions),
     Import(PathBuf, KeygenOptions),
     Enroll(EnrollOptions),
+    Unenroll(KeyCommandOptions),
+    Delete(KeyCommandOptions),
+    Export(KeyCommandOptions),
     List(ClientOptions),
     Status(ClientOptions),
     SaltSecret(SaltCommand, ClientOptions),
@@ -276,6 +293,35 @@ fn parse_enroll(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
     Ok(Command::Enroll(options))
 }
 
+fn parse_key_command(
+    parser: &mut lexopt::Parser,
+    names: &[&str],
+    with_output: bool,
+) -> Result<Option<KeyCommandOptions>, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = KeyCommandOptions::default();
+    let mut values = Vec::with_capacity(names.len());
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(None),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            Short('o') | Long("output") if with_output => {
+                options.output = Some(parser.value()?.into());
+            }
+            Value(value) if values.len() < names.len() => values.push(value.string()?),
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    if let Some(missing) = names.get(values.len()) {
+        return Err(format!("give the {missing}").into());
+    }
+    let mut values = values.into_iter();
+    options.key = values.next().unwrap_or_default();
+    options.security_key = values.next().unwrap_or_default();
+    Ok(Some(options))
+}
+
 fn parse_key_options(
     parser: &mut lexopt::Parser,
     mut source: Option<&mut Option<PathBuf>>,
@@ -372,6 +418,22 @@ where
             }
             "import" => return parse_import(&mut parser),
             "enroll" => return parse_enroll(&mut parser),
+            "unenroll" => {
+                return parse_key_command(
+                    &mut parser,
+                    &["fingerprint of the key", "security key"],
+                    false,
+                )
+                .map(|options| options.map_or(Command::Help, Command::Unenroll));
+            }
+            "delete" => {
+                return parse_key_command(&mut parser, &["fingerprint of the key"], false)
+                    .map(|options| options.map_or(Command::Help, Command::Delete));
+            }
+            "export" => {
+                return parse_key_command(&mut parser, &["fingerprint of the key"], true)
+                    .map(|options| options.map_or(Command::Help, Command::Export));
+            }
             "list" => {
                 return parse_client(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::List));
@@ -404,6 +466,9 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
             client::import(&options, &source, output, &mut io::stderr())
         }
         Command::Enroll(options) => client::enroll(&options, output),
+        Command::Unenroll(options) => client::unenroll(&options, output),
+        Command::Delete(options) => client::delete(&options, output),
+        Command::Export(options) => client::export(&options, output),
         Command::List(options) => client::list(&options, output),
         Command::Status(options) => client::status(&options, output),
         Command::SaltSecret(command, options) => {
@@ -527,6 +592,39 @@ mod tests {
         assert_eq!(parse(["enroll", "--help"]).unwrap(), Command::Help);
         assert!(parse(["enroll"]).is_err());
         assert!(parse(["enroll", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn key_commands_are_parsed() {
+        assert_eq!(
+            parse(["unenroll", "SHA256:abc", "2"]).unwrap(),
+            Command::Unenroll(KeyCommandOptions {
+                key: "SHA256:abc".into(),
+                security_key: "2".into(),
+                ..KeyCommandOptions::default()
+            })
+        );
+        assert!(parse(["unenroll", "SHA256:abc"]).is_err());
+        assert!(parse(["unenroll", "a", "b", "c"]).is_err());
+        assert_eq!(
+            parse(["delete", "--socket", "/tmp/s", "SHA256:abc"]).unwrap(),
+            Command::Delete(KeyCommandOptions {
+                socket: Some("/tmp/s".into()),
+                key: "SHA256:abc".into(),
+                ..KeyCommandOptions::default()
+            })
+        );
+        assert!(parse(["delete", "-o", "/tmp/k", "SHA256:abc"]).is_err());
+        assert_eq!(
+            parse(["export", "SHA256:abc", "-o", "/tmp/k"]).unwrap(),
+            Command::Export(KeyCommandOptions {
+                key: "SHA256:abc".into(),
+                output: Some("/tmp/k".into()),
+                ..KeyCommandOptions::default()
+            })
+        );
+        assert_eq!(parse(["export", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["export"]).is_err());
     }
 
     #[test]

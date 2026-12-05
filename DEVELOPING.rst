@@ -210,6 +210,12 @@ finds the credential without user verification. A ``keygen`` request uses the
 thread of the security keys until it ends. Signature requests wait during that
 time.
 
+The ``unenroll`` request removes the wrap from a copy of the key file. Then
+the agent decrypts that copy with a touch. Thus a remaining wrap can decrypt
+the key before the agent writes the file. The ``delete`` request decrypts the
+key with a touch, except for root. Both requests remove the tickets of the
+key. The ``export`` request needs no touch, because the file is encrypted.
+
 Performance
 -----------
 

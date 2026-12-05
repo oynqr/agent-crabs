@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
-use super::enroll::{AddRequest, Added, CreateRequest, Created};
+use super::enroll::{AddRequest, Added, CreateRequest, Created, ProveRequest};
 use super::first_path;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
@@ -40,9 +40,9 @@ use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
 use crate::manage::{
-    self, ENROLL_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome,
-    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
-    SaltOrigin,
+    self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
+    LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
+    STATUS_EXTENSION, SaltOrigin, UNENROLL_EXTENSION,
 };
 use crate::openssh_key::{self, PrivateKey};
 use crate::prompt::{BrokerRegistry, Purpose};
@@ -1804,6 +1804,8 @@ struct CreatingSigner {
     lock_agent: std::sync::atomic::AtomicBool,
     change_file: std::sync::atomic::AtomicBool,
     added: AtomicUsize,
+    proved: Mutex<Vec<usize>>,
+    refuse_proof: std::sync::atomic::AtomicBool,
     created: AtomicUsize,
 }
 
@@ -1852,6 +1854,18 @@ impl Signer for Arc<CreatingSigner> {
     fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
         self.add_wrap(request)
     }
+
+    fn prove(&self, request: ProveRequest<'_>) -> Result<(), String> {
+        self.proved.lock().unwrap().push(request.file.wraps().len());
+        if self.refuse_proof.load(Ordering::SeqCst) {
+            return Err(REFUSED_PROOF.into());
+        }
+        if self.change_file.load(Ordering::SeqCst) {
+            fs::write(&request.key.path, CHANGED_KEY_TEXT).unwrap();
+        }
+        self.lock_if_asked();
+        Ok(())
+    }
 }
 
 impl CreatingSigner {
@@ -1870,7 +1884,7 @@ impl CreatingSigner {
     }
 
     fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added, String> {
-        self.added.fetch_add(1, Ordering::SeqCst);
+        let round = self.added.fetch_add(1, Ordering::SeqCst);
         let StoredKey::Composite(stored) = &request.key.stored else {
             return Err("the key is not encrypted".into());
         };
@@ -1885,7 +1899,7 @@ impl CreatingSigner {
         let pending = file.prepare_wrap(&request.salt_secret).unwrap();
         let credential = Credential {
             rp_id: RP_ID.into(),
-            credential_id: vec![4; 64].into(),
+            credential_id: vec![u8::try_from(round + FIRST_ADDED_CREDENTIAL).unwrap(); 64].into(),
             flags: WrapFlags::new(false, false),
             aaguid: [2; 16],
             label: SECOND_DEVICE.into(),
@@ -2196,10 +2210,14 @@ struct Enrolling {
 }
 
 fn enrolling_daemon(directory: &Directory, declared: bool) -> Enrolling {
+    let original = key_file(&SaltSecret::from_bytes(&SALT), 1, "enrolled");
+    enrolling_daemon_with(directory, declared, original)
+}
+
+fn enrolling_daemon_with(directory: &Directory, declared: bool, original: KeyFile) -> Enrolling {
     let salt_secret = SaltSecret::from_bytes(&SALT);
     let state = directory.subdirectory("state");
     let credentials = directory.subdirectory("credentials");
-    let original = key_file(&salt_secret, 1, "enrolled");
     let public_key = PublicKey::MlDsa44Ed25519(original.public_key().clone());
     let path = if declared {
         write_key(&credentials, "key-0", &original);
@@ -2359,6 +2377,366 @@ fn enroll_does_not_change_the_key_file_when_the_agent_is_locked_meanwhile() {
     assert!(error.contains("locked"), "{error}");
     assert_eq!(read_key_file(&enrolling.path), enrolling.original);
 }
+
+const FIRST_ADDED_CREDENTIAL: usize = 16;
+const REFUSED_PROOF: &str = "no security key was touched";
+
+fn two_wraps(file: &KeyFile, second_label: &str) -> KeyFile {
+    let mut file = file.clone();
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let dek = file
+        .unwrap_dek(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+        .unwrap();
+    let pending = file.prepare_wrap(&salt_secret).unwrap();
+    let credential = Credential {
+        rp_id: RP_ID.into(),
+        credential_id: vec![4; 64].into(),
+        flags: WrapFlags::new(false, false),
+        aaguid: [2; 16],
+        label: second_label.into(),
+    };
+    file.add_wrap(
+        &dek,
+        credential,
+        pending,
+        &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT),
+    )
+    .unwrap();
+    file
+}
+
+fn two_wrap_daemon(directory: &Directory, declared: bool, second_label: &str) -> Enrolling {
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let original = two_wraps(&key_file(&salt_secret, 1, "enrolled"), second_label);
+    enrolling_daemon_with(directory, declared, original)
+}
+
+fn unenroll_request(fingerprint: &str, security_key: &str) -> Vec<u8> {
+    manage::encode_unenroll(&manage::UnenrollRequest {
+        fingerprint: fingerprint.into(),
+        security_key: security_key.into(),
+    })
+}
+
+#[test]
+fn unenroll_removes_one_security_key_after_a_proof_with_another() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    let made = manage::decode_made(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            UNENROLL_EXTENSION,
+            &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(made.notes[0].contains(SECOND_DEVICE), "{:?}", made.notes);
+    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1]);
+    let file = read_key_file(&enrolling.path);
+    assert_eq!(file.wraps().len(), 1);
+    assert_eq!(&*file.wraps()[0].credential.label, "Test Key");
+    let last = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, "1"),
+    )
+    .unwrap_err();
+    assert!(last.contains("delete"), "{last}");
+}
+
+#[test]
+fn unenroll_finds_security_keys_by_position_when_names_are_the_same() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, "Test Key");
+    let same = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, "Test Key"),
+    )
+    .unwrap_err();
+    assert!(same.contains("position"), "{same}");
+    for unknown in ["3", "0", "Other"] {
+        let error = management_call(
+            &enrolling.daemon,
+            own_peer(),
+            UNENROLL_EXTENSION,
+            &unenroll_request(&enrolling.fingerprint, unknown),
+        )
+        .unwrap_err();
+        assert!(error.contains("name or position"), "{error}");
+    }
+    management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, "1"),
+    )
+    .unwrap();
+    let file = read_key_file(&enrolling.path);
+    assert_eq!(file.wraps().len(), 1);
+    file.decrypt(0, &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT))
+        .unwrap();
+}
+
+#[test]
+fn unenroll_keeps_the_file_without_a_proof_or_after_a_change() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    enrolling.signer.refuse_proof.store(true, Ordering::SeqCst);
+    let refused = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert_eq!(refused, REFUSED_PROOF);
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+    enrolling.signer.refuse_proof.store(false, Ordering::SeqCst);
+    enrolling.signer.change_file.store(true, Ordering::SeqCst);
+    let changed = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert!(changed.contains("changed"), "{changed}");
+    assert_eq!(
+        fs::read_to_string(&enrolling.path).unwrap(),
+        CHANGED_KEY_TEXT
+    );
+}
+
+#[test]
+fn unenroll_writes_a_declared_key_to_the_exports() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, true, SECOND_DEVICE);
+    management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap();
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+    let public_key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let export = directory
+        .path("state/exports")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    assert_eq!(read_key_file(&export).wraps().len(), 1);
+    let exported = manage::decode_text(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            EXPORT_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exported, fs::read_to_string(&export).unwrap());
+}
+
+#[test]
+fn delete_removes_a_key_after_a_proof() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let exported = manage::decode_text(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            EXPORT_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exported, enrolling.original.to_armored());
+    enrolling.signer.refuse_proof.store(true, Ordering::SeqCst);
+    assert_eq!(
+        management_call(
+            &enrolling.daemon,
+            own_peer(),
+            DELETE_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap_err(),
+        REFUSED_PROOF
+    );
+    assert!(enrolling.path.exists());
+    enrolling.signer.refuse_proof.store(false, Ordering::SeqCst);
+    let made = manage::decode_made(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            DELETE_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(made.notes[0].contains("removed"), "{:?}", made.notes);
+    assert!(!enrolling.path.exists());
+    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1, 1]);
+    let list = manage::decode_list(
+        &management_call(&enrolling.daemon, own_peer(), LIST_EXTENSION, &[]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list.keys, Vec::new());
+    let gone = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(gone.contains("no encrypted key"), "{gone}");
+}
+
+#[test]
+fn root_deletes_a_key_without_a_proof() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.refuse_proof.store(true, Ordering::SeqCst);
+    management_call(
+        &enrolling.daemon,
+        root_peer(),
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert!(!enrolling.path.exists());
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn delete_removes_only_the_export_of_a_declared_key() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, true);
+    let refused = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("configuration"), "{refused}");
+    management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap();
+    let public_key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let export = directory
+        .path("state/exports")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    assert!(export.exists());
+    let made = manage::decode_made(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            DELETE_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!export.exists());
+    assert!(enrolling.path.exists());
+    assert!(
+        made.notes.iter().any(|note| note.contains("configuration")),
+        "{:?}",
+        made.notes
+    );
+}
+
+#[test]
+fn parallel_management_requests_lose_no_key_and_no_security_key() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    let salt_text = text_payload(
+        &management_call(&enrolling.daemon, root_peer(), SALT_EXPORT_EXTENSION, &[]).unwrap(),
+    );
+    let daemon = &enrolling.daemon;
+    let fingerprint = &enrolling.fingerprint;
+    let made: Vec<String> = std::thread::scope(|scope| {
+        let keygen = scope.spawn(|| {
+            (0..PARALLEL_ROUNDS)
+                .map(|round| {
+                    let made = manage::decode_made(
+                        &management_call(
+                            daemon,
+                            own_peer(),
+                            KEYGEN_EXTENSION,
+                            &keygen_request(&format!("parallel{round}")),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                    made.line
+                })
+                .collect::<Vec<String>>()
+        });
+        let enroll = scope.spawn(|| {
+            for _ in 0..PARALLEL_ROUNDS {
+                let _ = management_call(
+                    daemon,
+                    own_peer(),
+                    ENROLL_EXTENSION,
+                    &enroll_request(fingerprint),
+                );
+            }
+        });
+        let salt = scope.spawn(|| {
+            for _ in 0..PARALLEL_ROUNDS {
+                management_call(
+                    daemon,
+                    root_peer(),
+                    SALT_IMPORT_EXTENSION,
+                    &salt_request(&salt_text),
+                )
+                .unwrap();
+                let _ = management_call(daemon, own_peer(), LIST_EXTENSION, &[]);
+            }
+        });
+        enroll.join().unwrap();
+        salt.join().unwrap();
+        keygen.join().unwrap()
+    });
+    for line in &made {
+        let (public_key, _) = PublicKey::from_openssh_line(line).unwrap();
+        let path = directory
+            .path("state/keys")
+            .join(keys::key_file_name(&public_key.fingerprint()));
+        assert_eq!(read_key_file(&path).wraps().len(), 1);
+    }
+    let enrolled = read_key_file(&enrolling.path);
+    assert!(enrolled.wraps().len() >= 2);
+    let list =
+        manage::decode_list(&management_call(daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(list.keys.len(), PARALLEL_ROUNDS + 1);
+    management_call(
+        daemon,
+        root_peer(),
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(fingerprint),
+    )
+    .unwrap();
+    assert!(!enrolling.path.exists());
+}
+
+const PARALLEL_ROUNDS: usize = 4;
 
 #[test]
 fn enroll_loads_a_changed_key_file_before_a_touch() {

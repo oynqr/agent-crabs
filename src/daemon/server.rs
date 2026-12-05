@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::activation::Listeners;
-use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION};
+use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION, ProveRequest};
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
@@ -39,8 +39,9 @@ use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
 use crate::key::{Fingerprint, PublicKey};
 use crate::manage::{
-    self, ENROLL_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome,
-    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
+    LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
+    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, UNENROLL_EXTENSION,
 };
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 use crate::requester::ProcessStat;
@@ -103,6 +104,10 @@ pub trait Signer: Send + Sync {
     fn add(&self, _request: &AddRequest<'_>) -> Result<Added, String> {
         Err(NO_KEY_CREATION.into())
     }
+
+    fn prove(&self, _request: ProveRequest<'_>) -> Result<(), String> {
+        Err(NO_KEY_CREATION.into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -163,6 +168,32 @@ fn salt_text(contents: &[u8]) -> Option<Zeroizing<String>> {
     let text = reader.str().ok()?;
     reader.finish().ok()?;
     Some(Zeroizing::new(text.to_owned()))
+}
+
+fn change_keys(
+    management: &Management,
+    caller: &Caller<'_>,
+    name: &str,
+    contents: &[u8],
+) -> Option<Result<Vec<u8>, String>> {
+    let made = |result: Result<Made, String>| result.map(|made| manage::encode_made(&made));
+    Some(match name {
+        KEYGEN_EXTENSION => made(management.keygen(caller, &manage::decode_keygen(contents).ok()?)),
+        IMPORT_EXTENSION => {
+            let (request, private_key) = manage::decode_import(contents).ok()?;
+            made(management.import(caller, &request, private_key))
+        }
+        ENROLL_EXTENSION => made(management.enroll(caller, &manage::decode_enroll(contents).ok()?)),
+        UNENROLL_EXTENSION => {
+            made(management.unenroll(caller, &manage::decode_unenroll(contents).ok()?))
+        }
+        DELETE_EXTENSION => {
+            made(management.delete(caller, &manage::decode_fingerprint(contents).ok()?))
+        }
+        _ => management
+            .export(caller.keys, &manage::decode_fingerprint(contents).ok()?)
+            .map(|text| manage::encode_text(&text)),
+    })
 }
 
 const fn status(success: bool) -> Reply {
@@ -438,6 +469,9 @@ impl Daemon {
                     | KEYGEN_EXTENSION
                     | IMPORT_EXTENSION
                     | ENROLL_EXTENSION
+                    | UNENROLL_EXTENSION
+                    | DELETE_EXTENSION
+                    | EXPORT_EXTENSION
                     | SALT_EXPORT_EXTENSION
                     | SALT_IMPORT_EXTENSION
                     | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer, client),
@@ -487,24 +521,13 @@ impl Daemon {
                 )));
                 Ok(())
             }
-            KEYGEN_EXTENSION => match manage::decode_keygen(contents) {
-                Ok(request) => management
-                    .keygen(&caller, &request)
-                    .map(|made| payload.extend(manage::encode_made(&made))),
-                Err(_) => return status(false),
-            },
-            ENROLL_EXTENSION => match manage::decode_enroll(contents) {
-                Ok(request) => management
-                    .enroll(&caller, &request)
-                    .map(|made| payload.extend(manage::encode_made(&made))),
-                Err(_) => return status(false),
-            },
-            IMPORT_EXTENSION => match manage::decode_import(contents) {
-                Ok((request, private_key)) => management
-                    .import(&caller, &request, private_key)
-                    .map(|made| payload.extend(manage::encode_made(&made))),
-                Err(_) => return status(false),
-            },
+            KEYGEN_EXTENSION | IMPORT_EXTENSION | ENROLL_EXTENSION | UNENROLL_EXTENSION
+            | DELETE_EXTENSION | EXPORT_EXTENSION => {
+                match change_keys(management, &caller, name, contents) {
+                    Some(result) => result.map(|reply| payload.extend(reply)),
+                    None => return status(false),
+                }
+            }
             _ if peer.uid != ROOT_UID => {
                 Err("only root may show or change the salt secret".to_owned())
             }

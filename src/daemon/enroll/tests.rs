@@ -241,6 +241,50 @@ fn a_pin_protected_key_asks_for_the_pin_to_exclude_its_credentials() {
     );
 }
 
+fn prove_request(key: &Arc<LoadedKey>, file: KeyFile) -> ProveRequest<'static> {
+    ProveRequest {
+        key: Arc::clone(key),
+        file,
+        operation: "remove a security key".into(),
+        salt_secret: Arc::new(SaltSecret::from_bytes(&SALT)),
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+        client: None,
+    }
+}
+
+#[test]
+fn a_proof_needs_a_security_key_of_the_remaining_wraps() {
+    let first = soft(Config::default());
+    let second = soft(Config::default());
+    let both = setup(vec![first.clone(), second.clone()]);
+    let _broker = connect(&both.registry, silent());
+    let created = both.signer.create(&request(2, false), seed()).unwrap();
+    let mut remaining = created.file.clone();
+    remaining.remove_wrap(0).unwrap();
+    let key = loaded(created.file);
+    let only_first = setup(vec![first]);
+    let _first_broker = connect(&only_first.registry, silent());
+    assert_eq!(
+        only_first
+            .signer
+            .prove(prove_request(&key, remaining.clone()))
+            .unwrap_err(),
+        SignError::NoDevice.to_string()
+    );
+    let only_second = setup(vec![second]);
+    let broker = connect(&only_second.registry, silent());
+    only_second
+        .signer
+        .prove(prove_request(&key, remaining))
+        .unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(count(&prompt_kinds(&broker), "Touch"), 1);
+}
+
 #[test]
 fn a_security_key_with_always_uv_can_be_added() {
     let first = soft(Config::default());

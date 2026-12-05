@@ -10,7 +10,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use super::enroll::{self, AddRequest, Added, CreateRequest, Created};
+use super::enroll::{self, AddRequest, Added, CreateRequest, Created, ProveRequest};
 use super::fido::{Candidate, DeviceSource, FidoManager};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
@@ -1030,5 +1030,9 @@ impl Signer for FidoSigner {
 
     fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
         enroll::add(self, request)
+    }
+
+    fn prove(&self, request: ProveRequest<'_>) -> Result<(), String> {
+        enroll::prove(self, request)
     }
 }

@@ -2,6 +2,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,9 +13,10 @@ use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_messa
 use crate::key::PublicKey;
 use crate::keyfile::is_hidden;
 use crate::manage::{
-    self, ENROLL_EXTENSION, EnrollRequest, IMPORT_EXTENSION, KEYGEN_EXTENSION, KeyList,
-    KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
-    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
+    self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest, IMPORT_EXTENSION,
+    KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status, UNENROLL_EXTENSION,
+    UnenrollRequest,
 };
 use crate::wire::{Reader, Writer as _};
 
@@ -25,6 +27,7 @@ pub const FORGET_ALL: u8 = 1;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KEYGEN_REPLY_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAXIMUM_PRIVATE_KEY_LENGTH: usize = 64 * 1024;
+const EXPORT_FILE_MODE: u32 = 0o600;
 const USER_VARIABLE: &str = "USER";
 const HOSTNAME_PATH: &str = "/proc/sys/kernel/hostname";
 const UNKNOWN_USER: &str = "user";
@@ -74,6 +77,14 @@ pub struct EnrollOptions {
     pub socket: Option<PathBuf>,
     pub key: String,
     pub user_verification: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyCommandOptions {
+    pub socket: Option<PathBuf>,
+    pub key: String,
+    pub security_key: String,
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -480,6 +491,77 @@ pub fn enroll(options: &EnrollOptions, output: &mut impl Write) -> io::Result<()
         writeln!(output, "{}", printable(note))?;
     }
     Ok(())
+}
+
+fn show_notes(payload: &[u8], output: &mut impl Write) -> io::Result<()> {
+    let made = manage::decode_made(payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
+    for note in &made.notes {
+        writeln!(output, "{}", printable(note))?;
+    }
+    Ok(())
+}
+
+pub fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+    let request = manage::encode_unenroll(&UnenrollRequest {
+        fingerprint: options.key.clone(),
+        security_key: options.security_key.clone(),
+    });
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        UNENROLL_EXTENSION,
+        &request,
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    show_notes(&payload, output)
+}
+
+pub fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&options.key),
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    show_notes(&payload, output)
+}
+
+fn is_armored_text(text: &str) -> bool {
+    text.chars()
+        .all(|character| character == '\n' || character.is_ascii_graphic() || character == ' ')
+}
+
+pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+    if let Some(path) = &options.output
+        && path.symlink_metadata().is_ok()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the file {} exists", path.display()),
+        ));
+    }
+    let payload = call(
+        options.socket.as_deref(),
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&options.key),
+    )?;
+    let text = manage::decode_text(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
+    if !is_armored_text(&text) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the key file from the agent is not text",
+        ));
+    }
+    match &options.output {
+        Some(path) => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(EXPORT_FILE_MODE)
+            .open(path)?
+            .write_all(text.as_bytes()),
+        None => output.write_all(text.as_bytes()),
+    }
 }
 
 pub fn forget(options: &ForgetOptions) -> io::Result<()> {

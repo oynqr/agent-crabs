@@ -1,4 +1,5 @@
 use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::thread;
 
@@ -352,4 +353,36 @@ fn enroll_sends_the_fingerprint_and_shows_the_notes() {
         management_request(ENROLL_EXTENSION, &request).to_vec()
     );
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn export_writes_a_private_file_and_refuses_binary_text() {
+    let text = "-----BEGIN AGENT-CRABS KEY-----\nAAAA\n-----END AGENT-CRABS KEY-----\n";
+    let reply = management_reply(&Outcome::Done(&manage::encode_text(text)));
+    let (path, server) = management_agent("export", reply);
+    let directory = path.parent().unwrap().to_path_buf();
+    let target = directory.join("exported.key");
+    let options = KeyCommandOptions {
+        socket: Some(path.clone()),
+        key: "SHA256:abc".into(),
+        output: Some(target.clone()),
+        ..KeyCommandOptions::default()
+    };
+    export(&options, &mut Vec::new()).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        EXPORT_FILE_MODE
+    );
+    assert_eq!(
+        server.join().unwrap(),
+        management_request(EXPORT_EXTENSION, &manage::encode_fingerprint("SHA256:abc")).to_vec()
+    );
+    assert_eq!(
+        export(&options, &mut Vec::new()).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(is_armored_text(text));
+    assert!(!is_armored_text("a\u{1b}[31m"));
+    std::fs::remove_dir_all(directory).unwrap();
 }

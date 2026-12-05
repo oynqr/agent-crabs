@@ -167,6 +167,32 @@ Commands
     Use the agent socket at this path. The default is the value of
     ``SSH_AUTH_SOCK``.
 
+``agent-crabs unenroll <key> <security key>``
+  Remove a security key from a key of the agent. Give the fingerprint of the
+  key and the name of the security key or its position in the output of the
+  list command. Touch one of the other security keys of the key. Then the
+  agent knows that the key stays usable. The agent does not remove the last
+  security key of a key. Old copies of the key file can still use the removed
+  security key. If the configuration declares the key, the agent writes the
+  changed key file to the ``exports`` directory in its state directory.
+
+``agent-crabs delete <key>``
+  Remove a key from the state directory of the agent. Touch a security key of
+  the key. Root does not touch a security key. Thus root can remove a key if
+  all its security keys are lost. The agent also removes the file of the key
+  in the ``exports`` directory and the tickets of the key. To remove a key
+  that the configuration declares, change the configuration.
+
+``agent-crabs export <key>``
+  Show the encrypted key file of a key. You can declare this file in the
+  configuration. If the ``exports`` directory has a changed file of the key,
+  the command shows that file.
+
+  ``-o, --output <path>``
+    Write the key file to this file. The file must not exist.
+
+  The unenroll, delete and export commands also accept ``--socket <path>``.
+
 ``agent-crabs forget``
   Remove the tickets of this terminal from the agent.
 

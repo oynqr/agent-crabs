@@ -7,19 +7,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
 use zeroize::Zeroizing;
 
-use super::enroll::{AddRequest, CreateRequest, label};
+use super::enroll::{AddRequest, CreateRequest, ProveRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
 use super::keys::{LoadedKey, StoredKey, is_ignored, read_bounded};
 use super::lock::AgentLock;
 use super::log;
 use super::peer::Peer;
 use super::salt::{self, SaltCell};
-use super::server::Signer;
+use super::server::{Forget, ROOT_UID, Signer};
 use crate::composite::CompositeSeed;
 use crate::key::PublicKey;
 use crate::keyfile::{self, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
 use crate::manage::{
     EnrollRequest, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
+    UnenrollRequest,
 };
 use crate::openssh_key::{self, PrivateKey};
 use crate::storage::write_atomically;
@@ -36,6 +37,14 @@ const LOCKED_DURING_CREATION: &str =
     "the agent was locked during the request; the key was not saved";
 const LOCKED_DURING_CHANGE: &str =
     "the agent was locked during the request; the key file was not changed";
+const NO_SUCH_SECURITY_KEY: &str = "the key does not use a security key with this name or position";
+const SAME_NAMES: &str =
+    "the key uses two security keys with this name; give the position from the list command";
+const LAST_SECURITY_KEY: &str =
+    "the key uses only this security key; use the delete command to remove the key";
+const DELETE_OPERATION: &str = "delete the key";
+const DECLARED_DELETE: &str =
+    "the configuration declares this key; remove it from the configuration";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
@@ -140,6 +149,51 @@ fn unchanged(key: &LoadedKey, original: &KeyFile) -> bool {
         .and_then(|text| KeyFile::from_armored(&text).ok())
         .as_ref()
         == Some(original)
+}
+
+fn find_encrypted(
+    keys: &RwLock<KeyStore>,
+    fingerprint: &str,
+) -> Result<(Arc<LoadedKey>, KeyFile), String> {
+    let keys = read_keys(keys);
+    keys.entries()
+        .find_map(|(key, _)| match &key.stored {
+            StoredKey::Composite(file)
+                if key.source != KeySource::Runtime
+                    && key.public_key.fingerprint().to_string() == fingerprint =>
+            {
+                Some((Arc::clone(key), (**file).clone()))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| NO_SUCH_KEY.to_owned())
+}
+
+fn wrap_index(file: &KeyFile, security_key: &str) -> Result<usize, String> {
+    let named: Vec<usize> = file
+        .wraps()
+        .iter()
+        .enumerate()
+        .filter(|(_, wrap)| *wrap.credential.label == *security_key)
+        .map(|(index, _)| index)
+        .collect();
+    match named[..] {
+        [index] => Ok(index),
+        [] => security_key
+            .parse::<usize>()
+            .ok()
+            .and_then(|position| position.checked_sub(1))
+            .filter(|&index| index < file.wraps().len())
+            .ok_or_else(|| NO_SUCH_SECURITY_KEY.to_owned()),
+        _ => Err(SAME_NAMES.into()),
+    }
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(directory) => fs::File::open(directory)?.sync_all(),
+        None => Ok(()),
+    }
 }
 
 fn read_keys(keys: &RwLock<KeyStore>) -> RwLockReadGuard<'_, KeyStore> {
@@ -351,32 +405,18 @@ impl Management {
             return Err(LOCKED_DURING_CREATION.into());
         }
         let line = self.write_key(&created.file)?;
-        self.reload(&mut store, caller.keys, &id);
+        self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made { line, notes })
     }
 
     pub fn enroll(&self, caller: &Caller<'_>, request: &EnrollRequest) -> Result<Made, String> {
-        let key = read_keys(caller.keys)
-            .entries()
-            .find(|(key, _)| {
-                matches!(key.stored, StoredKey::Composite(_))
-                    && key.source != KeySource::Runtime
-                    && key.public_key.fingerprint().to_string() == request.fingerprint
-            })
-            .map(|(key, _)| Arc::clone(key))
-            .ok_or(NO_SUCH_KEY)?;
-        let StoredKey::Composite(original) = &key.stored else {
-            return Err(NO_SUCH_KEY.into());
-        };
+        let (key, original) = find_encrypted(caller.keys, &request.fingerprint)?;
         let secret = self
             .salt
             .current()
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
-        if !unchanged(&key, original) {
-            self.reload(&mut self.store(), caller.keys, &id);
-            return Err(KEY_CHANGED.into());
-        }
+        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
         let added = caller.signer.add(&AddRequest {
             key: Arc::clone(&key),
             user_verification: request.user_verification,
@@ -391,12 +431,43 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
-        if !unchanged(&key, original) {
-            self.reload(&mut store, caller.keys, &id);
-            return Err(KEY_CHANGED.into());
+        self.refuse_changed(&mut store, caller.keys, &key, &original, &id)?;
+        let mut notes = vec![if key.source == KeySource::Declared {
+            format!("the new key file uses the security key {}", added.label)
+        } else {
+            format!("the key now uses the security key {}", added.label)
+        }];
+        let (directory, name) = self.replacement(&key, &mut notes)?;
+        write_atomically(&directory, &name, added.file.to_armored().as_bytes())
+            .map_err(failure("the key file cannot be written"))?;
+        self.reload(&mut store, caller.keys, Some(&id));
+        Ok(Made {
+            line: key.public_key.to_openssh_line(&key.comment),
+            notes,
+        })
+    }
+
+    fn refuse_changed(
+        &self,
+        store: &mut StoreState,
+        keys: &RwLock<KeyStore>,
+        key: &LoadedKey,
+        original: &KeyFile,
+        id: &[u8; SALT_SECRET_ID_LENGTH],
+    ) -> Result<(), String> {
+        if unchanged(key, original) {
+            return Ok(());
         }
-        let mut notes = Vec::new();
-        let (directory, name) = if key.source == KeySource::Declared {
+        self.reload(store, keys, Some(id));
+        Err(KEY_CHANGED.into())
+    }
+
+    fn replacement(
+        &self,
+        key: &LoadedKey,
+        notes: &mut Vec<String>,
+    ) -> Result<(PathBuf, String), String> {
+        if key.source == KeySource::Declared {
             let directory = self.state.join(EXPORTS_DIRECTORY);
             private_directory(&directory)?;
             let name = keys::key_file_name(&key.public_key.fingerprint());
@@ -408,29 +479,151 @@ impl Management {
                 ));
             }
             notes.push(format!(
-                "the new key file uses the security key {}; the configuration declares this key, so replace the declared key file with {}",
-                added.label,
+                "the configuration declares this key; replace the declared key file with {}",
                 path.display()
             ));
-            (directory, name)
+            return Ok((directory, name));
+        }
+        let directory = key.path.parent().ok_or(KEY_CHANGED)?.to_path_buf();
+        let name = key
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(KEY_CHANGED)?
+            .to_owned();
+        Ok((directory, name))
+    }
+
+    pub fn unenroll(&self, caller: &Caller<'_>, request: &UnenrollRequest) -> Result<Made, String> {
+        let (key, original) = find_encrypted(caller.keys, &request.fingerprint)?;
+        let index = wrap_index(&original, &request.security_key)?;
+        let label = original.wraps()[index].credential.label.to_string();
+        let mut remaining = original.clone();
+        remaining
+            .remove_wrap(index)
+            .map_err(|_| LAST_SECURITY_KEY.to_owned())?;
+        let secret = self
+            .salt
+            .current()
+            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+        let id = secret.id();
+        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
+        caller.signer.prove(ProveRequest {
+            key: Arc::clone(&key),
+            file: remaining.clone(),
+            operation: format!("remove the security key {label} from the key"),
+            salt_secret: secret,
+            peer: caller.peer,
+            client: caller.client,
+        })?;
+        let mut store = self.store();
+        if self.salt.current().map(|current| current.id()) != Some(id) {
+            return Err(SALT_CHANGED.into());
+        }
+        if caller.lock.is_locked() {
+            return Err(LOCKED_DURING_CHANGE.into());
+        }
+        self.refuse_changed(&mut store, caller.keys, &key, &original, &id)?;
+        let mut notes = vec![if key.source == KeySource::Declared {
+            format!("the new key file does not use the security key {label}")
         } else {
-            notes.push(format!("the key now uses the security key {}", added.label));
-            let directory = key.path.parent().ok_or(KEY_CHANGED)?.to_path_buf();
-            let name = key
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or(KEY_CHANGED)?
-                .to_owned();
-            (directory, name)
-        };
-        write_atomically(&directory, &name, added.file.to_armored().as_bytes())
+            format!(
+                "the key does not use the security key {label} now; old copies of the key file can still use it"
+            )
+        }];
+        let (directory, name) = self.replacement(&key, &mut notes)?;
+        write_atomically(&directory, &name, remaining.to_armored().as_bytes())
             .map_err(failure("the key file cannot be written"))?;
-        self.reload(&mut store, caller.keys, &id);
+        caller
+            .signer
+            .forget(Forget::Key(key.public_key.fingerprint()));
+        self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),
             notes,
         })
+    }
+
+    pub fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
+        let (key, original) = find_encrypted(caller.keys, fingerprint)?;
+        if caller.peer.uid != ROOT_UID {
+            let secret = self
+                .salt
+                .current()
+                .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            caller.signer.prove(ProveRequest {
+                key: Arc::clone(&key),
+                file: original,
+                operation: DELETE_OPERATION.into(),
+                salt_secret: secret,
+                peer: caller.peer,
+                client: caller.client,
+            })?;
+        }
+        let mut store = self.store();
+        if caller.lock.is_locked() {
+            return Err(LOCKED_DURING_CHANGE.into());
+        }
+        let exports = self.state.join(EXPORTS_DIRECTORY);
+        let mut paths = vec![exports.join(keys::key_file_name(&key.public_key.fingerprint()))];
+        if key.source == KeySource::State {
+            paths.push(key.path.clone());
+        }
+        let mut notes = Vec::new();
+        for path in &paths {
+            match fs::remove_file(path) {
+                Ok(()) => {
+                    sync_parent(path).map_err(failure("the directory cannot be written"))?;
+                    notes.push(format!("removed the file {}", path.display()));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "the file {} cannot be removed: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if key.source == KeySource::Declared {
+            if notes.is_empty() {
+                return Err(DECLARED_DELETE.into());
+            }
+            notes.push(DECLARED_DELETE.into());
+        }
+        caller
+            .signer
+            .forget(Forget::Key(key.public_key.fingerprint()));
+        let id = self.salt.current().map(|secret| secret.id());
+        self.reload(&mut store, caller.keys, id.as_ref());
+        Ok(Made {
+            line: key.public_key.to_openssh_line(&key.comment),
+            notes,
+        })
+    }
+
+    pub fn export(&self, keys: &RwLock<KeyStore>, fingerprint: &str) -> Result<String, String> {
+        let (key, original) = find_encrypted(keys, fingerprint)?;
+        let path = self
+            .state
+            .join(EXPORTS_DIRECTORY)
+            .join(keys::key_file_name(&key.public_key.fingerprint()));
+        match read_bounded(&path) {
+            Ok(text) => {
+                let file = KeyFile::from_armored(&text).map_err(|error| {
+                    format!("the file {} is not valid: {error}", path.display())
+                })?;
+                if *file.public_key() != *original.public_key() {
+                    return Err(format!("the file {} has another key", path.display()));
+                }
+                Ok(file.to_armored())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(original.to_armored()),
+            Err(error) => Err(format!(
+                "the file {} cannot be read: {error}",
+                path.display()
+            )),
+        }
     }
 
     fn write_key(&self, file: &KeyFile) -> Result<String, String> {
@@ -487,17 +680,16 @@ impl Management {
         let id = secret.id();
         self.salt.replace(secret);
         store.origin = origin;
-        self.reload(store, keys, &id);
+        self.reload(store, keys, Some(&id));
     }
 
     fn reload(
         &self,
         store: &mut StoreState,
         keys: &RwLock<KeyStore>,
-        id: &[u8; SALT_SECRET_ID_LENGTH],
+        id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
     ) {
-        let (loaded, problems) =
-            keys::load_with(self.credentials.as_deref(), &self.state, Some(id));
+        let (loaded, problems) = keys::load_with(self.credentials.as_deref(), &self.state, id);
         for problem in &problems {
             log::warning(format_args!("{problem}"));
         }
