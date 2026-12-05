@@ -45,46 +45,46 @@ fn steps() -> Vec<Step> {
     vec![
         Step {
             kind: PromptKind::Pin { retries: Some(3) },
-            program: "first",
+            program: "alpha",
             expected: pin(),
         },
         Step {
             kind: PromptKind::Pin { retries: None },
-            program: "second",
+            program: "bravo",
             expected: Answer::Cancelled,
         },
         Step {
             kind: PromptKind::Confirm,
-            program: "approver",
+            program: "charlie",
             expected: Answer::Approved,
         },
         Step {
             kind: PromptKind::Confirm,
-            program: "denier",
+            program: "delta",
             expected: Answer::Denied,
         },
         Step {
             kind: PromptKind::Notice {
                 text: "The key was used.".into(),
             },
-            program: "notice",
+            program: "echo",
             expected: Answer::Approved,
         },
         Step {
             kind: PromptKind::Touch,
-            program: "toucher",
+            program: "foxtrot",
             expected: Answer::Cancelled,
         },
         Step {
             kind: PromptKind::NoDevice {
                 labels: vec!["blue".into()],
             },
-            program: "missing",
+            program: "golf",
             expected: Answer::Cancelled,
         },
         Step {
             kind: PromptKind::Pin { retries: Some(2) },
-            program: "dark",
+            program: "hotel",
             expected: pin(),
         },
     ]
