@@ -181,10 +181,9 @@ Commands
   the key. Root does not touch a security key. Thus root can remove a key if
   all its security keys are lost. The agent also removes the certificate of
   the key, the file of the key in the ``exports`` directory and the tickets of
-  the key. To remove a key
-  that the configuration declares, change the configuration. For such a key,
-  the command removes only the copies of the key file in the state directory
-  of the agent.
+  the key. To remove a key that the configuration declares, change the
+  configuration. For such a key, the command removes only the copies of the
+  key file in the state directory of the agent.
 
 ``agent-crabs export <key>``
   Show the encrypted key file of a key. You can declare this file in the
@@ -194,14 +193,16 @@ Commands
   ``-o, --output <path>``
     Write the key file to this file. The file must not exist.
 
-  The unenroll, delete and export commands also accept ``--socket <path>``.
+  The unenroll, delete, export, certify and uncertify commands also accept
+  ``--socket <path>``.
 
 ``agent-crabs certify <path>``
   Add an OpenSSH user certificate to a key in the state directory. The agent
   shows the certificate as one more key and signs with the key. The agent
-  keeps the certificate in the file ``<fingerprint>-cert.pub`` next to the
-  key file. To add a certificate to a key that the configuration declares,
-  declare the certificate in the configuration.
+  keeps the certificate in a file next to the key file. The name of this file
+  is the name of the key file without ``.key`` and with ``-cert.pub``. To add
+  a certificate to a key that the configuration declares, declare the
+  certificate in the configuration.
 
 ``agent-crabs uncertify <key>``
   Remove the certificate of a key from the state directory. Give the
@@ -262,10 +263,11 @@ Commands
 Constraints of keys
 -------------------
 
-The credentials directory of the daemon can contain the file
-``constraints``. Each line of this file gives one constraint to one key of
-the state directory or of the configuration. The line starts with the
-fingerprint of the key:
+The configuration can give constraints to keys. The daemon reads them from
+the file ``constraints`` in its credentials directory (the systemd
+``CREDENTIALS_DIRECTORY``). Each line of this file gives one constraint to
+one key. The line starts with the fingerprint of the key. A line that starts
+with ``#`` is a comment:
 
 ``<key> confirm``
   The agent asks you before each use of the key.
@@ -273,7 +275,8 @@ fingerprint of the key:
 ``<key> destination <destination>``
   The agent uses the key only for the user authentication to this
   destination. Use the destination format of ``ssh-add -h``. You can give
-  more than one destination for a key.
+  more than one destination for a key. If the configuration gives
+  destinations for a key, ``ssh-add -h`` cannot add this key.
 
 The agent finds the host keys of the destinations in the files of the
 credentials directory with a name that starts with ``known-hosts``. These
@@ -281,10 +284,17 @@ files have the format of the ``known_hosts`` file of OpenSSH. The agent uses
 the lines with ``@cert-authority`` for host certificates. The agent does not
 use the lines with ``@revoked`` and the lines with hashed host names.
 
-If a line is not correct, the agent does not use the key of the line. If a
-line does not start with a fingerprint, the agent does not use a key of the
-state directory or of the configuration. The ``agent-crabs list`` command
-shows the problem. ``ssh-add`` cannot remove these constraints from a key.
+The constraints also apply to the certificates of the key, and to the key
+and its certificates when you add them with ``ssh-add``. ``ssh-add`` cannot
+remove these constraints from a key. If you change the file, the agent uses
+the new constraints and keeps the constraints that you gave with
+``ssh-add``.
+
+If a line is not correct, the agent does not use the key of the line, and
+``ssh-add`` cannot add this key. If a line does not start with a
+fingerprint, the agent does not use a key of the state directory or of the
+configuration, and ``ssh-add`` cannot add a key. The ``agent-crabs list``
+command shows the problem.
 
 Use with ssh-add
 ----------------

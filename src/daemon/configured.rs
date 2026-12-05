@@ -7,7 +7,8 @@ use base64ct::{Base64, Encoding as _};
 
 use super::keys::{self, KeyConstraints};
 use crate::agent::destination::{self, Destination};
-use crate::hostkey::{self, HostKey};
+use crate::agent::identities::IdentityError;
+use crate::hostkey::{self, HostKey, RSA_ALGORITHM, RSA_SHA256_ALGORITHM, RSA_SHA512_ALGORITHM};
 use crate::key::Fingerprint;
 use crate::pattern;
 use crate::wire::{Reader, Writer as _};
@@ -27,6 +28,8 @@ const CONFIRM_RULE: &str = "confirm";
 const DESTINATION_RULE: &str = "destination";
 const HOP_SEPARATOR: char = '>';
 const USER_SEPARATOR: char = '@';
+const ADDRESS_START: char = '[';
+const ADDRESS_END: char = ']';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KnownHost {
@@ -63,6 +66,10 @@ fn known_host(line: &str) -> Option<Result<KnownHost, &'static str>> {
     };
     let Ok(blob) = Base64::decode_vec(encoded) else {
         return Some(Err("the key is not valid Base64"));
+    };
+    let algorithm = match algorithm {
+        RSA_SHA256_ALGORITHM | RSA_SHA512_ALGORITHM => RSA_ALGORITHM,
+        other => other,
     };
     if Reader::new(&blob).str() != Ok(algorithm) {
         return Some(Err("the key type does not agree with the key data"));
@@ -131,13 +138,13 @@ fn encode_hop(user: &str, hostname: &str, keys: &[&KnownHost]) -> Vec<u8> {
 fn hop(text: &str, hosts: &[KnownHost], first: bool) -> Result<Vec<u8>, String> {
     let (user, host) = text.rsplit_once(USER_SEPARATOR).unwrap_or(("", text));
     let host = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
+        .strip_prefix(ADDRESS_START)
+        .and_then(|host| host.strip_suffix(ADDRESS_END))
         .unwrap_or(host);
     if host.is_empty() {
         return Err(format!("the destination {text} has no host"));
     }
-    if first && !user.is_empty() {
+    if first && text.contains(USER_SEPARATOR) {
         return Err(format!(
             "the first host {text} of a destination cannot have a user"
         ));
@@ -206,6 +213,9 @@ impl Configured {
         let hosts = known_hosts(credentials, problems);
         let mut destinations: HashMap<Box<str>, Vec<u8>> = HashMap::new();
         for (index, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with(COMMENT_START) {
+                continue;
+            }
             let fields: Vec<&str> = line.split_whitespace().collect();
             let Some((&fingerprint, rule)) = fields.split_first() else {
                 continue;
@@ -274,6 +284,20 @@ impl Configured {
             .get(text.as_str())
             .cloned()
             .unwrap_or_default())
+    }
+
+    pub fn for_added(
+        &self,
+        fingerprint: &Fingerprint,
+        added: KeyConstraints,
+    ) -> Result<KeyConstraints, IdentityError> {
+        let configured = self
+            .constraints_for(fingerprint)
+            .map_err(|_| IdentityError::ConfiguredConstraintsInvalid)?;
+        if configured.destinations.is_some() && added.destinations.is_some() {
+            return Err(IdentityError::ConfiguredDestinations);
+        }
+        Ok(self.merged(fingerprint, added))
     }
 
     pub fn merged(&self, fingerprint: &Fingerprint, added: KeyConstraints) -> KeyConstraints {

@@ -70,10 +70,21 @@ pub struct LoadedKey {
     pub constraints: KeyConstraints,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Entry {
     key: Arc<LoadedKey>,
     hidden: bool,
+    added: KeyConstraints,
+}
+
+impl Entry {
+    fn loaded(key: Arc<LoadedKey>) -> Self {
+        Self {
+            key,
+            hidden: false,
+            added: KeyConstraints::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -90,7 +101,7 @@ impl KeyStore {
         self.identities.push(key.public_key.clone(), &key.comment)?;
         let key = Arc::new(key);
         self.visible.push(Arc::clone(&key));
-        self.entries.push(Entry { key, hidden: false });
+        self.entries.push(Entry::loaded(key));
         self.next_expiry = next_expiry(&self.entries);
         Ok(())
     }
@@ -149,46 +160,43 @@ impl KeyStore {
 
     pub fn add(&mut self, key: LoadedKey) -> Result<(), IdentityError> {
         let blob = key.public_key.to_blob();
+        let added = key.constraints.clone();
+        let constraints = self
+            .configured
+            .for_added(&key.public_key.fingerprint(), added.clone())?;
         let existing = self
             .entries
             .iter()
             .position(|entry| entry.key.public_key.to_blob() == blob);
-        let mut entries: Vec<Entry> = self
-            .entries
-            .iter()
-            .map(|entry| Entry {
-                key: Arc::clone(&entry.key),
-                hidden: entry.hidden,
-            })
-            .collect();
-        match existing {
+        let mut entries = self.entries.clone();
+        let key = match existing {
             Some(index) if !matches!(entries[index].key.stored, StoredKey::Sk(_)) => {
                 return Err(IdentityError::Duplicate);
             }
             Some(index) => {
                 let kept = &entries[index].key;
-                let key = match (&kept.stored, kept.source) {
+                match (&kept.stored, kept.source) {
                     (StoredKey::Sk(stored), KeySource::Declared | KeySource::State) => LoadedKey {
                         stored: StoredKey::Sk(stored.clone()),
                         public_key: kept.public_key.clone(),
                         comment: kept.comment.clone(),
                         source: kept.source,
                         path: kept.path.clone(),
-                        constraints: self
-                            .configured
-                            .merged(&kept.public_key.fingerprint(), key.constraints),
+                        constraints,
                     },
-                    _ => key,
-                };
-                entries[index] = Entry {
-                    key: Arc::new(key),
-                    hidden: false,
-                };
+                    _ => LoadedKey { constraints, ..key },
+                }
             }
-            None => entries.push(Entry {
-                key: Arc::new(key),
-                hidden: false,
-            }),
+            None => LoadedKey { constraints, ..key },
+        };
+        let entry = Entry {
+            key: Arc::new(key),
+            hidden: false,
+            added,
+        };
+        match existing {
+            Some(index) => entries[index] = entry,
+            None => entries.push(entry),
         }
         let (visible, identities) = list(&entries)?;
         self.entries = entries;
@@ -231,9 +239,17 @@ impl KeyStore {
             .into_iter()
             .map(|entry| {
                 let blob = entry.key.public_key.to_blob();
+                let added = self
+                    .entries
+                    .iter()
+                    .find(|old| {
+                        old.key.source != KeySource::Runtime && old.key.public_key.to_blob() == blob
+                    })
+                    .map_or_else(KeyConstraints::default, |old| old.added.clone());
                 Entry {
                     hidden: hidden.contains(&blob),
-                    key: self.with_constraints(entry.key, &blob, &loaded.configured),
+                    key: with_added(entry.key, &added, &loaded.configured),
+                    added,
                 }
             })
             .collect();
@@ -243,10 +259,15 @@ impl KeyStore {
                 && !entries
                     .iter()
                     .any(|kept| kept.key.public_key.to_blob() == blob)
+                && loaded
+                    .configured
+                    .constraints_for(&entry.key.public_key.fingerprint())
+                    .is_ok()
             {
                 entries.push(Entry {
-                    key: Arc::clone(&entry.key),
+                    key: with_added(Arc::clone(&entry.key), &entry.added, &loaded.configured),
                     hidden: entry.hidden,
+                    added: entry.added.clone(),
                 });
             }
         }
@@ -257,37 +278,6 @@ impl KeyStore {
         self.next_expiry = next_expiry(&self.entries);
         self.configured = loaded.configured;
         Ok(())
-    }
-
-    fn with_constraints(
-        &self,
-        key: Arc<LoadedKey>,
-        blob: &[u8],
-        configured: &Configured,
-    ) -> Arc<LoadedKey> {
-        let StoredKey::Sk(stored) = &key.stored else {
-            return key;
-        };
-        let fingerprint = key.public_key.fingerprint();
-        let previously_configured = self
-            .configured
-            .merged(&fingerprint, KeyConstraints::default());
-        let constrained = self.entries.iter().find(|entry| {
-            entry.key.source != KeySource::Runtime
-                && entry.key.constraints != previously_configured
-                && entry.key.public_key.to_blob() == blob
-        });
-        let Some(constrained) = constrained else {
-            return key;
-        };
-        Arc::new(LoadedKey {
-            stored: StoredKey::Sk(stored.clone()),
-            public_key: key.public_key.clone(),
-            comment: key.comment.clone(),
-            source: key.source,
-            path: key.path.clone(),
-            constraints: configured.merged(&fingerprint, constrained.key.constraints.clone()),
-        })
     }
 
     pub fn remove_all(&mut self) {
@@ -351,6 +341,25 @@ fn untrusted_file_flags() -> i32 {
     .expect("the open flags fit")
 }
 
+fn with_added(
+    key: Arc<LoadedKey>,
+    added: &KeyConstraints,
+    configured: &Configured,
+) -> Arc<LoadedKey> {
+    let constraints = configured.merged(&key.public_key.fingerprint(), added.clone());
+    if constraints == key.constraints {
+        return key;
+    }
+    Arc::new(LoadedKey {
+        stored: key.stored.clone(),
+        public_key: key.public_key.clone(),
+        comment: key.comment.clone(),
+        source: key.source,
+        path: key.path.clone(),
+        constraints,
+    })
+}
+
 pub fn read_bounded(path: &Path) -> io::Result<String> {
     read_bounded_to(path, MAXIMUM_KEY_FILE_LENGTH)
 }
@@ -370,7 +379,7 @@ pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     if metadata.len() > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the key file is too large",
+            "the file is too large",
         ));
     }
     let mut text =
@@ -379,7 +388,7 @@ pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     if text.len() as u64 > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the key file is too large",
+            "the file is too large",
         ));
     }
     Ok(text)
@@ -594,10 +603,7 @@ pub fn load_with(
         match result {
             Ok(key) => {
                 let certificate = certified(&key);
-                entries.push(Entry {
-                    key: Arc::new(key),
-                    hidden: false,
-                });
+                entries.push(Entry::loaded(Arc::new(key)));
                 match certificate.map(|loaded| {
                     loaded.and_then(|certificate| {
                         identities
@@ -609,10 +615,7 @@ pub fn load_with(
                     })
                 }) {
                     None => {}
-                    Some(Ok(certificate)) => entries.push(Entry {
-                        key: Arc::new(certificate),
-                        hidden: false,
-                    }),
+                    Some(Ok(certificate)) => entries.push(Entry::loaded(Arc::new(certificate))),
                     Some(Err(problem)) => problems.push(problem),
                 }
             }

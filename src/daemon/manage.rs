@@ -701,7 +701,7 @@ impl Management {
         if !matches!(certificate, PublicKey::Certificate(_)) {
             return Err(NOT_A_CERTIFICATE.into());
         }
-        let (key, _) = find_encrypted(caller.keys, &certificate.fingerprint().to_string())?;
+        let (key, original) = find_encrypted(caller.keys, &certificate.fingerprint().to_string())?;
         if *certificate.plain() != key.public_key {
             return Err(keys::NOT_A_CERTIFICATE_OF_THE_KEY.into());
         }
@@ -709,6 +709,8 @@ impl Management {
             return Err(DECLARED_CERTIFICATE.into());
         }
         let mut store = self.store();
+        let id = self.salt.current().map(|secret| secret.id());
+        self.refuse_changed(&mut store, caller.keys, &key, &original, id.as_ref())?;
         let path = keys::certificate_path(&key.path);
         let line = certificate.to_openssh_line(comment);
         let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
@@ -720,7 +722,6 @@ impl Management {
             format!("{line}\n").as_bytes(),
         )
         .map_err(failure("the certificate file cannot be written"))?;
-        let id = self.salt.current().map(|secret| secret.id());
         self.reload(&mut store, caller.keys, id.as_ref());
         Ok(Made {
             line,
@@ -729,11 +730,13 @@ impl Management {
     }
 
     pub fn uncertify(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
-        let (key, _) = find_encrypted(caller.keys, fingerprint)?;
+        let (key, original) = find_encrypted(caller.keys, fingerprint)?;
         if key.source != KeySource::State {
             return Err(DECLARED_CERTIFICATE.into());
         }
         let mut store = self.store();
+        let id = self.salt.current().map(|secret| secret.id());
+        self.refuse_changed(&mut store, caller.keys, &key, &original, id.as_ref())?;
         let path = keys::certificate_path(&key.path);
         if !remove_synced(&path)? {
             return Err(format!(
@@ -741,7 +744,6 @@ impl Management {
                 path.display()
             ));
         }
-        let id = self.salt.current().map(|secret| secret.id());
         self.reload(&mut store, caller.keys, id.as_ref());
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),

@@ -130,7 +130,7 @@ Options of the forget command:
   --all                      Remove all tickets.
 
 Options of the forget, keygen, import, enroll, unenroll, delete, export,
-list, status and salt-secret commands:
+certify, uncertify, list, status and salt-secret commands:
   --socket <path>            Use the agent socket at this path. The default
                              is the value of SSH_AUTH_SOCK.
 

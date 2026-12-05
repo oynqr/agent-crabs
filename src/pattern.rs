@@ -26,7 +26,7 @@ pub fn is_match(text: &str, pattern: &str) -> bool {
     pattern[next..].iter().all(|&byte| byte == b'*')
 }
 
-const MAXIMUM_SUBPATTERN_LENGTH: usize = 1023;
+const MAXIMUM_SUBPATTERN_LENGTH: usize = 1022;
 const NEGATION: char = '!';
 const LIST_SEPARATOR: char = ',';
 
@@ -98,9 +98,9 @@ mod tests {
         ] {
             assert_eq!(host_list_matches(host, list), expected, "{host} {list}");
         }
-        let long = "a".repeat(1024);
+        let long = "a".repeat(1023);
         assert!(!host_list_matches(&long, &long));
-        let longest = "a".repeat(1023);
+        let longest = "a".repeat(1022);
         assert!(host_list_matches(&longest, &longest));
     }
 }

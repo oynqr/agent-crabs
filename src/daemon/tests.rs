@@ -3464,6 +3464,19 @@ fn certificates_of_state_keys_are_added_listed_and_removed() {
 }
 
 #[test]
+fn uncertify_keeps_the_certificates_of_declared_keys() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, true);
+    let key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let (_, line) = user_certificate_of(&key, "declared");
+    let certificate_file = directory.subdirectory("credentials").join("key-0-cert.pub");
+    fs::write(&certificate_file, &line).unwrap();
+    let fingerprint = manage::encode_fingerprint(&enrolling.fingerprint);
+    assert!(key_call(&enrolling, manage::UNCERTIFY_EXTENSION, &fingerprint).is_err());
+    assert!(certificate_file.exists());
+}
+
+#[test]
 fn declared_keys_take_certificates_from_the_credentials() {
     let directory = Directory::new();
     let enrolling = enrolling_daemon(&directory, true);

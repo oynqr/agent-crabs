@@ -15,6 +15,8 @@ const COUNT_LENGTH: usize = 4;
 pub enum IdentityError {
     Duplicate,
     AnswerTooLong,
+    ConfiguredConstraintsInvalid,
+    ConfiguredDestinations,
 }
 
 impl fmt::Display for IdentityError {
@@ -22,6 +24,10 @@ impl fmt::Display for IdentityError {
         formatter.write_str(match self {
             Self::Duplicate => "the agent already has this key",
             Self::AnswerTooLong => "the agent has too many keys to list them",
+            Self::ConfiguredConstraintsInvalid => {
+                "the configured constraints of the key are not valid"
+            }
+            Self::ConfiguredDestinations => "the configuration gives the destinations of this key",
         })
     }
 }
