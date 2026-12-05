@@ -4,29 +4,143 @@
   module,
   package,
 }:
+let
+  pin = "246813";
+  touchTimeoutSeconds = 5;
+  usbipPort = 3240;
+
+  canokeyWaitHook = pkgs.writeText "canokey-usbip-wait.c" ''
+    void usbip_wait_hook(void) {
+      if (wait_client_fd < 0) return;
+      uint8_t pending;
+      if (recv(wait_client_fd, &pending, sizeof(pending), MSG_PEEK | MSG_DONTWAIT) <= 0) return;
+      uint8_t command[4];
+      if (read_exact(wait_client_fd, command, sizeof(command)) < 0) {
+        wait_client_fd = -1;
+        return;
+      }
+      if (command[3] == 0x02) {
+        usbip_unlink(wait_client_fd);
+        return;
+      }
+      struct CmdSubmitBody body;
+      if (read_exact(wait_client_fd, (uint8_t *)&body, sizeof(body)) < 0) {
+        wait_client_fd = -1;
+        return;
+      }
+      uint32_t ep = ntohl(body.ep) & 0x7F;
+      int direction_out = ntohl(body.direction) == 0;
+      if (!direction_out && endpoints[ep].type == USBD_EP_TYPE_INTR) {
+        memcpy(&endpoints[ep].intr_in, &body, sizeof(body));
+        if (!endpoint_ready(ep)) {
+          USBD_LL_DataInStage(&usb_device, ep, NULL);
+          endpoint_mark_ready(ep, 1);
+        }
+        if (endpoint_ready(ep)) usbip_tx_submit(wait_client_fd, ep);
+        return;
+      }
+      memcpy(&endpoints[ep].submit, &body, sizeof(body));
+      if (direction_out) {
+        usbip_payload_rx(wait_client_fd, ep);
+        usbip_tx_submit_zero(wait_client_fd, ep);
+        if (endpoints[ep].type == USBD_EP_TYPE_INTR && endpoint_ready(ep)) usbip_tx_submit(wait_client_fd, ep);
+      } else {
+        usbip_tx_submit(wait_client_fd, ep);
+      }
+    }
+  '';
+
+  canokeyUsbip = pkgs.canokey-usbip.overrideAttrs (previous: {
+    postPatch = (previous.postPatch or "") + ''
+      substituteInPlace Src/usbip.c \
+        --replace-fail \
+          '  // if (ep != 0) USBD_LL_DataInStage(&usb_device, ep, NULL);' \
+          '  if (ep != 0) USBD_LL_DataInStage(&usb_device, ep, NULL);' \
+        --replace-fail \
+          '  if (size > 0) { // skip ZLP' \
+          '  if (size > 0 && endpoints[ep].tx_size + size <= EP_TX_BUFFER_MAXSIZE) {' \
+        --replace-fail \
+          '        endpoint_mark_ready(ep, 1);' \
+          '        endpoint_mark_ready(ep, 1); device_loop(0); if (endpoint_ready(ep)) usbip_tx_submit(client_fd, ep);' \
+        --replace-fail \
+          'void usbip_loop(int client_fd) {' \
+          'int wait_client_fd = -1; void usbip_loop(int client_fd) { wait_client_fd = client_fd;'
+      cat ${canokeyWaitHook} >> Src/usbip.c
+      substituteInPlace canokey-core/src/device.c \
+        --replace-fail \
+          'uint8_t wait_for_user_presence(uint8_t entry) {' \
+          '__attribute__((weak)) void usbip_wait_hook(void) {} uint8_t wait_for_user_presence(uint8_t entry) {' \
+        --replace-fail \
+          '  while (get_touch_result() == TOUCH_NO) {' \
+          '  while (get_touch_result() == TOUCH_NO) { usbip_wait_hook();'
+    '';
+  });
+
+  setPin = pkgs.writeScript "set-pin" ''
+    #!${pkgs.expect}/bin/expect -f
+    set timeout 30
+    spawn ${pkgs.libfido2}/bin/fido2-token -S [lindex $argv 0]
+    expect "Enter new PIN"
+    send "${pin}\r"
+    expect "Enter the same PIN again"
+    send "${pin}\r"
+    expect eof
+    catch wait result
+    exit [lindex $result 3]
+  '';
+
+  withPin = pkgs.writeScript "with-pin" ''
+    #!${pkgs.expect}/bin/expect -f
+    set timeout 60
+    spawn su - alice -c "script -qec '[lindex $argv 0]' /dev/null"
+    expect {
+      "Type the PIN of the security key" { send "${pin}\r"; exp_continue }
+      eof
+    }
+    catch wait result
+    exit [lindex $result 3]
+  '';
+in
 (pkgs.testers.runNixOSTest {
   name = "agent-crabs-vm-basic";
   qemu.package = pkgs.qemu_test.override { canokeySupport = true; };
   nodes = {
-    client = {
-      imports = [ module ];
-      virtualisation.qemu.options = [
-        "-device pci-ohci,id=usb-bus"
-        "-device canokey,id=canokey,bus=usb-bus.0,file=/tmp/canokey-file"
-      ];
-      environment.systemPackages = [
-        pkgs.git
-        pkgs.openssh
-        pkgs.util-linux
-      ];
-      users.users.alice.isNormalUser = true;
-      services.agent-crabs = {
-        enable = true;
-        inherit package;
-        users.alice = { };
+    client =
+      { config, ... }:
+      {
+        imports = [ module ];
+        virtualisation.qemu.options = [
+          "-device pci-ohci,id=usb-bus"
+          "-device canokey,id=canokey,bus=usb-bus.0,file=/tmp/canokey-file"
+        ];
+        boot.kernelModules = [ "vhci-hcd" ];
+        environment.systemPackages = [
+          pkgs.git
+          pkgs.openssh
+          pkgs.util-linux
+          pkgs.libfido2
+          config.boot.kernelPackages.usbip
+        ];
+        users.users.alice.isNormalUser = true;
+        services.agent-crabs = {
+          enable = true;
+          inherit package;
+          users.alice = { inherit touchTimeoutSeconds; };
+        };
+        systemd.services.canokey-usbip = {
+          serviceConfig = {
+            ExecStart = "${canokeyUsbip}/bin/canokey-usbip /var/lib/canokey-usbip/file ${toString usbipPort} $TOUCH";
+            StateDirectory = "canokey-usbip";
+            Environment = "TOUCH=";
+          };
+        };
       };
-    };
     server = {
+      services.openssh.enable = true;
+      users.users.alice.isNormalUser = true;
+      environment.systemPackages = [ pkgs.openssh ];
+    };
+    third = {
       services.openssh.enable = true;
       users.users.alice.isNormalUser = true;
     };
@@ -37,6 +151,8 @@
 
     ssh_options = "-n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
     maximum_failure_seconds = 15
+    touch_timeout_seconds = ${toString touchTimeoutSeconds}
+    parallel_signers = 16
 
     def in_terminal(command):
         inner = f"script -qec {shlex.quote(command)} /dev/null < /dev/null"
@@ -45,32 +161,56 @@
     def alice(command):
         return client.succeed(in_terminal(command)).replace("\r", "")
 
-    def authorize(public_key):
-        server.succeed(
+    def authorize(machine, public_key):
+        machine.succeed(
             "install -d -m 700 -o alice -g users /home/alice/.ssh",
             f"echo {shlex.quote(public_key)} >> /home/alice/.ssh/authorized_keys",
             "chown alice:users /home/alice/.ssh/authorized_keys",
             "chmod 600 /home/alice/.ssh/authorized_keys",
         )
 
+    def fido_devices():
+        status, output = client.execute("fido2-token -L 2>/dev/null")
+        return sorted(line.split(":")[0] for line in output.splitlines() if line.startswith("/dev/hidraw"))
+
+    def wait_for_devices(count):
+        retry(lambda _: len(fido_devices()) == count)
+
+    def attach_usbip():
+        client.wait_for_unit("canokey-usbip.service")
+        client.wait_until_succeeds("usbip list -r 127.0.0.1 -p ${toString usbipPort} | grep -q ':'")
+        bus = client.succeed(
+            "usbip list -r 127.0.0.1 -p ${toString usbipPort} | grep -o '^ *[0-9]*-[0-9.]*' | head -n 1"
+        ).strip()
+        client.succeed(f"usbip --tcp-port ${toString usbipPort} attach -r 127.0.0.1 -b {bus}")
+
+    def detach_usbip():
+        client.succeed("usbip detach -p 0")
+
+    def sign(name):
+        return in_terminal(f"echo {name} > /home/alice/{name} && ssh-keygen -Y sign -q -n git -f /home/alice/id.pub /home/alice/{name}")
+
     start_all()
     client.wait_for_unit("multi-user.target")
     server.wait_for_unit("sshd.service")
+    third.wait_for_unit("sshd.service")
     client.wait_until_succeeds("test -c /dev/hidraw0")
     client.succeed("loginctl enable-linger alice")
     client.wait_until_succeeds("systemctl --user -M alice@ is-active agent-crabs-prompt.service")
     client.wait_until_succeeds("journalctl -u agent-crabs-alice.service --grep 'prompt broker .* is registered'")
 
     with subtest("keygen makes a key in the agent"):
-        alice("agent-crabs keygen -C alice@client -o /home/alice/id.pub --allowed-signers /home/alice/allowed_signers")
+        keygen_output = alice("agent-crabs keygen -C alice@client -o /home/alice/id.pub --allowed-signers /home/alice/allowed_signers")
+        assert "asks to use the key" in keygen_output and "make a new key" in keygen_output, keygen_output
         public_key = client.succeed("cat /home/alice/id.pub").strip()
         assert public_key.startswith("ssh-mldsa44-ed25519 "), public_key
         listed = alice("ssh-add -L")
         assert public_key.split()[1] in listed, listed
         client.succeed("test -n \"$(ls /var/lib/private/agent-crabs/alice/keys)\"")
+        fingerprint = client.succeed("ssh-keygen -lf /home/alice/id.pub").split()[1]
 
     with subtest("the key logs in to another computer"):
-        authorize(public_key)
+        authorize(server, public_key)
         output = alice(f"ssh {ssh_options} alice@server whoami")
         assert output.strip().endswith("alice"), output
 
@@ -94,13 +234,86 @@
         )
         alice("ssh-add /home/alice/sk")
         sk_public_key = client.succeed("cat /home/alice/sk.pub").strip()
-        authorize(sk_public_key)
+        authorize(server, sk_public_key)
         output = alice(f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/sk.pub alice@server whoami")
         assert output.strip().endswith("alice"), output
 
-    with subtest("the agent fails fast without the security key"):
+    with subtest("a key with user verification asks for the PIN"):
+        first = fido_devices()
+        assert len(first) == 1, first
+        status, output = client.execute(f"${setPin} {first[0]}")
+        assert status == 0, output
+        status, output = client.execute(
+            f"${withPin} {shlex.quote('agent-crabs keygen --user-verification -C verified -o /home/alice/verified.pub')}"
+        )
+        assert status == 0 and "Type the PIN" in output, output
+        status, output = client.execute(
+            f"${withPin} {shlex.quote('echo verified > /home/alice/verified && ssh-keygen -Y sign -q -n file -f /home/alice/verified.pub /home/alice/verified')}"
+        )
+        assert status == 0 and "Type the PIN" in output, output
+        client.succeed("test -s /home/alice/verified.sig")
+
+    with subtest("a second security key is enrolled"):
+        client.succeed("systemctl start canokey-usbip.service")
+        attach_usbip()
+        wait_for_devices(2)
+        status, output = client.execute(f"${withPin} {shlex.quote('agent-crabs enroll ' + fingerprint)}")
+        assert status == 0, output
+        listed = alice("agent-crabs list")
+        labels = [line.split("security keys:")[1].split(",") for line in listed.splitlines() if "security keys:" in line]
+        assert sorted(len(label) for label in labels) == [1, 2], listed
+
+    with subtest("many programs sign at the same time"):
+        signers = "".join(f"{sign(f'parallel-{index}')} & pids=\"$pids $!\"; " for index in range(parallel_signers))
+        client.succeed(f"pids=; {signers}for pid in $pids; do wait $pid || exit 1; done")
+        for index in range(parallel_signers):
+            alice(
+                f"ssh-keygen -Y verify -n git -f /home/alice/allowed_signers -I alice@client"
+                f" -s /home/alice/parallel-{index}.sig < /home/alice/parallel-{index}"
+            )
+
+    with subtest("a forwarded agent logs in to a third computer"):
+        authorize(third, public_key)
+        output = alice(
+            f"ssh {ssh_options} -A alice@server"
+            f" {shlex.quote('ssh ' + ssh_options + ' alice@third whoami')}"
+        )
+        assert output.strip().endswith("alice"), output
+
+    with subtest("the second security key alone decrypts the key"):
         client.send_monitor_command("device_del canokey")
-        client.wait_until_fails("test -c /dev/hidraw0")
+        wait_for_devices(1)
+        output = alice(f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/id.pub alice@server whoami")
+        assert output.strip().endswith("alice"), output
+
+    with subtest("the agent waits only for the touch timeout"):
+        detach_usbip()
+        wait_for_devices(0)
+        client.succeed(
+            "mkdir -p /run/systemd/system/canokey-usbip.service.d",
+            "printf '[Service]\\nEnvironment=TOUCH=touch\\n' > /run/systemd/system/canokey-usbip.service.d/touch.conf",
+            "systemctl daemon-reload",
+            "systemctl restart canokey-usbip.service",
+        )
+        attach_usbip()
+        wait_for_devices(1)
+        started = time.monotonic()
+        client.fail(sign("untouched"))
+        elapsed = time.monotonic() - started
+        print(f"no touch: failed after {elapsed:.1f} seconds")
+        assert touch_timeout_seconds - 1 <= elapsed < touch_timeout_seconds + maximum_failure_seconds, elapsed
+
+        detach_usbip()
+        wait_for_devices(0)
+        client.succeed("systemctl restart canokey-usbip.service")
+        attach_usbip()
+        wait_for_devices(1)
+        client.succeed("systemd-run --on-active=2 systemctl kill -s INT canokey-usbip.service")
+        client.succeed(sign("touched"))
+
+    with subtest("the agent fails fast without the security keys"):
+        detach_usbip()
+        wait_for_devices(0)
         started = time.monotonic()
         client.fail(in_terminal(f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/id.pub alice@server true"))
         elapsed = time.monotonic() - started
