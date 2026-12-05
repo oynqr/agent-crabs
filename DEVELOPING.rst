@@ -117,7 +117,8 @@ but the two Criterion macros can come from ``criterion``. Raw identifiers,
 permitted. The check reads numbers, character literals, lifetimes and raw
 identifiers in the same way as ``rustc_lexer``, so that it finds the same
 strings and comments as the Rust compiler. A Rust file can start with ``#!``
-only for an inner attribute.
+only for an inner attribute that starts with ``#![``. A Rust file must not
+have control characters other than the tab and the line feed.
 
 The ``repository-rules`` check reads all files that Git knows. It finds files
 that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,

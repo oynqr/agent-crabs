@@ -40,7 +40,8 @@ RUST_NUMBER = re.compile(r"[0-9][0-9A-Za-z_]*(?:\.[0-9][0-9A-Za-z_]*)?")
 RUST_BRACES = "{}"
 RUST_RAW_IDENTIFIER = re.compile(r"r#[A-Za-z_][A-Za-z0-9_]*")
 RUST_SHEBANG = "#!"
-RUST_INNER_ATTRIBUTE = re.compile(r"#!\s*\[")
+RUST_INNER_ATTRIBUTE = "#!["
+RUST_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def is_identifier_start(character):
@@ -90,7 +91,7 @@ def lifetime_or_character(text, index):
 
 
 def shebang_length(text):
-    if not text.startswith(RUST_SHEBANG) or RUST_INNER_ATTRIBUTE.match(text):
+    if not text.startswith(RUST_SHEBANG) or text.startswith(RUST_INNER_ATTRIBUTE):
         return 0
     end = text.find("\n")
     return len(text) if end < 0 else end
@@ -1086,6 +1087,9 @@ def unsafe_scope_problems(relative, text):
 def rust_problems(text, relative=""):
     if shebang_length(text):
         yield 0, "a Rust file may start with #! only for an inner attribute"
+    control = RUST_CONTROL_CHARACTER.search(text)
+    if control:
+        yield control.start(), "a Rust file may not have control characters"
     for token, index in rust_tokens(text):
         if token is None:
             yield index, "comments are not permitted"
