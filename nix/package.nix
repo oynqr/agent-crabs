@@ -104,25 +104,31 @@ let
     }
   );
 
-  hardwareTests = craneLib.mkCargoDerivation (
-    testArgs
-    // {
-      pnameSuffix = "-hardware-tests";
-      cargoArtifacts = testArtifacts;
-      doInstallCargoArtifacts = false;
-      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
-      buildPhaseCargoCommand = ''
-        cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
-        cargoWithProfile test --locked --test hardware --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
-      '';
-      installPhaseCommand = ''
-        mkdir -p "$out/bin"
-        executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "hardware" and .executable != null) | .executable' "$cargoBuildLog")
-        install -m 755 "$executable" "$out/bin/agent-crabs-hardware-tests"
-      '';
-      meta.mainProgram = "agent-crabs-hardware-tests";
-    }
-  );
+  testExecutable =
+    target:
+    craneLib.mkCargoDerivation (
+      testArgs
+      // {
+        pnameSuffix = "-${target}-tests";
+        cargoArtifacts = testArtifacts;
+        doInstallCargoArtifacts = false;
+        nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.jq ];
+        buildPhaseCargoCommand = ''
+          cargoBuildLog=$(mktemp cargoBuildLogXXXXXX)
+          cargoWithProfile test --locked --test ${target} --no-run --message-format json-render-diagnostics >"$cargoBuildLog"
+        '';
+        installPhaseCommand = ''
+          mkdir -p "$out/bin"
+          executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "${target}" and .executable != null) | .executable' "$cargoBuildLog")
+          install -m 755 "$executable" "$out/bin/agent-crabs-${target}-tests"
+        '';
+        meta.mainProgram = "agent-crabs-${target}-tests";
+      }
+    );
+
+  hardwareTests = testExecutable "hardware";
+
+  desktopTests = testExecutable "desktop";
 
   devShell = craneLib.devShell {
     packages = [
@@ -144,6 +150,7 @@ in
     cargoArtifacts
     commonArgs
     craneLib
+    desktopTests
     devShell
     hardwareTests
     jobserver

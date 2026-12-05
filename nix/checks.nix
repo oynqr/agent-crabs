@@ -50,6 +50,11 @@ let
       inherit (project) hardwareTests;
     };
 
+    vm-window = import ./vm-window.nix {
+      inherit pkgs jobserver;
+      inherit (project) desktopTests package;
+    };
+
     tests = craneLib.cargoTest (
       testArgs
       // {
