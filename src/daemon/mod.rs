@@ -8,6 +8,7 @@ pub mod salt;
 pub mod server;
 pub mod session;
 pub mod signer;
+pub mod ticket;
 pub mod workers;
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ use std::time::Duration;
 
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
+use crate::keyring::TicketStore;
 use crate::prompt::BrokerRegistry;
 use activation::{ActivationError, Listeners};
 use fido::{FidoManager, HidrawSource};
@@ -34,6 +36,7 @@ use peer::socket_owner;
 use salt::SaltSource;
 use server::Daemon;
 use signer::{FidoSigner, SignerConfig};
+use ticket::{ProcTerminals, TicketOptions, Tickets};
 
 pub const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
 pub const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
@@ -47,6 +50,7 @@ pub struct DaemonOptions {
     pub log_level: Option<Level>,
     pub touch_timeout: Option<u64>,
     pub device_wait: Option<u64>,
+    pub tickets: TicketOptions,
 }
 
 impl DaemonOptions {
@@ -129,6 +133,20 @@ fn owner(listeners: &Listeners) -> Result<u32, DaemonError> {
     Ok(agent)
 }
 
+fn start_tickets(options: &TicketOptions) -> Result<Option<Arc<Tickets>>, DaemonError> {
+    let Some(policy) = options
+        .policy()
+        .map_err(|error| DaemonError(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let store = TicketStore::open()
+        .map_err(|error| DaemonError(format!("tickets are not available: {error}")))?;
+    let tickets = Tickets::start(policy, store, Box::new(ProcTerminals))
+        .map_err(failed("the ticket thread cannot start"))?;
+    Ok(Some(Arc::new(tickets)))
+}
+
 fn report_salt_source(source: SaltSource, state: &Path) {
     match source {
         SaltSource::Generated => log::warning(format_args!(
@@ -146,6 +164,7 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     if let Some(level) = options.log_level {
         log::set_level(level);
     }
+    let tickets = start_tickets(&options.tickets)?;
     let listeners = listeners(options)?;
     let owner = owner(&listeners)?;
     let state = state_directory(options)?;
@@ -165,13 +184,16 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     ));
     let registry = BrokerRegistry::new();
     let manager = FidoManager::start().map_err(failed("the security key thread cannot start"))?;
-    let signer = FidoSigner::new(
+    let mut signer = FidoSigner::new(
         manager,
         Arc::new(HidrawSource),
         Arc::clone(&registry),
         Arc::new(salt_secret),
         options.signer_config(),
     );
+    if let Some(tickets) = tickets {
+        signer.set_tickets(tickets);
+    }
     let daemon = Daemon::new(owner, keys, registry, Box::new(signer));
     daemon
         .run(listeners)

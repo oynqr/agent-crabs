@@ -587,6 +587,24 @@ impl KeyFile {
         self.checked_signing_key(&CompositeSeed::from_bytes(&opened))
     }
 
+    pub fn decrypt_seed_and_key(
+        &self,
+        index: usize,
+        output: &HmacSecretOutput,
+    ) -> Result<(CompositeSeed, CompositeSigningKey), KeyFileError> {
+        let opened = self.open_payload(&self.unwrap_dek(index, output)?)?;
+        let seed = CompositeSeed::from_bytes(&opened);
+        let signing_key = self.checked_signing_key(&seed)?;
+        Ok((seed, signing_key))
+    }
+
+    pub fn signing_key_from_seed(
+        &self,
+        seed: &[u8; composite::SEED_LENGTH],
+    ) -> Result<CompositeSigningKey, KeyFileError> {
+        self.checked_signing_key(&CompositeSeed::from_bytes(seed))
+    }
+
     pub fn add_wrap(
         &mut self,
         dek: &Dek,

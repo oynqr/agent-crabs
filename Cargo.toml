@@ -44,6 +44,7 @@ getrandom = { version = "0.4.3", features = ["sys_rng"] }
 hkdf = "0.13.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 lexopt = "0.3.2"
+linux-keyutils = { version = "0.2.6", features = ["std"] }
 listenfd = { version = "1.0.2", default-features = false }
 minicbor = { version = "2.3.1", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false, features = [
@@ -128,6 +129,10 @@ harness = false
 
 [[bench]]
 name = "window"
+harness = false
+
+[[bench]]
+name = "tickets"
 harness = false
 
 [profile.release]

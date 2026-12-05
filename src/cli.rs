@@ -2,6 +2,8 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use crate::broker::{self, BrokerOptions};
+use crate::client::{self, ForgetOptions};
+use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
 
@@ -20,6 +22,7 @@ Commands:
                  systemd user service starts this command.
   prompt-window  Show one request in a window. Only the prompt command
                  starts this command.
+  forget         Remove the tickets of this terminal from the agent.
   version        Show the version.
   help           Show this help text.
 
@@ -41,6 +44,23 @@ Options of the daemon command:
   --log-level <level>        Write only the messages of this level or of a
                              higher level: error, warning, notice, info or
                              debug.
+  --ticket-minutes <minutes> After a touch, keep the decrypted key for this
+                             number of minutes for the terminal of the
+                             program. This is a ticket. The programs in that
+                             terminal can then use the key without a touch.
+                             The default is 0 (no tickets). The maximum is
+                             60.
+  --ticket-program <path>    Give tickets only to this program, for example
+                             the ssh program of OpenSSH. Tickets need at
+                             least one program. You can give this option
+                             more than one time.
+  --ticket-purpose <purpose> Give tickets only for this purpose: userauth,
+                             userauth:<host key fingerprint>, sshsig or
+                             sshsig:<namespace>. You can give this option
+                             more than one time. The default is userauth and
+                             sshsig.
+  --allow-forwarded-tickets  Give tickets also for requests that come
+                             through a forwarded agent.
 
 Without the two socket options, the daemon command uses the sockets that it
 gets from systemd.
@@ -48,6 +68,11 @@ gets from systemd.
 Options of the prompt command:
   --socket <path>            Connect to the prompt socket at this path. The
                              default is /run/agent-crabs/<user>/prompt.sock.
+
+Options of the forget command:
+  --all                      Remove all tickets.
+  --socket <path>            Use the agent socket at this path. The default
+                             is the value of SSH_AUTH_SOCK.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +82,7 @@ pub enum Command {
     Daemon(DaemonOptions),
     Prompt(BrokerOptions),
     PromptWindow,
+    Forget(ForgetOptions),
 }
 
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
@@ -68,6 +94,18 @@ fn seconds(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
     if value > MAXIMUM_WAIT_SECONDS {
         return Err(lexopt::Error::Custom(
             format!("the maximum is {MAXIMUM_WAIT_SECONDS} seconds").into(),
+        ));
+    }
+    Ok(value)
+}
+
+fn minutes(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
+    use lexopt::ValueExt as _;
+
+    let value: u64 = parser.value()?.parse()?;
+    if value > MAXIMUM_TICKET_MINUTES {
+        return Err(lexopt::Error::Custom(
+            format!("the maximum is {MAXIMUM_TICKET_MINUTES} minutes").into(),
         ));
     }
     Ok(value)
@@ -85,6 +123,15 @@ fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, le
             Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
             Long("touch-timeout") => options.touch_timeout = Some(seconds(parser)?),
             Long("device-wait") => options.device_wait = Some(seconds(parser)?),
+            Long("ticket-minutes") => options.tickets.minutes = Some(minutes(parser)?),
+            Long("ticket-program") => options.tickets.programs.push(parser.value()?.string()?),
+            Long("ticket-purpose") => {
+                let text = parser.value()?.string()?;
+                let purpose = TicketPurpose::parse(&text)
+                    .ok_or_else(|| format!("unknown ticket purpose \"{text}\""))?;
+                options.tickets.purposes.push(purpose);
+            }
+            Long("allow-forwarded-tickets") => options.tickets.allow_forwarded = true,
             Long("log-level") => {
                 let name = parser.value()?.string()?;
                 let level = Level::from_name(&name)
@@ -105,6 +152,21 @@ fn parse_prompt(parser: &mut lexopt::Parser) -> Result<Option<BrokerOptions>, le
         match argument {
             Short('h') | Long("help") => return Ok(None),
             Long("socket") => options.socket = Some(parser.value()?.into()),
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    Ok(Some(options))
+}
+
+fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = ForgetOptions::default();
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(None),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            Long("all") => options.all = true,
             _ => return Err(argument.unexpected()),
         }
     }
@@ -137,6 +199,10 @@ where
                 return parse_prompt(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Prompt));
             }
+            "forget" => {
+                return parse_forget(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::Forget));
+            }
             unknown => return Err(format!("unknown command \"{unknown}\"").into()),
         },
         _ => return Err(argument.unexpected()),
@@ -154,6 +220,7 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Daemon(options) => daemon::run(&options).map_err(io::Error::other),
         Command::Prompt(options) => broker::run(&options),
         Command::PromptWindow => dialog::run(),
+        Command::Forget(options) => client::forget(&options),
     }?;
     output.flush()
 }
@@ -161,6 +228,58 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::ticket::TicketOptions;
+
+    #[test]
+    fn forget_options_are_parsed() {
+        assert_eq!(
+            parse(["forget"]).unwrap(),
+            Command::Forget(ForgetOptions::default())
+        );
+        assert_eq!(
+            parse(["forget", "--all", "--socket", "/run/agent.sock"]).unwrap(),
+            Command::Forget(ForgetOptions {
+                socket: Some("/run/agent.sock".into()),
+                all: true,
+            })
+        );
+        assert_eq!(parse(["forget", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["forget", "--socket"]).is_err());
+        assert!(parse(["forget", "extra"]).is_err());
+    }
+
+    #[test]
+    fn ticket_options_are_parsed() {
+        assert_eq!(
+            parse([
+                "daemon",
+                "--ticket-minutes",
+                "15",
+                "--ticket-program",
+                "/bin/ssh",
+                "--ticket-program",
+                "/bin/ssh-keygen",
+                "--ticket-purpose",
+                "sshsig:git",
+                "--allow-forwarded-tickets",
+            ])
+            .unwrap(),
+            Command::Daemon(DaemonOptions {
+                tickets: TicketOptions {
+                    minutes: Some(15),
+                    purposes: vec![TicketPurpose::Signature(Some("git".into()))],
+                    programs: vec!["/bin/ssh".into(), "/bin/ssh-keygen".into()],
+                    allow_forwarded: true,
+                },
+                ..DaemonOptions::default()
+            })
+        );
+        assert!(parse(["daemon", "--ticket-minutes", "61"]).is_err());
+        assert!(parse(["daemon", "--ticket-minutes", "soon"]).is_err());
+        assert!(parse(["daemon", "--ticket-purpose", "login"]).is_err());
+        assert!(parse(["daemon", "--ticket-purpose", "sshsig:"]).is_err());
+        assert!(parse(["daemon", "--ticket-program"]).is_err());
+    }
 
     fn output_of(command: Command) -> String {
         let mut output = Vec::new();
@@ -229,6 +348,7 @@ mod tests {
                 log_level: Some(Level::Debug),
                 touch_timeout: None,
                 device_wait: None,
+                tickets: TicketOptions::default(),
             })
         );
         assert!(parse(["daemon", "--log-level", "loud"]).is_err());

@@ -1362,6 +1362,7 @@ DEPENDENCIES = {
     "hkdf",
     "hmac",
     "lexopt",
+    "linux-keyutils",
     "listenfd",
     "minicbor",
     "ml-dsa",

@@ -204,6 +204,14 @@ The ``bench`` and ``profile`` applications give the path of the release
 executable in ``AGENT_CRABS_EXECUTABLE``. Thus each benchmark needs the
 release package.
 
+The ``tickets`` benchmark measures the tickets: the checks before a ticket
+is used, the read of a ticket from the kernel keyring and the read of the
+terminal data from ``/proc``. Before the Criterion measurements, it keeps 100
+tickets and writes the resident memory and the time for each ticket to
+standard error. The kernel keyring of a process is only available to the
+threads that start after the agent opens it. Thus the agent, the tests and
+the benchmark open the ticket store before they start other threads.
+
 To show the prompt window above other windows, the broker gives KWin a
 script and then calls ``org.kde.kwin.Scripting.start``. This call also
 starts the KWin scripts that are enabled in ``kwinrc`` and the loaded

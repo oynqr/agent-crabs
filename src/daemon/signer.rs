@@ -11,7 +11,8 @@ use sha2::{Digest as _, Sha256};
 use super::fido::{Candidate, DeviceSource, FidoManager};
 use super::keys::{LoadedKey, SkKey, StoredKey};
 use super::log;
-use super::server::{SignRequest, Signer};
+use super::server::{Forget, SignRequest, Signer};
+use super::ticket::{Prepared, TicketRequest, Tickets};
 use crate::composite;
 use crate::ctap::credential::{self, CLIENT_DATA_HASH_LENGTH, GetAssertion, Verification};
 use crate::ctap::device::{
@@ -23,9 +24,9 @@ use crate::ctap::pin::{
 };
 use crate::ctap::select::{self, PlanError, UvPlan};
 use crate::ctap::{CtapError, NoObserver, Observer};
-use crate::key::{self, PublicKey, SK_ED25519_ALGORITHM};
+use crate::key::{self, Fingerprint, PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{HmacSecretOutput, KeyFile, KeyFileError, RP_ID, SaltSecret};
-use crate::prompt::protocol::KeyDescription;
+use crate::prompt::protocol::{KeyDescription, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
 use crate::requester::Requester;
 use crate::wire::Writer as _;
@@ -188,6 +189,7 @@ struct Job {
     requester: Option<OwnedFd>,
     client: Option<OwnedFd>,
     deadline: Instant,
+    ticket: Option<(Arc<Tickets>, Prepared)>,
 }
 
 impl Job {
@@ -536,7 +538,19 @@ impl Job {
                 self.unlock(file, &mut candidate, &wraps, true)?
             }
         };
-        let signing_key = file.decrypt_signing_key(index, &output)?;
+        let signing_key = match &self.ticket {
+            Some((tickets, prepared)) => {
+                let (seed, signing_key) = file.decrypt_seed_and_key(index, &output)?;
+                if tickets.grant(prepared, seed.as_bytes()) {
+                    log::info(format_args!(
+                        "keeps a ticket for {} in the terminal of process {}",
+                        self.template.key.fingerprint, self.template.requester.pid
+                    ));
+                }
+                signing_key
+            }
+            None => file.decrypt_signing_key(index, &output)?,
+        };
         let signature = signing_key
             .sign(&self.data)
             .map_err(|_| SignError::BadSignature)?;
@@ -664,6 +678,7 @@ pub struct FidoSigner {
     registry: Arc<BrokerRegistry>,
     salt_secret: Arc<SaltSecret>,
     config: SignerConfig,
+    tickets: Option<Arc<Tickets>>,
 }
 
 impl FidoSigner {
@@ -680,7 +695,76 @@ impl FidoSigner {
             registry,
             salt_secret,
             config,
+            tickets: None,
         }
+    }
+
+    pub fn set_tickets(&mut self, tickets: Arc<Tickets>) {
+        self.tickets = Some(tickets);
+    }
+
+    fn prepare_ticket(
+        &self,
+        request: &SignRequest<'_>,
+        fingerprint: Fingerprint,
+        pidfd: Option<&OwnedFd>,
+        deadline: Instant,
+    ) -> Option<(Arc<Tickets>, Prepared)> {
+        let tickets = self.tickets.as_ref()?;
+        let pidfd = pidfd?;
+        let ticket_request = TicketRequest {
+            key: request.key,
+            fingerprint,
+            purpose: request.purpose,
+            session: request.session,
+            pid: request.peer.pid,
+            pidfd: pidfd.as_fd(),
+        };
+        match tickets.prepare(&ticket_request, || {
+            self.registry.describe(pidfd.as_fd(), deadline)
+        }) {
+            Ok(prepared) => Some((Arc::clone(tickets), prepared)),
+            Err(refusal) => {
+                log::debug(format_args!(
+                    "no ticket for {fingerprint} for process {}: {refusal}",
+                    request.peer.pid
+                ));
+                None
+            }
+        }
+    }
+
+    fn sign_with_ticket(
+        &self,
+        request: &SignRequest<'_>,
+        tickets: &Tickets,
+        prepared: &Prepared,
+        template: &Prompt,
+    ) -> Option<Vec<u8>> {
+        let StoredKey::Composite(file) = &request.key.stored else {
+            return None;
+        };
+        let seed = tickets.take(prepared)?;
+        let Ok(signing_key) = file.signing_key_from_seed(&seed) else {
+            tickets.forget_key(request.key.public_key.fingerprint());
+            return None;
+        };
+        drop(seed);
+        let signature = signing_key.sign(request.data).ok()?;
+        drop(signing_key);
+        self.registry.ticket_used(TicketUse {
+            key: template.key.clone(),
+            requester: template.requester.clone(),
+            purpose: template.purpose.clone(),
+        });
+        log::notice(format_args!(
+            "signed with {} for process {} ({}) with the ticket of the terminal {}",
+            template.key.fingerprint,
+            request.peer.pid,
+            template.requester.comm,
+            template.requester.tty.as_deref().unwrap_or("?"),
+        ));
+        Some(key::signature_blob(composite::ALGORITHM, &signature[..]))
     }
 }
 
@@ -717,6 +801,24 @@ impl Signer for FidoSigner {
         };
         let (requester, requester_pidfd) =
             Requester::describe_with_pidfd(pid, request.peer.uid, request.client);
+        let template = Prompt {
+            id: 0,
+            kind: PromptKind::Touch,
+            key: KeyDescription {
+                comment: request.key.comment.clone(),
+                fingerprint: fingerprint.to_string(),
+                algorithm: request.key.public_key.algorithm().into(),
+            },
+            requester,
+            purpose: request.purpose.describe(),
+            forwarded_via: request.forwarded_via.clone(),
+        };
+        let ticket = self.prepare_ticket(request, fingerprint, requester_pidfd.as_ref(), deadline);
+        if let Some((tickets, prepared)) = &ticket
+            && let Some(blob) = self.sign_with_ticket(request, tickets, prepared, &template)
+        {
+            return Some(blob);
+        }
         let job = Job {
             source: Arc::clone(&self.source),
             registry: Arc::clone(&self.registry),
@@ -724,23 +826,13 @@ impl Signer for FidoSigner {
             config: self.config,
             key: Arc::clone(request.key),
             data: request.data.to_vec(),
-            template: Prompt {
-                id: 0,
-                kind: PromptKind::Touch,
-                key: KeyDescription {
-                    comment: request.key.comment.clone(),
-                    fingerprint: fingerprint.to_string(),
-                    algorithm: request.key.public_key.algorithm().into(),
-                },
-                requester,
-                purpose: request.purpose.describe(),
-                forwarded_via: request.forwarded_via.clone(),
-            },
+            template,
             requester: requester_pidfd,
             client: request
                 .client
                 .and_then(|client| client.try_clone_to_owned().ok()),
             deadline,
+            ticket,
         };
         match self.manager.run(deadline, move || job.sign()) {
             Some(Ok(blob)) => {
@@ -759,6 +851,17 @@ impl Signer for FidoSigner {
                 ));
                 None
             }
+        }
+    }
+
+    fn forget(&self, scope: Forget) -> usize {
+        let Some(tickets) = &self.tickets else {
+            return 0;
+        };
+        match scope {
+            Forget::All => tickets.forget_all(),
+            Forget::Key(key) => tickets.forget_key(key),
+            Forget::Terminal { tty, session } => tickets.forget_terminal(tty, session),
         }
     }
 }

@@ -15,7 +15,7 @@ use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
 use super::log::{Level, journal_line};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltSource};
-use super::server::{Daemon, SignRequest, Signer};
+use super::server::{Daemon, Forget, SignRequest, Signer};
 use super::session::{
     BindError, BindOutcome, MAXIMUM_HOST_KEY_LENGTH, MAXIMUM_SESSION_BINDS,
     MAXIMUM_SESSION_ID_LENGTH, Session, UNVERIFIED_HOST,
@@ -30,12 +30,14 @@ use crate::agent::message::{
     FAILURE_REPLY, IDENTITIES_ANSWER, LOCK, REMOVE_ALL_IDENTITIES, REMOVE_IDENTITY,
     REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, UNLOCK,
 };
+use crate::client::forget_message;
 use crate::composite::CompositeSeed;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
 use crate::prompt::{BrokerRegistry, Purpose};
+use crate::requester::ProcessStat;
 use crate::sshsig::{self, HashAlgorithm};
 use crate::wire::{Reader, Writer as _};
 
@@ -1114,5 +1116,117 @@ fn failed_binds_keep_their_place_in_the_forwarding_chain() {
     assert_eq!(
         first.forwarding_chain(),
         [UNVERIFIED_HOST.to_owned(), fingerprint(&HOST_SEED)]
+    );
+}
+
+#[derive(Default)]
+struct ForgettingSigner {
+    scopes: Mutex<Vec<Forget>>,
+}
+
+impl Signer for Arc<ForgettingSigner> {
+    fn sign(&self, _request: &SignRequest<'_>) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn forget(&self, scope: Forget) -> usize {
+        self.scopes.lock().unwrap().push(scope);
+        1
+    }
+}
+
+fn forgetting_daemon() -> (Arc<Daemon>, Arc<ForgettingSigner>, PublicKey) {
+    let mut store = KeyStore::default();
+    let key = sk_key(TEST_APPLICATION);
+    let public_key = key.public_key.clone();
+    store.push(key).unwrap();
+    let signer = Arc::new(ForgettingSigner::default());
+    let daemon = Daemon::new(
+        current_uid(),
+        store,
+        BrokerRegistry::new(),
+        Box::new(Arc::clone(&signer)),
+    );
+    (daemon, signer, public_key)
+}
+
+fn own_peer() -> Peer {
+    Peer {
+        pid: std::process::id(),
+        uid: current_uid(),
+        gid: 0,
+    }
+}
+
+#[test]
+fn forget_removes_tickets_only_for_permitted_callers() {
+    let (daemon, signer, _) = forgetting_daemon();
+    let own = own_peer();
+    assert_eq!(
+        &daemon.dispatch(&forget_message(true), own, None)[..],
+        SUCCESS_REPLY
+    );
+    let terminal = ProcessStat::read(std::process::id()).unwrap();
+    let reply = daemon.dispatch(&forget_message(false), own, None);
+    let mut expected = vec![Forget::All];
+    if terminal.tty == 0 {
+        assert_eq!(&reply[..], FAILURE_REPLY);
+    } else {
+        assert_eq!(&reply[..], SUCCESS_REPLY);
+        expected.push(Forget::Terminal {
+            tty: terminal.tty,
+            session: terminal.session,
+        });
+    }
+    let stranger = Peer {
+        uid: current_uid() + 1,
+        ..own
+    };
+    assert_eq!(
+        &daemon.dispatch(&forget_message(true), stranger, None)[..],
+        FAILURE_REPLY
+    );
+    let mut bound = Session::default();
+    assert!(bound.bind(b"not a bind").is_err());
+    assert_eq!(
+        &daemon.dispatch_on(&forget_message(true), own, None, &mut bound)[..],
+        FAILURE_REPLY
+    );
+    let mut long = forget_message(true);
+    long.push(0);
+    assert_eq!(&daemon.dispatch(&long, own, None)[..], FAILURE_REPLY);
+    let mut unknown = forget_message(true);
+    let last = unknown.len() - 1;
+    unknown[last] = 7;
+    assert_eq!(&daemon.dispatch(&unknown, own, None)[..], FAILURE_REPLY);
+    assert_eq!(*signer.scopes.lock().unwrap(), expected);
+}
+
+#[test]
+fn lock_and_remove_forget_tickets() {
+    let (daemon, signer, public_key) = forgetting_daemon();
+    let own = own_peer();
+    let mut remove = vec![REMOVE_IDENTITY];
+    remove.put_string(&public_key.to_blob());
+    assert_eq!(&daemon.dispatch(&remove, own, None)[..], SUCCESS_REPLY);
+    assert_eq!(
+        &daemon.dispatch(&[REMOVE_ALL_IDENTITIES], own, None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(
+        &daemon.dispatch(&passphrase_message(LOCK, b"secret"), own, None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(
+        &daemon.dispatch(&passphrase_message(UNLOCK, b"secret"), own, None)[..],
+        SUCCESS_REPLY
+    );
+    assert_eq!(
+        *signer.scopes.lock().unwrap(),
+        [
+            Forget::Key(public_key.fingerprint()),
+            Forget::All,
+            Forget::All
+        ]
     );
 }

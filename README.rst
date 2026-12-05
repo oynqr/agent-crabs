@@ -47,6 +47,33 @@ Commands
     Write only the messages of this level or of a higher level: error,
     warning, notice, info or debug.
 
+  ``--ticket-minutes <minutes>``
+    After a touch, keep the decrypted key for this number of minutes for the
+    terminal of the program. This is a ticket. The programs in that terminal
+    can then use the key without a touch. The default is 0 (no tickets). The
+    maximum is 60.
+
+  ``--ticket-program <path>``
+    Give tickets only to this program, for example the ssh program of
+    OpenSSH. Tickets need at least one program. You can give this option more
+    than one time.
+
+  ``--ticket-purpose <purpose>``
+    Give tickets only for this purpose: userauth, userauth:<host key
+    fingerprint>, sshsig or sshsig:<namespace>. You can give this option more
+    than one time. The default is userauth and sshsig.
+
+  ``--allow-forwarded-tickets``
+    Give tickets also for requests that come through a forwarded agent.
+
+  A ticket is only for the programs in the same terminal session. When the
+  first process of that session stops, the agent removes the ticket. The agent
+  gives no ticket to a program that a debugger traces, and no ticket for a key
+  that needs a confirmation. Each use of a ticket shows a notification. The
+  agent keeps the decrypted key of a ticket in the kernel keyring of the
+  daemon. When you lock the agent or remove the keys, the agent removes all
+  tickets. Each program that you start in that terminal can use the ticket.
+
 ``agent-crabs prompt``
   Show the requests of the agent to the user. Usually, a systemd user service
   starts this command. If the requesting program has a graphical display and
@@ -65,6 +92,16 @@ Commands
 
 ``agent-crabs prompt-window``
   Show one request in a window. Only the prompt command starts this command.
+
+``agent-crabs forget``
+  Remove the tickets of this terminal from the agent.
+
+  ``--all``
+    Remove all tickets.
+
+  ``--socket <path>``
+    Use the agent socket at this path. The default is the value of
+    ``SSH_AUTH_SOCK``.
 
 ``agent-crabs version``
   Show the version.

@@ -12,7 +12,7 @@ pub const MAXIMUM_ARGUMENTS: usize = 32;
 pub const MAXIMUM_ARGUMENT_LENGTH: usize = 256;
 const MAXIMUM_COMM_LENGTH: usize = 64;
 const MAXIMUM_CMDLINE_LENGTH: u64 = 8192;
-const MAXIMUM_STAT_LENGTH: u64 = 4096;
+const MAXIMUM_STAT_LENGTH: usize = 4096;
 const UNKNOWN_PID: u32 = 0;
 const NO_TERMINAL: u32 = 0;
 const INIT_PID: u32 = 1;
@@ -93,8 +93,9 @@ impl ProcessStat {
 }
 
 fn read_stat(pid: u32) -> io::Result<(ProcessStat, String)> {
-    let stat = read_limited(&format!("/proc/{pid}/stat"), MAXIMUM_STAT_LENGTH)?;
-    let stat = String::from_utf8_lossy(&stat);
+    let mut buffer = [0; MAXIMUM_STAT_LENGTH];
+    let length = read_into(&format!("/proc/{pid}/stat"), &mut buffer)?;
+    let stat = String::from_utf8_lossy(&buffer[..length]);
     let (parsed, comm) = ProcessStat::parse_with_comm(&stat).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -158,9 +159,24 @@ fn read_limited(path: &str, limit: u64) -> io::Result<Vec<u8>> {
     Ok(contents)
 }
 
+pub fn read_into(path: &str, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut file = File::open(path)?;
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
 fn read_comm(pid: u32) -> io::Result<String> {
-    let comm = read_limited(&format!("/proc/{pid}/comm"), MAXIMUM_STAT_LENGTH)?;
-    Ok(String::from_utf8_lossy(&comm)
+    let mut buffer = [0; MAXIMUM_STAT_LENGTH];
+    let length = read_into(&format!("/proc/{pid}/comm"), &mut buffer)?;
+    Ok(String::from_utf8_lossy(&buffer[..length])
         .trim_end_matches('\n')
         .chars()
         .take(MAXIMUM_COMM_LENGTH)

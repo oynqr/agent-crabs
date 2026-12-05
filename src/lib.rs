@@ -7,6 +7,8 @@ pub mod broker;
 #[forbid(unsafe_code)]
 pub mod cli;
 #[forbid(unsafe_code)]
+pub mod client;
+#[forbid(unsafe_code)]
 pub mod composite;
 #[forbid(unsafe_code)]
 pub mod ctap;
@@ -19,6 +21,8 @@ pub mod hostkey;
 pub mod key;
 #[forbid(unsafe_code)]
 pub mod keyfile;
+#[forbid(unsafe_code)]
+pub mod keyring;
 #[forbid(unsafe_code)]
 pub mod openssh_key;
 #[forbid(unsafe_code)]

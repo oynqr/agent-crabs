@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
 use super::keys::{KeyConstraints, KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
+use super::server::Forget;
 use super::server::{SignRequest, Signer};
+use super::session::Session;
 use super::signer::{FidoSigner, SignerConfig};
+use super::ticket::{Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose, Tickets};
 use crate::agent::SignPurpose;
 use crate::composite::CompositeSeed;
 use crate::ctap::cbor::Value;
@@ -24,8 +27,11 @@ use crate::key::PublicKey;
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
+use crate::keyring::TicketStore;
+use crate::prompt::protocol::Description;
 use crate::prompt::scripted::{Received, Responder, ScriptedBroker};
 use crate::prompt::{Answer, BrokerMessage, BrokerRegistry, DaemonMessage, PromptKind};
+use crate::sshsig::{HashAlgorithm, SignedData, signed_data_for_message};
 
 const SALT: [u8; SECRET_LENGTH] = [0x55; SECRET_LENGTH];
 const PIN: &[u8] = b"4711";
@@ -187,6 +193,7 @@ fn sign(signer: &FidoSigner, key: &Arc<LoadedKey>) -> Option<Vec<u8>> {
             gid: 0,
         },
         forwarded_via: Vec::new(),
+        session: &Session::default(),
     })
 }
 
@@ -446,6 +453,7 @@ fn sign_for(
             gid: 0,
         },
         forwarded_via: Vec::new(),
+        session: &Session::default(),
     })
 }
 
@@ -795,6 +803,7 @@ fn prompts_carry_the_requester_and_the_forwarding_chain() {
                 gid: 0,
             },
             forwarded_via: chain.clone(),
+            session: &Session::default(),
         })
         .unwrap();
     key.public_key.verify(MESSAGE, &blob).unwrap();
@@ -878,4 +887,127 @@ fn a_missing_security_key_leaves_its_notice_detached() {
         panic!("{received:?}");
     };
     assert_eq!(received[1..], [DaemonMessage::Detach { id: notice.id }]);
+}
+
+const TICKET_PROGRAM: &str = "/run/current-system/sw/bin/ssh";
+const TICKET_TTY: u32 = 34_816;
+const TICKET_LIFETIME: Duration = Duration::from_secs(600);
+
+struct OwnTerminal;
+
+impl TerminalSource for OwnTerminal {
+    fn terminal(
+        &self,
+        _pid: u32,
+        _pidfd: std::os::fd::BorrowedFd<'_>,
+    ) -> Result<Terminal, Refusal> {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(std::process::id()).unwrap());
+        let leader =
+            rustix::process::pidfd_open(pid.unwrap(), rustix::process::PidfdFlags::empty())
+                .unwrap();
+        Ok(Terminal {
+            tty: TICKET_TTY,
+            session: i32::try_from(std::process::id()).unwrap(),
+            leader_start: 1,
+            leader,
+        })
+    }
+}
+
+fn describing() -> Responder {
+    Box::new(|received: &Received| match &received.message {
+        DaemonMessage::Describe { id } => vec![BrokerMessage::Description(Description {
+            id: *id,
+            exe: Some(TICKET_PROGRAM.into()),
+            display: false,
+            tty_ok: true,
+        })],
+        _ => Vec::new(),
+    })
+}
+
+fn sign_git(signer: &FidoSigner, key: &Arc<LoadedKey>, data: &[u8]) -> Option<Vec<u8>> {
+    let (client, _ours) = UnixStream::pair().unwrap();
+    let purpose = SignPurpose::Signature(SignedData::parse(data).unwrap());
+    signer.sign(&SignRequest {
+        key,
+        client: Some(client.as_fd()),
+        data,
+        flags: 0,
+        purpose: &purpose,
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+        forwarded_via: Vec::new(),
+        session: &Session::default(),
+    })
+}
+
+fn count(broker: &ScriptedBroker, wanted: fn(&DaemonMessage) -> bool) -> usize {
+    broker
+        .received()
+        .iter()
+        .filter(|message| wanted(message))
+        .count()
+}
+
+fn wait_for_count(broker: &ScriptedBroker, wanted: fn(&DaemonMessage) -> bool, expected: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    while count(broker, wanted) < expected {
+        assert!(Instant::now() < deadline, "{:?}", broker.received());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn is_touch(message: &DaemonMessage) -> bool {
+    matches!(message, DaemonMessage::Prompt(prompt) if prompt.kind == PromptKind::Touch)
+}
+
+fn is_ticket_use(message: &DaemonMessage) -> bool {
+    matches!(message, DaemonMessage::TicketUsed(_))
+}
+
+#[test]
+fn a_ticket_signs_again_without_a_touch_until_it_is_forgotten() {
+    let device = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = loaded(key_file(&device, &salt_secret, false));
+    let store = TicketStore::open().unwrap();
+    let Setup { signer, registry } = setup(vec![device]);
+    let tickets = Arc::new(
+        Tickets::start(
+            TicketPolicy {
+                lifetime: TICKET_LIFETIME,
+                purposes: vec![TicketPurpose::Signature(Some("git".into()))],
+                programs: vec![TICKET_PROGRAM.into()],
+                allow_forwarded: false,
+            },
+            store,
+            Box::new(OwnTerminal),
+        )
+        .unwrap(),
+    );
+    let mut signer = signer;
+    signer.set_tickets(Arc::clone(&tickets));
+    let broker = connect(&registry, describing());
+    let data = signed_data_for_message("git", HashAlgorithm::Sha512, MESSAGE);
+    let blob = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &blob).unwrap();
+    assert_eq!(tickets.len(), 1);
+    wait_for_count(&broker, is_touch, 1);
+    let again = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &again).unwrap();
+    wait_for_count(&broker, is_ticket_use, 1);
+    assert_eq!(count(&broker, is_touch), 1);
+    let other = signed_data_for_message("file", HashAlgorithm::Sha512, MESSAGE);
+    let file_blob = sign_git(&signer, &key, &other).unwrap();
+    key.public_key.verify(&other, &file_blob).unwrap();
+    wait_for_count(&broker, is_touch, 2);
+    assert_eq!(signer.forget(Forget::All), 1);
+    assert!(tickets.is_empty());
+    sign_git(&signer, &key, &data).unwrap();
+    wait_for_count(&broker, is_touch, 3);
+    assert_eq!(count(&broker, is_ticket_use), 1);
 }

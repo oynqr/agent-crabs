@@ -30,9 +30,11 @@ use crate::agent::message::{
 };
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
-use crate::key::PublicKey;
+use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
+use crate::key::{Fingerprint, PublicKey};
 use crate::prompt::{BrokerRegistry, DeadlineReader};
-use crate::wire::Writer as _;
+use crate::requester::ProcessStat;
+use crate::wire::{Reader, Writer as _};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
 pub const EVICTION_MARGIN: usize = 16;
@@ -48,6 +50,7 @@ pub const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
 pub const ROOT_UID: u32 = 0;
 pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+const NO_TERMINAL: u32 = 0;
 
 pub struct SignRequest<'a> {
     pub key: &'a Arc<LoadedKey>,
@@ -57,10 +60,22 @@ pub struct SignRequest<'a> {
     pub purpose: &'a SignPurpose<'a>,
     pub peer: Peer,
     pub forwarded_via: Vec<String>,
+    pub session: &'a Session,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forget {
+    All,
+    Key(Fingerprint),
+    Terminal { tty: u32, session: i32 },
 }
 
 pub trait Signer: Send + Sync {
     fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>>;
+
+    fn forget(&self, _scope: Forget) -> usize {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -318,6 +333,7 @@ impl Daemon {
             Request::RemoveIdentity { key_blob } => status(self.remove(key_blob, peer)),
             Request::RemoveAllIdentities => {
                 self.store_mut().remove_all();
+                self.signer.forget(Forget::All);
                 log::notice(format_args!(
                     "process {} removed all keys from the agent",
                     peer.pid
@@ -357,11 +373,48 @@ impl Daemon {
                         "refused the extension {name} for process {}: the connection is bound to an SSH session or the process is not permitted",
                         peer.pid
                     ));
+                    return status(false);
                 }
-                status(false)
+                match name {
+                    FORGET_EXTENSION => status(self.forget_tickets(contents, peer)),
+                    _ => status(false),
+                }
             }
             _ => status(false),
         }
+    }
+
+    fn forget_tickets(&self, contents: &[u8], peer: Peer) -> bool {
+        let mut reader = Reader::new(contents);
+        let Ok(scope) = reader.u8() else {
+            return false;
+        };
+        if reader.finish().is_err() {
+            return false;
+        }
+        let scope = match scope {
+            FORGET_ALL => Forget::All,
+            FORGET_TERMINAL => match ProcessStat::read(peer.pid) {
+                Ok(stat) if stat.tty != NO_TERMINAL => Forget::Terminal {
+                    tty: stat.tty,
+                    session: stat.session,
+                },
+                _ => {
+                    log::info(format_args!(
+                        "process {} asked to remove the tickets of its terminal, but it has no terminal",
+                        peer.pid
+                    ));
+                    return false;
+                }
+            },
+            _ => return false,
+        };
+        let forgotten = self.signer.forget(scope);
+        log::notice(format_args!(
+            "process {} removed {forgotten} tickets",
+            peer.pid
+        ));
+        true
     }
 
     pub fn vendor_extension_permitted(&self, peer: Peer, session: &Session) -> bool {
@@ -371,6 +424,7 @@ impl Daemon {
     fn lock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
         match self.lock.lock(passphrase) {
             Ok(()) => {
+                self.signer.forget(Forget::All);
                 log::notice(format_args!("process {} locked the agent", peer.pid));
                 true
             }
@@ -475,7 +529,14 @@ impl Daemon {
     }
 
     fn remove(&self, key_blob: &[u8], peer: Peer) -> bool {
+        let fingerprint = self
+            .store()
+            .find(key_blob)
+            .map(|key| key.public_key.fingerprint());
         let removed = self.store_mut().remove(key_blob);
+        if let Some(fingerprint) = fingerprint {
+            self.signer.forget(Forget::Key(fingerprint));
+        }
         if removed {
             log::notice(format_args!("process {} removed a key", peer.pid));
         }
@@ -512,6 +573,7 @@ impl Daemon {
             purpose: &purpose,
             peer,
             forwarded_via: session.forwarding_chain(),
+            session,
         })?;
         Some(sign_response(&signature))
     }
