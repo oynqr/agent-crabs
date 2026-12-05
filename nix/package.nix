@@ -57,11 +57,25 @@ let
     }
   );
 
+  desktopItem = pkgs.makeDesktopItem {
+    name = "agent-crabs";
+    desktopName = "agent-crabs";
+    comment = "Requests of the agent-crabs SSH agent";
+    exec = "agent-crabs prompt";
+    icon = "dialog-password";
+    noDisplay = true;
+    terminal = false;
+  };
+
   package = craneLib.buildPackage (
     commonArgs
     // {
       inherit cargoArtifacts;
       doCheck = false;
+      postInstall = ''
+        install -D -m 644 ${desktopItem}/share/applications/agent-crabs.desktop \
+          "$out/share/applications/agent-crabs.desktop"
+      '';
       meta.mainProgram = "agent-crabs";
     }
   );

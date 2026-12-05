@@ -50,6 +50,12 @@ let
       inherit (project) testPrograms;
     };
 
+    module-evaluation = import ./module-evaluation.nix {
+      inherit pkgs jobserver;
+      inherit (project) package;
+      module = repository.nixosModules.default;
+    };
+
     vm-window = import ./vm-window.nix {
       inherit pkgs jobserver;
       inherit (project) testPrograms package;

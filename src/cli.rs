@@ -128,6 +128,9 @@ Options of the export command:
 
 Options of the forget command:
   --all                      Remove all tickets.
+  --user <name>              Use the agent socket of this user. Root uses
+                             this option, for example before the computer
+                             goes to sleep.
 
 Options of the forget, keygen, import, enroll, unenroll, delete, export,
 certify, uncertify, list, status and salt-secret commands:
@@ -245,10 +248,26 @@ fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, le
     use lexopt::prelude::*;
 
     let mut options = ForgetOptions::default();
+    let mut user = None;
     while let Some(argument) = parser.next()? {
         match argument {
             Short('h') | Long("help") => return Ok(None),
-            Long("socket") => options.socket = Some(parser.value()?.into()),
+            Long("socket") if user.is_none() => options.socket = Some(parser.value()?.into()),
+            Long("user") if options.socket.is_none() => {
+                let name = parser.value()?.string()?;
+                options.socket = Some(
+                    crate::broker::user_socket(&name, crate::broker::AGENT_SOCKET_FILE_NAME)
+                        .ok_or_else(|| {
+                            lexopt::Error::Custom("the user name is not valid".into())
+                        })?,
+                );
+                user = Some(name);
+            }
+            Long("socket" | "user") => {
+                return Err(lexopt::Error::Custom(
+                    "give --socket or --user, not both".into(),
+                ));
+            }
             Long("all") => options.all = true,
             _ => return Err(argument.unexpected()),
         }
@@ -675,6 +694,27 @@ mod tests {
         assert_eq!(parse(["forget", "--help"]).unwrap(), Command::Help);
         assert!(parse(["forget", "--socket"]).is_err());
         assert!(parse(["forget", "extra"]).is_err());
+    }
+
+    #[test]
+    fn forget_takes_the_socket_of_a_user() {
+        assert_eq!(
+            parse(["forget", "--user", "alice", "--all"]).unwrap(),
+            Command::Forget(ForgetOptions {
+                socket: Some("/run/agent-crabs/alice/agent.sock".into()),
+                all: true,
+            })
+        );
+        for refused in [
+            ["forget", "--user", "alice", "--socket", "/run/agent.sock"],
+            ["forget", "--socket", "/run/agent.sock", "--user", "alice"],
+            ["forget", "--user", "alice", "--user", "bob"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        for name in ["", ".", "..", "a/b"] {
+            assert!(parse(["forget", "--user", name]).is_err(), "{name}");
+        }
     }
 
     #[test]

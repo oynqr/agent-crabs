@@ -109,6 +109,8 @@
 
       apps = forAllSystems (pkgs: (toolsFor pkgs).apps);
 
+      nixosModules.default = import ./nix/module.nix self;
+
       devShells = forAllSystems (pkgs: {
         default = (projectFor pkgs).devShell;
       });

@@ -18,6 +18,93 @@ Use Nix to build the executable:
 
 The flake supports ``x86_64-linux`` and ``aarch64-linux``.
 
+Configuration on NixOS
+----------------------
+
+Add the module ``nixosModules.default`` of the flake to the configuration of
+the computer. Then give the users of the agent:
+
+.. code-block:: nix
+
+  {
+    services.agent-crabs = {
+      enable = true;
+      users.alice = {
+        keys = [
+          {
+            file = ./alice.key;
+            certificate = ./alice-cert.pub;
+          }
+        ];
+        saltSecretFile = "/run/secrets/agent-crabs-salt";
+        constraints = [
+          {
+            key = "SHA256:...";
+            destinations = [ "host.example" ];
+          }
+        ];
+        knownHostsFiles = [ "/etc/ssh/ssh_known_hosts" ];
+      };
+    };
+  }
+
+For each user, the module starts one daemon with its own system user. The
+daemon uses the sockets ``/run/agent-crabs/<user>/agent.sock`` and
+``/run/agent-crabs/<user>/prompt.sock``. systemd starts the daemon when a
+program connects to a socket. The module sets ``SSH_AUTH_SOCK`` for the user
+in login shells. A user service starts ``agent-crabs prompt`` for the
+requests to the user.
+
+Options of ``services.agent-crabs``:
+
+``restrictFidoDevices``
+  Remove the access of the logged-in users to FIDO security keys. Only
+  agent-crabs can then use the security keys. Web browsers cannot use them.
+  The default is ``false``.
+
+Options of ``services.agent-crabs.users.<user>``:
+
+``keys``
+  The declared post-quantum keys. ``file`` is an encrypted key file that
+  ``agent-crabs export`` writes. ``certificate`` is an optional OpenSSH user
+  certificate of the key.
+
+``skKeys``
+  The declared FIDO2 keys of OpenSSH (``sk-ssh-ed25519``). ``file`` is the
+  OpenSSH private key file. ``certificate`` is an optional OpenSSH user
+  certificate of the key.
+
+``saltSecretFile``
+  A file with the salt secret that ``agent-crabs salt-secret export`` writes.
+  The file must not be in the Nix store.
+
+``saltSecretCredential``
+  A file with the salt secret that ``systemd-creds encrypt`` encrypted. Give
+  ``saltSecretFile`` or ``saltSecretCredential``, not both. Without the two
+  options, the daemon keeps the salt secret in its state directory.
+
+``constraints``
+  The constraints of the keys (see `Constraints of keys`_). ``key`` is the
+  fingerprint of the key. ``confirm`` and ``destinations`` are the
+  constraints.
+
+``knownHostsFiles``
+  Files in the ``known_hosts`` format with the host keys of the destinations.
+
+``ticketMinutes``, ``ticketPrograms``, ``ticketPurposes``
+  The options ``--ticket-minutes``, ``--ticket-program`` and
+  ``--ticket-purpose`` of the daemon command. Tickets need at least one
+  program.
+
+``allowForwardedTickets``
+  The option ``--allow-forwarded-tickets`` of the daemon command.
+
+``touchTimeoutSeconds``, ``deviceWaitSeconds`` and ``logLevel``
+  The options ``--touch-timeout``, ``--device-wait`` and ``--log-level`` of
+  the daemon command.
+
+Before the computer goes to sleep, the module removes all tickets.
+
 Commands
 --------
 
@@ -213,6 +300,10 @@ Commands
 
   ``--all``
     Remove all tickets.
+
+  ``--user <name>``
+    Use the agent socket of this user. Root uses this option, for example
+    before the computer goes to sleep.
 
   ``--socket <path>``
     Use the agent socket at this path. The default is the value of

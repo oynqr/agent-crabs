@@ -31,6 +31,7 @@ use present::{Notifier, Presenter, Window};
 
 pub const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
 pub const SOCKET_NAME: &str = "prompt.sock";
+pub const AGENT_SOCKET_FILE_NAME: &str = "agent.sock";
 pub const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
 pub const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
 pub const STABLE_CONNECTION: Duration = Duration::from_secs(30);
@@ -48,13 +49,19 @@ pub fn default_socket() -> io::Result<PathBuf> {
             "the USER variable is not set; give the socket with --socket",
         )
     })?;
-    if user.is_empty() || user.contains('/') || user == "." || user == ".." {
-        return Err(io::Error::new(
+    user_socket(&user, SOCKET_NAME).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
             "the USER variable is not a valid user name",
-        ));
+        )
+    })
+}
+
+pub fn user_socket(user: &str, name: &str) -> Option<PathBuf> {
+    if user.is_empty() || user.contains('/') || user == "." || user == ".." {
+        return None;
     }
-    Ok(PathBuf::from(SOCKET_DIRECTORY).join(user).join(SOCKET_NAME))
+    Some(PathBuf::from(SOCKET_DIRECTORY).join(user).join(name))
 }
 
 #[derive(Default)]
