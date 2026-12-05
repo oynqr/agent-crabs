@@ -730,7 +730,6 @@ MACRO_NAMES = {
     "assert",
     "assert_eq",
     "assert_ne",
-    "cmsg_space",
     "criterion_group",
     "criterion_main",
     "debug_assert",
@@ -751,6 +750,38 @@ MACRO_NAMES = {
     "writeln",
 }
 PREFIX_KEYWORDS = {"if", "while", "match", "return", "in", "else", "let", "break"}
+MACRO_PATHS = {"rustix::cmsg_space"}
+PATH_SEGMENT_END = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
+PATH_LOOKBEHIND = 200
+RAW_IDENTIFIER = "r#"
+USE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|::|[{}*,]")
+USE_RENAME = "_"
+GLOB_ROOTS = {"crate", "self", "super"}
+GLOB_PATHS = {"lexopt::prelude"}
+STANDARD_ROOTS = {"std", "core", "alloc"}
+CRATE_MACROS = {"criterion": {"criterion_group", "criterion_main"}}
+ATTRIBUTE_NAMES = {
+    "cfg",
+    "default",
+    "derive",
+    "expect",
+    "forbid",
+    "ignore",
+    "repr",
+    "test",
+}
+DERIVE_NAMES = {
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Eq",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+}
+DERIVE_LIST = re.compile(r"\s*\(([^()]*)\)")
 BANNED_TOKENS = {
     "macro_rules": "macro_rules is not permitted",
     "include_modules": "the include_modules macro is not permitted",
@@ -778,6 +809,127 @@ def library_root_problems(text):
         position = match.end()
 
 
+def block_end(text, opening):
+    depth = 0
+    index = opening
+    while index < len(text):
+        character = text[index]
+        if character == '"':
+            index += 1
+            while index < len(text) and text[index] != '"':
+                index += 2 if text[index] == "\\" else 1
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return len(text)
+
+
+def skip_space_back(text, index):
+    while index > 0 and text[index - 1].isspace():
+        index -= 1
+    return index
+
+
+def path_start(text, index):
+    start = index
+    while True:
+        before = skip_space_back(text, start)
+        if text[max(0, before - len("::")) : before] != "::":
+            return start
+        before = skip_space_back(text, before - len("::"))
+        segment = PATH_SEGMENT_END.search(
+            text, max(0, before - PATH_LOOKBEHIND), before
+        )
+        if segment is None:
+            return start
+        start = segment.start()
+
+
+def is_attribute(text, index):
+    before = skip_space_back(text, index)
+    if before == 0 or text[before - 1] != "[":
+        return False
+    before = skip_space_back(text, before - 1)
+    if before > 0 and text[before - 1] == "!":
+        before = skip_space_back(text, before - 1)
+    return before > 0 and text[before - 1] == "#"
+
+
+def use_items(tokens, position, prefix, items):
+    path = list(prefix)
+    while position < len(tokens):
+        token = tokens[position]
+        if token == "{":
+            position += 1
+            while position < len(tokens) and tokens[position] != "}":
+                position = use_items(tokens, position, path, items)
+                if position < len(tokens) and tokens[position] == ",":
+                    position += 1
+            return position + 1
+        if token == "*":
+            items.append((path, "*", None))
+            return position + 1
+        if token == "::":
+            position += 1
+            continue
+        if token in (",", "}"):
+            return position
+        path = [*path, token]
+        position += 1
+        if position < len(tokens) and tokens[position] == "as":
+            rename = tokens[position + 1] if position + 1 < len(tokens) else ""
+            items.append((path, token, rename))
+            return position + 2
+        if position >= len(tokens) or tokens[position] in (",", "}"):
+            items.append((path, token, None))
+            return position
+    return position
+
+
+def use_problems(text, index):
+    body_end = text.find(";", index)
+    body = text[index + len("use") : len(text) if body_end < 0 else body_end]
+    items = []
+    tokens = USE_TOKEN.findall(body)
+    position = 0
+    while position < len(tokens):
+        position = use_items(tokens, position, [], items)
+        if position < len(tokens) and tokens[position] in (",", "}"):
+            position += 1
+    for path, leaf, rename in items:
+        root = path[0] if path else ""
+        if rename is not None and rename != USE_RENAME:
+            yield index, "use may rename an item only to _"
+        if leaf == "*" and root not in GLOB_ROOTS and "::".join(path) not in GLOB_PATHS:
+            yield index, "this glob import is not permitted"
+        if leaf in MACRO_NAMES and not (
+            root in STANDARD_ROOTS or leaf in CRATE_MACROS.get(root, ())
+        ):
+            yield index, f"{leaf} may be imported only from the standard library"
+
+
+def attribute_problems(text, token, end):
+    if PATH_NAME.match(text, end):
+        return [f"the attribute path {token} is not permitted"]
+    if token not in ATTRIBUTE_NAMES:
+        return [f"the attribute {token} is not permitted"]
+    if token != "derive":
+        return []
+    listed = DERIVE_LIST.match(text, end)
+    if listed is None:
+        return ["the derive list was not found"]
+    names = [name.strip() for name in listed.group(1).split(",") if name.strip()]
+    return [
+        f"the derive {name} is not permitted"
+        for name in names
+        if name not in DERIVE_NAMES
+    ]
+
+
 def token_scope_problems(relative, text):
     dialog = relative == UNSAFE_SCOPE_FILE
     scope = text.find(SLINT_SCOPE) if dialog and text.count(SLINT_SCOPE) == 1 else -1
@@ -785,10 +937,21 @@ def token_scope_problems(relative, text):
         yield 0, "the slint macro must be used once, directly in mod ui"
     scope_path = scope + SLINT_SCOPE_PATH if scope >= 0 else None
     scope_macro = scope + SLINT_SCOPE_MACRO if scope >= 0 else None
+    markup = (0, 0)
+    if scope >= 0:
+        opening = scope + len(SLINT_SCOPE) - len("{\n")
+        markup = (opening, block_end(text, opening))
     for token, index in rust_tokens(text):
         if token is None:
             continue
         end = index + len(token)
+        if text[max(0, index - len(RAW_IDENTIFIER)) : index] == RAW_IDENTIFIER:
+            yield index, "raw identifiers are not permitted"
+        if token == "use":
+            yield from use_problems(text, index)
+        if not markup[0] <= index < markup[1] and is_attribute(text, index):
+            for message in attribute_problems(text, token, end):
+                yield index, message
         if token in BANNED_TOKENS:
             yield index, BANNED_TOKENS[token]
         if token == "slint" and index != scope_macro:
@@ -802,13 +965,13 @@ def token_scope_problems(relative, text):
                     yield index, "the slint macro must be used once, directly in mod ui"
             elif path.group(1) not in SLINT_NAMES:
                 yield index, f"slint::{path.group(1)} is not permitted"
-        if (
-            index != scope_macro
-            and token not in PREFIX_KEYWORDS
-            and token not in MACRO_NAMES
-            and MACRO_CALL.match(text, end)
-        ):
-            yield index, f"the macro {token} is not permitted"
+        if index != scope_macro and MACRO_CALL.match(text, end):
+            path = re.sub(r"\s+", "", text[path_start(text, index) : end])
+            if "::" in path:
+                if path not in MACRO_PATHS:
+                    yield index, f"the macro {path} is not permitted"
+            elif token not in PREFIX_KEYWORDS and token not in MACRO_NAMES:
+                yield index, f"the macro {token} is not permitted"
 
 
 def unsafe_scope_problems(relative, text):
@@ -1074,8 +1237,92 @@ incompatible-publish-age = "deny"
 """
 
 
+MANIFEST_KEYS = {
+    "bench",
+    "bin",
+    "dependencies",
+    "dev-dependencies",
+    "features",
+    "lib",
+    "lints",
+    "package",
+    "profile",
+    "test",
+}
+LIBRARY_KEYS = {"path"}
+TARGET_KEYS = {"harness", "name", "path", "required-features"}
+DEPENDENCIES = {
+    "aes",
+    "base64ct",
+    "cbc",
+    "chacha20poly1305",
+    "ed25519-dalek",
+    "getrandom",
+    "hkdf",
+    "hmac",
+    "lexopt",
+    "listenfd",
+    "minicbor",
+    "ml-dsa",
+    "nix",
+    "p256",
+    "p384",
+    "p521",
+    "poly1305",
+    "rsa",
+    "rustix",
+    "sha2",
+    "slint",
+    "subtle",
+    "zbus",
+    "zeroize",
+}
+DEV_DEPENDENCIES = {"criterion"}
+DEPENDENCY_KEYS = {"default-features", "features", "version"}
+REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+ROOT_ONLY_FILES = {"Cargo.toml", "Cargo.lock"}
+
+
+def dependency_problems(manifest, table, allowed):
+    dependencies = manifest.get(table, {})
+    if set(dependencies) != allowed:
+        yield f"{table} must be exactly the reviewed list in nix/rules.py"
+    for name, specification in dependencies.items():
+        if (
+            isinstance(specification, dict)
+            and not set(specification) <= DEPENDENCY_KEYS
+        ):
+            yield f"the dependency {name} may set only a version and features"
+
+
+def lock_problems(root, package_name):
+    lock = tomllib.loads((root / "Cargo.lock").read_text())
+    for package in lock.get("package", []):
+        source = package.get("source")
+        if package.get("name") == package_name and source is None:
+            continue
+        if source != REGISTRY_SOURCE:
+            yield f"the package {package.get('name')} must come from crates.io"
+
+
 def check_cargo(root, problems):
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
+    for key in sorted(set(manifest) - MANIFEST_KEYS):
+        problems.add("Cargo.toml", 1, f"the table {key} is not permitted")
+    if not set(manifest.get("lib", {})) <= LIBRARY_KEYS:
+        problems.add("Cargo.toml", 1, "the library may set only its path")
+    for kind in ("bin", "test", "bench"):
+        for target in manifest.get(kind, []):
+            if not set(target) <= TARGET_KEYS:
+                problems.add(
+                    "Cargo.toml", 1, f"a {kind} target sets a key that is not permitted"
+                )
+    for message in dependency_problems(manifest, "dependencies", DEPENDENCIES):
+        problems.add("Cargo.toml", 1, message)
+    for message in dependency_problems(manifest, "dev-dependencies", DEV_DEPENDENCIES):
+        problems.add("Cargo.toml", 1, message)
+    for message in lock_problems(root, manifest.get("package", {}).get("name")):
+        problems.add("Cargo.lock", 1, message)
     if manifest.get("lints", {}).get("rust", {}).get("unsafe_code") != "deny":
         problems.add("Cargo.toml", 1, "lints.rust.unsafe_code must be deny")
     if manifest.get("package", {}).get("build") is not False:
@@ -1121,6 +1368,8 @@ def main():
             problems.add(relative, 0, "this file is not permitted in a commit")
         if path.name == "build.rs":
             problems.add(relative, 0, "a build.rs file is not permitted")
+        if path.name in ROOT_ONLY_FILES and relative != path.name:
+            problems.add(relative, 0, "only the root directory may have Cargo files")
         check_file(path, relative, problems)
     check_cargo(root, problems)
     check_workflows(root, problems)

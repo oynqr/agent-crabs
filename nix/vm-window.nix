@@ -29,6 +29,7 @@ in
       };
     };
     environment = {
+      sessionVariables.QT_LOGGING_RULES = "kwin_scripting.debug=true";
       plasma6.excludePackages = [ pkgs.kdePackages.elisa ];
       systemPackages = [ desktopTests ];
       etc = {
@@ -60,6 +61,7 @@ in
 
     directory = "${directory}"
     scripts = "${runtime}/agent-crabs-prompt"
+    activation_source = "${../src/broker/kwin.rs}"
     pin = "2468"
     open_timeout = 300
     answer_timeout = 30
@@ -67,6 +69,12 @@ in
     dark_maximum = 96
     patch_width = 200
     patch_height = 40
+    minimum_changed = 0.8
+    extreme_focus_protection = 4
+    focus_attempts = 3
+    focus_timeout = 10
+    bytes_per_pixel = 3
+    luma_weights = (0.299, 0.587, 0.114)
 
     def as_user(command):
         return f"su - ${user} -c '${session} {command}'"
@@ -86,11 +94,56 @@ in
         show_log()
         raise Exception(f"timed out before: {line}")
 
-    def script_loaded(plugin):
+    def script_state(plugin, state):
         command = f"busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting isScriptLoaded s {plugin}"
-        return as_user(command + " | grep -q true")
+        return as_user(command + f' | grep -qx "b {state}"')
 
-    def centre_luminance(name):
+    def expected_script():
+        with open(activation_source) as source:
+            text = source.read()
+        placeholder = re.search(r'const PID_PLACEHOLDER: &str = "(\w+)";', text)
+        script = re.search(r'const ACTIVATION_SCRIPT: &str = "([^"]*)";', text)
+        if placeholder is None or script is None:
+            raise Exception("the activation script was not found in the source")
+        parts = script.group(1).split(placeholder.group(1))
+        return re.compile("([0-9]+)".join(re.escape(part) for part in parts))
+
+    def check_script(plugin, pattern):
+        content = machine.succeed(f"cat {scripts}/{plugin}.js")
+        match = pattern.fullmatch(content)
+        if match is None:
+            raise Exception(f"the script {plugin} is not the reviewed activation script")
+        window = machine.succeed("pgrep -f '^/proc/self/exe prompt-window$'").split()
+        assert len(window) == 1, window
+        assert set(match.groups()) == {window[0]}, (match.groups(), window)
+
+    def diagnose(number):
+        machine.screenshot(f"failed-{number}")
+        show_log()
+        machine.log(machine.execute("ps -eo pid,args | grep '[p]rompt-window'")[1])
+        machine.log(machine.execute(f"ls -la {scripts}; head -c 2000 {scripts}/*.js")[1])
+        for name in machine.execute(f"ls {scripts}")[1].split():
+            plugin = name.removesuffix(".js")
+            command = f"busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting isScriptLoaded s {plugin}"
+            machine.log(plugin + " " + machine.execute(as_user(command))[1])
+        machine.log(machine.execute("journalctl -b --no-pager -n 80 -t kwin_wayland")[1])
+
+    def window_managed():
+        command = "busctl --user call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s agent-crabs"
+        return as_user(command + ' | grep -qv "^a(sssida{sv}) 0$"')
+
+    def mark_focus(name):
+        for _ in range(focus_attempts):
+            machine.send_key("ctrl-u")
+            machine.send_chars(f"touch {directory}/{name}\n")
+            deadline = time.monotonic() + focus_timeout
+            while time.monotonic() < deadline:
+                if machine.execute(f"test -e {directory}/{name}")[0] == 0:
+                    return
+                time.sleep(0.5)
+        raise Exception(f"the keys did not reach Konsole: {name}")
+
+    def screen_patch(name):
         path = os.path.join(machine.out_dir, f"{name}.ppm")
         machine.send_monitor_command(f"screendump {path}")
         with open(path, "rb") as dump:
@@ -100,15 +153,21 @@ in
         if header is None:
             raise Exception("the screen dump is not a PPM image")
         width, height = int(header.group(1)), int(header.group(2))
-        total = 0
-        count = 0
+        patch = []
         for y in range((height - patch_height) // 2, (height + patch_height) // 2):
             for x in range((width - patch_width) // 2, (width + patch_width) // 2):
-                offset = header.end() + (y * width + x) * 3
-                red, green, blue = data[offset], data[offset + 1], data[offset + 2]
-                total += 0.299 * red + 0.587 * green + 0.114 * blue
-                count += 1
-        return total / count
+                offset = header.end() + (y * width + x) * bytes_per_pixel
+                patch.append(tuple(data[offset : offset + bytes_per_pixel]))
+        return patch
+
+    def window_luminance(name, before):
+        after = screen_patch(name)
+        changed = [pixel for pixel, old in zip(after, before) if pixel != old]
+        fraction = len(changed) / len(after)
+        machine.log(f"{name} window changed {fraction:.2f} of the patch")
+        assert fraction >= minimum_changed, fraction
+        total = sum(sum(weight * channel for weight, channel in zip(luma_weights, pixel)) for pixel in changed)
+        return total / len(changed)
 
     def confirm(tabs):
         for _ in range(tabs):
@@ -117,6 +176,7 @@ in
 
     steps = [
         ("alpha", "Type the PIN", "pin-light", lambda: machine.send_chars(pin + "\n")),
+        ("india", "approve this use", None, None),
         ("bravo", "Type the PIN", "pin-second", lambda: machine.send_key("esc")),
         ("charlie", "approve this use", "confirm-light", lambda: confirm(1)),
         ("delta", "approve this use", None, lambda: confirm(2)),
@@ -128,6 +188,7 @@ in
     light_step = 0
     dark_step = len(steps) - 1
     plugins = []
+    script_pattern = expected_script()
 
     start_all()
     machine.wait_until_succeeds("pgrep plasmashell")
@@ -143,6 +204,8 @@ in
     machine.execute(as_user(f"WAYLAND_DISPLAY={socket} konsole >&2 &"))
     machine.wait_until_succeeds("pgrep -u ${user} -x .konsole-wrappe", timeout=timedelta(minutes=1))
     machine.wait_for_text("alice@machine|Konsole", timeout=timedelta(minutes=5))
+    machine.succeed(as_user(f"kwriteconfig6 --file kwinrc --group Windows --key FocusStealingPreventionLevel {extreme_focus_protection}"))
+    machine.succeed(as_user("busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure"))
     machine.succeed(f"install -d -m 700 -o ${user} {directory}")
     machine.succeed(
         as_user(
@@ -154,33 +217,53 @@ in
         + " >&2 &"
     )
 
+    def run_step(number, program, heading, screenshot, answer):
+        if number == dark_step:
+            machine.succeed(as_user("QT_QPA_PLATFORM=offscreen plasma-apply-colorscheme BreezeDark"))
+        machine.wait_until_fails("pgrep -f '^/proc/self/exe prompt-window$'")
+        mark_focus(f"focus-{number}")
+        before = screen_patch("before") if number in (light_step, dark_step) else None
+        if answer is None:
+            machine.succeed(f"chmod 000 {scripts}")
+        machine.succeed(f"touch {directory}/start-{number}")
+        wait_for_line(f"open {number}", open_timeout)
+        if answer is None:
+            machine.wait_until_succeeds(window_managed(), timeout=timedelta(minutes=2))
+            machine.succeed(f"test -z \"$(ls -A {scripts})\"")
+            mark_focus(f"control-{number}")
+            machine.succeed(f"chmod 700 {scripts}")
+            machine.succeed(f"touch {directory}/close-{number}")
+            wait_for_line(f"answered {number}", answer_timeout)
+            return
+        machine.wait_for_text(program, timeout=timedelta(minutes=2))
+        machine.wait_for_text(heading, timeout=timedelta(minutes=1))
+        machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(minutes=1))
+        names = machine.succeed(f"ls {scripts}").split()
+        loaded = [name.removesuffix(".js") for name in names if name.endswith(".js")]
+        for plugin in loaded:
+            check_script(plugin, script_pattern)
+            machine.wait_until_succeeds(script_state(plugin, "true"), timeout=timedelta(seconds=answer_timeout))
+        plugins.extend(loaded)
+        if screenshot is not None:
+            machine.screenshot(screenshot)
+        if number == light_step:
+            luminance = window_luminance("light", before)
+            machine.log(f"light window luminance {luminance:.0f}")
+            assert luminance > light_minimum, luminance
+        if number == dark_step:
+            luminance = window_luminance("dark", before)
+            machine.log(f"dark window luminance {luminance:.0f}")
+            assert luminance < dark_maximum, luminance
+        answer()
+        wait_for_line(f"answered {number}", answer_timeout)
+
     for number, (program, heading, screenshot, answer) in enumerate(steps):
         with subtest(f"step {number}: {program}"):
-            if number == dark_step:
-                machine.succeed(as_user("QT_QPA_PLATFORM=offscreen plasma-apply-colorscheme BreezeDark"))
-            machine.wait_until_fails("pgrep -f '[a]gent-crabs prompt-window'")
-            machine.succeed(f"touch {directory}/start-{number}")
-            wait_for_line(f"open {number}", open_timeout)
-            machine.wait_for_text(program, timeout=timedelta(minutes=2))
-            machine.wait_for_text(heading, timeout=timedelta(minutes=1))
-            machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(minutes=1))
-            names = machine.succeed(f"ls {scripts}").split()
-            loaded = [name.removesuffix(".js") for name in names if name.endswith(".js")]
-            for plugin in loaded:
-                machine.wait_until_succeeds(script_loaded(plugin), timeout=timedelta(seconds=answer_timeout))
-            plugins.extend(loaded)
-            if screenshot is not None:
-                machine.screenshot(screenshot)
-            if number == light_step:
-                luminance = centre_luminance("light")
-                machine.log(f"light window luminance {luminance:.0f}")
-                assert luminance > light_minimum, luminance
-            if number == dark_step:
-                luminance = centre_luminance("dark")
-                machine.log(f"dark window luminance {luminance:.0f}")
-                assert luminance < dark_maximum, luminance
-            answer()
-            wait_for_line(f"answered {number}", answer_timeout)
+            try:
+                run_step(number, program, heading, screenshot, answer)
+            except Exception:
+                diagnose(number)
+                raise
 
     with subtest("the test passed and KWin unloaded every activation script"):
         machine.wait_until_succeeds(f"test -e {directory}/status", timeout=timedelta(minutes=2))
@@ -189,9 +272,10 @@ in
             show_log()
             raise Exception(f"the desktop test failed with status {status}")
         machine.succeed(f"test -d {scripts} && test -z \"$(ls -A {scripts})\"")
-        assert len(plugins) == len(steps), plugins
+        activated = [step for step in steps if step[3] is not None]
+        assert len(plugins) == len(activated), plugins
         for plugin in plugins:
-            machine.wait_until_fails(script_loaded(plugin), timeout=timedelta(seconds=answer_timeout))
+            machine.wait_until_succeeds(script_state(plugin, "false"), timeout=timedelta(seconds=answer_timeout))
   '';
 }).overrideTestDerivation
   (old: {

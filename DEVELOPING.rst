@@ -33,6 +33,17 @@ key. These tests are ignored in the ``tests`` check. The check needs the
 
   nix build .#checks.x86_64-linux.vm-ctap
 
+The ``vm-window`` check starts a NixOS virtual machine with Plasma. It runs
+the test in ``tests/desktop.rs``, which opens each type of prompt window, and
+it sends keys to the windows. Before each prompt, it types a command into
+Konsole to make sure that Konsole has the keyboard. The check sets the focus
+stealing prevention of KWin to the highest level. Thus only the activation
+script can give the keyboard to a prompt window. In one step, the broker
+cannot write the script, and the check makes sure that the keys go to
+Konsole. The check compares each script that KWin loads with
+``ACTIVATION_SCRIPT``. It also measures the brightness of the window in the
+light and the dark color scheme.
+
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
 that start Cargo do not make a ``target`` directory.
@@ -76,18 +87,36 @@ fails. Then use these commands:
   nix run .#update-lock -- --package flate2 --precise 1.1.9
   nix run .#update-lock -- --package clru --precise 0.6.2
 
+``nix/rules.py`` has the list of the direct dependencies. To add a
+dependency, add its name to this list too. A dependency can set only a
+version and features. All packages in ``Cargo.lock`` must come from
+crates.io.
+
 Safety rules
 ------------
 
-Cargo forbids unsafe Rust code in all targets of this package. The
-``repository-rules`` check reads all files that Git knows. It finds files that
-must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files, comments
-and characters that are not ASCII. The check reads each Nix string and each
-``run`` value of a workflow as shell code. It removes the indentation of a Nix
-string in the same way as Nix. Thus a ``#`` that starts a shell word is a
-comment, but a ``#!`` line with a path and at most one argument at the start
-of the text is not. The check reads the ``testScript`` string of a NixOS test
-and the text of ``writePython3`` as Python code.
+Cargo forbids unsafe Rust code in all targets of this package. The code that
+the ``slint::slint!`` macro makes in the ``ui`` module of ``src/dialog.rs``
+is the only exception. The Rust lint does not find unsafe code that a macro
+of a dependency makes. Thus the check also limits the macros. Only
+``src/dialog.rs`` can use ``slint``, and only the names in ``SLINT_NAMES``.
+A macro must have a name in ``MACRO_NAMES`` or a path in ``MACRO_PATHS``.
+An attribute must be in ``ATTRIBUTE_NAMES`` and a derive must be in
+``DERIVE_NAMES``. A ``use`` item can change a name only to ``_``. It can
+import all names only from ``crate``, ``self``, ``super`` or
+``lexopt::prelude``. It can import a name from ``MACRO_NAMES`` only from the
+standard library, but the two Criterion macros can come from ``criterion``.
+Raw identifiers, ``macro_rules``, ``extern``, ``include!`` and
+``include_modules!`` are not permitted.
+
+The ``repository-rules`` check reads all files that Git knows. It finds files
+that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,
+comments and characters that are not ASCII. The check reads each Nix string and
+each ``run`` value of a workflow as shell code. It removes the indentation of a
+Nix string in the same way as Nix. Thus a ``#`` that starts a shell word is a
+comment, but a ``#!`` line with a path and at most one argument at the start of
+the text is not. The check reads the ``testScript`` string of a NixOS test and
+the text of ``writePython3`` as Python code.
 
 The check reads the text of a heredoc as Python code if the command is
 ``python`` or ``python3`` (also with a minor version), and as shell code if
@@ -157,11 +186,19 @@ request for the environment of the systemd user manager.
 
 The ``window`` benchmark starts the ``prompt-window`` command of the release
 package with the ``offscreen`` Qt platform. It measures the time until the
-window sends its ready message, with a font cache that Fontconfig already
-filled and with an empty font cache. Before the Criterion measurements, it
-writes the resident memory of one window. The ``bench`` and ``profile``
-applications give the path of the release package in
-``AGENT_CRABS_EXECUTABLE``.
+window sends its ready message, with a user font cache that Fontconfig
+already filled and with an empty user font cache. Before the Criterion
+measurements, it writes the resident memory of one window to standard error.
+The ``bench`` and ``profile`` applications give the path of the release
+executable in ``AGENT_CRABS_EXECUTABLE``. Thus each benchmark needs the
+release package.
+
+To show the prompt window above other windows, the broker gives KWin a
+script and then calls ``org.kde.kwin.Scripting.start``. This call also
+starts the KWin scripts that are enabled in ``kwinrc`` and the loaded
+scripts that do not run. The broker does not use the ``run`` method of each
+script, because KWin can give the number of an unloaded script to a new
+script before the old object is removed.
 
 ``samply`` can record a profile only if
 ``/proc/sys/kernel/perf_event_paranoid`` is 1 or less.

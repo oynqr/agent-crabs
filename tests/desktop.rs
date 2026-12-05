@@ -19,6 +19,7 @@ const DIRECTORY_VARIABLE: &str = "AGENT_CRABS_DESKTOP_DIRECTORY";
 const SOCKET_NAME: &str = "prompt.sock";
 const PROGRESS_NAME: &str = "progress";
 const START_PREFIX: &str = "start-";
+const CLOSE_PREFIX: &str = "close-";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(300);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -47,6 +48,11 @@ fn steps() -> Vec<Step> {
             kind: PromptKind::Pin { retries: Some(3) },
             program: "alpha",
             expected: pin(),
+        },
+        Step {
+            kind: PromptKind::Confirm,
+            program: "india",
+            expected: Answer::Cancelled,
         },
         Step {
             kind: PromptKind::Pin { retries: None },
@@ -167,7 +173,19 @@ fn the_desktop_window_maps_keys_to_answers() {
             STEP_TIMEOUT,
         );
         report(&directory, &format!("open {number}"));
-        let answer = registry.prompt(prompt(step), Instant::now() + ANSWER_TIMEOUT);
+        let close = directory.join(format!("{CLOSE_PREFIX}{number}"));
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        let mut pending = registry.open_prompt(prompt(step));
+        let answer = loop {
+            if let Some(answer) = pending.answer_before((Instant::now() + POLL).min(deadline)) {
+                break answer;
+            }
+            if close.exists() {
+                drop(pending);
+                break Answer::Cancelled;
+            }
+            assert!(Instant::now() < deadline, "step {number} had no answer");
+        };
         assert_eq!(answer, step.expected, "step {number} ({})", step.program);
         report(&directory, &format!("answered {number}"));
     }
