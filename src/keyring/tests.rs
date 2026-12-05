@@ -10,7 +10,7 @@ const CHILD_PASSED: &str = "test result: ok. 1 passed";
 const NON_POSSESSOR_BITS: u32 = 0x00ff_ffff;
 const LIFETIME: Duration = Duration::from_secs(60);
 const SHORT_LIFETIME: Duration = Duration::from_secs(1);
-const AFTER_EXPIRY: Duration = Duration::from_millis(2_100);
+const AFTER_EXPIRY: Duration = Duration::from_millis(3_100);
 
 fn seed(value: u8) -> [u8; SEED_LENGTH] {
     [value; SEED_LENGTH]
@@ -55,6 +55,25 @@ fn a_ticket_expires_after_its_lifetime() {
     assert!(store.read(ticket).is_ok());
     thread::sleep(AFTER_EXPIRY);
     assert!(store.read(ticket).is_err());
+}
+
+#[test]
+fn the_kernel_keeps_a_ticket_a_little_longer_than_the_agent() {
+    assert_eq!(kernel_timeout(LIFETIME).unwrap(), 62);
+    assert_eq!(kernel_timeout(Duration::from_millis(1_500)).unwrap(), 4);
+    assert_eq!(kernel_timeout(Duration::ZERO).unwrap(), 3);
+    assert!(kernel_timeout(Duration::MAX).is_err());
+}
+
+#[test]
+fn an_expired_ticket_can_be_removed() {
+    let store = TicketStore::open().unwrap();
+    let ticket = store
+        .store("agent-crabs-test-remove-expired", &seed(4), SHORT_LIFETIME)
+        .unwrap();
+    thread::sleep(AFTER_EXPIRY);
+    assert!(store.read(ticket).is_err());
+    store.remove(ticket).unwrap();
 }
 
 #[test]

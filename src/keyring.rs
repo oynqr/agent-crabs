@@ -9,6 +9,7 @@ use zeroize::Zeroize as _;
 
 pub const SEED_LENGTH: usize = 64;
 const MINIMUM_LIFETIME_SECONDS: u64 = 1;
+const EXPIRY_MARGIN_SECONDS: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringError {
@@ -55,6 +56,16 @@ pub fn ticket_permissions() -> KeyPermissions {
         .build()
 }
 
+fn kernel_timeout(lifetime: Duration) -> Result<usize, KeyringError> {
+    lifetime
+        .as_secs()
+        .checked_add(u64::from(lifetime.subsec_nanos() > 0))
+        .map(|seconds| seconds.max(MINIMUM_LIFETIME_SECONDS))
+        .and_then(|seconds| seconds.checked_add(EXPIRY_MARGIN_SECONDS))
+        .and_then(|seconds| usize::try_from(seconds).ok())
+        .ok_or(KeyringError::LifetimeTooLong)
+}
+
 #[derive(Debug)]
 pub struct TicketStore {
     keyring: KeyRing,
@@ -72,8 +83,7 @@ impl TicketStore {
         seed: &[u8; SEED_LENGTH],
         lifetime: Duration,
     ) -> Result<TicketSerial, KeyringError> {
-        let seconds = usize::try_from(lifetime.as_secs().max(MINIMUM_LIFETIME_SECONDS))
-            .map_err(|_| KeyringError::LifetimeTooLong)?;
+        let seconds = kernel_timeout(lifetime)?;
         let key = self.keyring.add_key(description, seed)?;
         let limited = key
             .set_timeout(seconds)
@@ -109,8 +119,11 @@ impl TicketStore {
     }
 
     pub fn remove(&self, ticket: TicketSerial) -> Result<(), KeyringError> {
-        ticket.key().invalidate()?;
-        Ok(())
+        let unlinked = self.keyring.unlink_key(ticket.key());
+        match (ticket.key().invalidate(), unlinked) {
+            (Ok(()), _) | (_, Ok(())) => Ok(()),
+            (Err(error), Err(_)) => Err(error.into()),
+        }
     }
 
     pub fn permissions(&self, ticket: TicketSerial) -> Result<KeyPermissions, KeyringError> {

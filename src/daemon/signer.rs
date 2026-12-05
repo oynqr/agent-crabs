@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::enroll::{self, AddRequest, Added, CreateRequest, Created, ProveRequest};
-use super::fido::{Candidate, DeviceSource, FidoManager};
+use super::fido::{Candidate, DeviceSource, FidoManager, open_deadline};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
 use super::salt::SaltCell;
@@ -328,7 +328,10 @@ impl Interaction {
             if changed {
                 last_probe = Instant::now();
                 let probe_deadline = self.soon(self.config.probe_timeout);
-                if let Some(found) = locate(self.source.open(probe_deadline), probe_deadline) {
+                let opened = self
+                    .source
+                    .open(open_deadline(Instant::now(), probe_deadline));
+                if let Some(found) = locate(opened, probe_deadline) {
                     return Ok(found);
                 }
             }

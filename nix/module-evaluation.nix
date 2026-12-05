@@ -273,7 +273,9 @@ pkgs.runCommand "agent-crabs-module-evaluation"
     fi
     expect "$aliceServicePath" "StartLimitIntervalSec=0"
     expect "$promptServicePath" "ConditionPathExists=/run/agent-crabs/%u/prompt.sock"
-    if grep -E -q '^(Protect|Private)' "$promptServicePath"; then
+    expect "$promptServicePath" "RestrictNamespaces=true"
+    expect "$promptServicePath" "RestrictSUIDSGID=true"
+    if grep -E -q '^(Protect|Private|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|ExecPaths|NoExecPaths|TemporaryFileSystem|BindPaths|BindReadOnlyPaths|ProcSubset|RootDirectory|RootImage|MountAPIVFS|DynamicUser|LogNamespace)' "$promptServicePath"; then
       echo "the prompt service has a namespace option, so it cannot use the terminals of programs" >&2
       exit 1
     fi

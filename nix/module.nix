@@ -470,6 +470,10 @@ in
           CacheDirectory = "agent-crabs-prompt";
           NoNewPrivileges = true;
           LockPersonality = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          UMask = "0077";
           RestrictAddressFamilies = [
             "AF_UNIX"
             "AF_NETLINK"

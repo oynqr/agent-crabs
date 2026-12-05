@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use zeroize::Zeroizing;
 
-use super::fido::Candidate;
+use super::fido::{Candidate, open_deadline};
 use super::keys::{LoadedKey, StoredKey};
 use super::log;
 use super::peer::Peer;
@@ -451,7 +451,7 @@ impl Addition {
         let mut holder_found = false;
         let candidates = interaction
             .source
-            .open(deadline)
+            .open(open_deadline(Instant::now(), deadline))
             .into_iter()
             .filter(|candidate| candidate.info.supports_hmac_secret())
             .filter_map(|mut candidate| {

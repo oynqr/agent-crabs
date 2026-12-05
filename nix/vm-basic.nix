@@ -6,7 +6,7 @@
 }:
 let
   pin = "246813";
-  touchTimeoutSeconds = 5;
+  touchTimeoutSeconds = 9;
   usbipPort = 3240;
 
   canokeyWaitHook = pkgs.writeText "canokey-usbip-wait.c" ''
@@ -62,6 +62,9 @@ let
         --replace-fail \
           '        endpoint_mark_ready(ep, 1);' \
           '        endpoint_mark_ready(ep, 1); device_loop(0); if (endpoint_ready(ep)) usbip_tx_submit(client_fd, ep);' \
+        --replace-fail \
+          $'      usbip_payload_rx(client_fd, ep);\n      device_loop(0);\n      usbip_tx_submit_zero(client_fd, ep); // OUT ZERO-LENGTH ACK' \
+          $'      usbip_payload_rx(client_fd, ep);\n      usbip_tx_submit_zero(client_fd, ep);\n      device_loop(0);' \
         --replace-fail \
           'void usbip_loop(int client_fd) {' \
           'int wait_client_fd = -1; void usbip_loop(int client_fd) { wait_client_fd = client_fd;'
@@ -303,6 +306,8 @@ in
         print(f"no touch: failed after {elapsed:.1f} seconds")
         assert touch_timeout_seconds - 1 <= elapsed < touch_timeout_seconds + maximum_failure_seconds, elapsed
 
+        client.succeed("journalctl -u canokey-usbip.service --grep 'Cancelled by host'")
+        client.succeed("journalctl -u agent-crabs-alice.service --grep 'refused to sign .*: the security key failed: the security key did not answer in time'")
         detach_usbip()
         wait_for_devices(0)
         client.succeed("systemctl restart canokey-usbip.service")
@@ -310,6 +315,10 @@ in
         wait_for_devices(1)
         client.succeed("systemd-run --on-active=2 systemctl kill -s INT canokey-usbip.service")
         client.succeed(sign("touched"))
+        alice(
+            "ssh-keygen -Y verify -n git -f /home/alice/allowed_signers -I alice@client"
+            " -s /home/alice/touched.sig < /home/alice/touched"
+        )
 
     with subtest("the agent fails fast without the security keys"):
         detach_usbip()

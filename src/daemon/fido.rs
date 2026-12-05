@@ -1,6 +1,7 @@
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,31 +50,58 @@ pub fn open_deadline(now: Instant, deadline: Instant) -> Instant {
     now + deadline.saturating_duration_since(now) / OPEN_SHARE_DIVISOR
 }
 
-pub fn open_in_parallel<Item: Send, Opened: Send>(
+pub fn open_in_parallel<Item, Opened>(
     items: Vec<Item>,
-    open: impl Fn(Item) -> Option<Opened> + Sync,
-) -> Vec<Opened> {
-    let open = &open;
-    thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .into_iter()
-            .filter_map(|item| {
-                thread::Builder::new()
-                    .name("fido-open".into())
-                    .spawn_scoped(scope, move || open(item))
-                    .inspect_err(|error| {
-                        log::warning(format_args!(
-                            "a security key was not opened: no thread: {error}"
-                        ));
-                    })
-                    .ok()
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
-    })
+    deadline: Instant,
+    open: impl Fn(Item) -> Option<Opened> + Send + Sync + 'static,
+) -> Vec<Opened>
+where
+    Item: Send + 'static,
+    Opened: Send + 'static,
+{
+    let open = Arc::new(open);
+    let (sender, receiver) = mpsc::channel();
+    let mut started = 0;
+    for (index, item) in items.into_iter().enumerate() {
+        let open = Arc::clone(&open);
+        let sender = sender.clone();
+        let spawned = thread::Builder::new()
+            .name("fido-open".into())
+            .spawn(move || {
+                let opened = catch_unwind(AssertUnwindSafe(|| open(item)));
+                let _ = sender.send((index, opened));
+            });
+        match spawned {
+            Ok(_) => started += 1,
+            Err(error) => log::warning(format_args!(
+                "a security key was not opened: no thread: {error}"
+            )),
+        }
+    }
+    drop(sender);
+    let mut results = Vec::with_capacity(started);
+    while results.len() < started {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining) {
+            Ok((index, Ok(opened))) => results.push((index, opened)),
+            Ok((index, Err(_))) => {
+                log::error(format_args!("opening a security key failed unexpectedly"));
+                results.push((index, None));
+            }
+            Err(_) => {
+                log::info(format_args!(
+                    "{} security keys did not answer in time",
+                    started - results.len()
+                ));
+                break;
+            }
+        }
+    }
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results
+        .into_iter()
+        .filter_map(|(_, opened)| opened)
+        .collect()
 }
 
 impl DeviceSource for HidrawSource {
@@ -85,8 +113,7 @@ impl DeviceSource for HidrawSource {
                 return Vec::new();
             }
         };
-        let deadline = open_deadline(Instant::now(), deadline);
-        open_in_parallel(entries, |entry| {
+        open_in_parallel(entries, deadline, move |entry| {
             HidrawTransport::open(&entry.path)
                 .map_err(crate::ctap::CtapError::Io)
                 .and_then(|transport| open_candidate(entry.name, Box::new(transport), deadline))
@@ -149,6 +176,7 @@ impl FidoManager {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -157,22 +185,53 @@ mod tests {
     const ITEMS: usize = 3;
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
     const POLL: Duration = Duration::from_millis(1);
+    const SHORT_DEADLINE: Duration = Duration::from_millis(200);
+    const HANG: Duration = Duration::from_secs(5);
 
     #[test]
     fn security_keys_are_opened_at_the_same_time() {
-        let running = AtomicUsize::new(0);
-        let opened = open_in_parallel((0..ITEMS).collect(), |item| {
-            running.fetch_add(1, Ordering::SeqCst);
-            let started = Instant::now();
-            while running.load(Ordering::SeqCst) < ITEMS {
-                if started.elapsed() > WAIT_LIMIT {
-                    return None;
+        let running = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&running);
+        let opened = open_in_parallel(
+            (0..ITEMS).collect(),
+            Instant::now() + WAIT_LIMIT,
+            move |item| {
+                let running = &counter;
+                running.fetch_add(1, Ordering::SeqCst);
+                let started = Instant::now();
+                while running.load(Ordering::SeqCst) < ITEMS {
+                    if started.elapsed() > WAIT_LIMIT {
+                        return None;
+                    }
+                    std::thread::sleep(POLL);
                 }
-                std::thread::sleep(POLL);
-            }
-            (item != 1).then_some(item * 10)
-        });
+                (item != 1).then_some(item * 10)
+            },
+        );
         assert_eq!(opened, vec![0, 20]);
+        assert_eq!(running.load(Ordering::SeqCst), ITEMS);
+    }
+
+    #[test]
+    fn a_security_key_that_does_not_answer_is_left_behind() {
+        let started = Instant::now();
+        let opened = open_in_parallel(vec![0, 1, 2], started + SHORT_DEADLINE, |item| {
+            if item == 1 {
+                std::thread::sleep(HANG);
+            }
+            Some(item)
+        });
+        assert_eq!(opened, vec![0, 2]);
+        assert!(started.elapsed() < HANG);
+    }
+
+    #[test]
+    fn a_panic_while_opening_drops_only_that_security_key() {
+        let opened = open_in_parallel(vec![0, 1], Instant::now() + WAIT_LIMIT, |item| {
+            assert_ne!(item, 1);
+            Some(item)
+        });
+        assert_eq!(opened, vec![0]);
     }
 
     #[test]
