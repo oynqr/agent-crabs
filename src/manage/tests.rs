@@ -113,3 +113,18 @@ fn keygen_requests_and_replies_are_decoded() {
     assert_eq!(decode_made(&encoded).unwrap(), made);
     assert!(decode_made(&[&encoded[..], &[0]].concat()).is_err());
 }
+
+#[test]
+fn import_requests_carry_the_private_key_last() {
+    let request = KeygenRequest {
+        comment: String::new(),
+        minimum_devices: 1,
+        user_verification: false,
+    };
+    let encoded = encode_import(&request, "-----BEGIN KEY-----");
+    let (decoded, private_key) = decode_import(&encoded).unwrap();
+    assert_eq!(decoded, request);
+    assert_eq!(private_key, "-----BEGIN KEY-----");
+    assert!(decode_import(&encoded[..encoded.len() - 1]).is_err());
+    assert!(decode_import(&encode_keygen(&request)).is_err());
+}

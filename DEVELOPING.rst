@@ -193,6 +193,17 @@ Before it writes the key file, it takes the lock and makes sure that the salt
 secret did not change. The name of the key file is the SHA-256 fingerprint of
 the public key in hexadecimal.
 
+The ``import`` request uses the same steps with the seed of a plaintext
+private key file. The daemon reads that file only from the request buffer,
+which it clears after the request. The ``enroll`` request first decrypts the
+data key with a security key that the key uses now. Then it makes a credential
+on the new security key. The ``excludeList`` of that request has the
+credentials of the key. If a credential of the key needs the PIN, the request
+also has a token, because the security key can find such a credential only
+with user verification. Before the daemon writes the changed key file, it
+makes sure that the file did not change. For a declared key, the daemon writes
+the file to ``exports`` and the user replaces the declared key file.
+
 After the agent makes the wraps, it decrypts the key with each wrap. If a
 wrap does not need the PIN, the agent also makes sure that the security key
 finds the credential without user verification. A ``keygen`` request uses the

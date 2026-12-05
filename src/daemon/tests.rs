@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
-use super::enroll::{CreateRequest, Created};
+use super::enroll::{AddRequest, Added, CreateRequest, Created};
 use super::first_path;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
@@ -40,9 +40,11 @@ use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
 use crate::manage::{
-    self, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
-    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, SaltOrigin,
+    self, ENROLL_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome,
+    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    SaltOrigin,
 };
+use crate::openssh_key::{self, PrivateKey};
 use crate::prompt::{BrokerRegistry, Purpose};
 use crate::requester::ProcessStat;
 use crate::sshsig::{self, HashAlgorithm};
@@ -1800,6 +1802,8 @@ struct CreatingSigner {
     daemon: std::sync::OnceLock<std::sync::Weak<Daemon>>,
     change_salt: bool,
     lock_agent: std::sync::atomic::AtomicBool,
+    change_file: std::sync::atomic::AtomicBool,
+    added: AtomicUsize,
     created: AtomicUsize,
 }
 
@@ -1818,17 +1822,7 @@ impl Signer for Arc<CreatingSigner> {
                 .unwrap();
             management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
         }
-        if self.lock_agent.load(Ordering::SeqCst) {
-            let daemon = self
-                .daemon
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .unwrap();
-            assert_eq!(
-                &daemon.dispatch(&passphrase_message(LOCK, LOCK_PASSPHRASE), own_peer(), None)[..],
-                &SUCCESS_REPLY[..]
-            );
-        }
+        self.lock_if_asked();
         let new = NewKeyFile::new(&request.salt_secret).unwrap();
         let pending = new.prepare_wrap(&request.salt_secret).unwrap();
         let credential = Credential {
@@ -1852,6 +1846,60 @@ impl Signer for Arc<CreatingSigner> {
         Ok(Created {
             file,
             skipped: vec![SKIPPED_DEVICE.into()],
+        })
+    }
+
+    fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+        self.add_wrap(request)
+    }
+}
+
+impl CreatingSigner {
+    fn lock_if_asked(&self) {
+        if self.lock_agent.load(Ordering::SeqCst) {
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            assert_eq!(
+                &daemon.dispatch(&passphrase_message(LOCK, LOCK_PASSPHRASE), own_peer(), None)[..],
+                &SUCCESS_REPLY[..]
+            );
+        }
+    }
+
+    fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+        self.added.fetch_add(1, Ordering::SeqCst);
+        let StoredKey::Composite(stored) = &request.key.stored else {
+            return Err("the key is not encrypted".into());
+        };
+        let mut file = (**stored).clone();
+        if self.change_file.load(Ordering::SeqCst) {
+            fs::write(&request.key.path, CHANGED_KEY_TEXT).unwrap();
+        }
+        self.lock_if_asked();
+        let dek = file
+            .unwrap_dek(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+            .unwrap();
+        let pending = file.prepare_wrap(&request.salt_secret).unwrap();
+        let credential = Credential {
+            rp_id: RP_ID.into(),
+            credential_id: vec![4; 64].into(),
+            flags: WrapFlags::new(false, false),
+            aaguid: [2; 16],
+            label: SECOND_DEVICE.into(),
+        };
+        file.add_wrap(
+            &dek,
+            credential,
+            pending,
+            &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT),
+        )
+        .unwrap();
+        Ok(Added {
+            file,
+            label: SECOND_DEVICE.into(),
         })
     }
 }
@@ -2030,6 +2078,91 @@ fn unreadable_or_exported_keys_stop_a_new_salt_secret_at_the_start() {
     assert!(readable || found);
 }
 
+fn import_request(comment: &str, private_key: &str) -> Vec<u8> {
+    manage::encode_import(
+        &manage::KeygenRequest {
+            comment: comment.into(),
+            minimum_devices: 1,
+            user_verification: false,
+        },
+        private_key,
+    )
+    .to_vec()
+}
+
+#[test]
+fn import_encrypts_a_plaintext_key_one_time() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    let expected = openssh_key::parse(PLAINTEXT_KEY).unwrap();
+    let PrivateKey::MlDsa44Ed25519(expected_seed) = &expected.private_key else {
+        panic!("the test key is not a composite key");
+    };
+    let made = manage::decode_made(
+        &management_call(
+            &daemon,
+            own_peer(),
+            IMPORT_EXTENSION,
+            &import_request("", PLAINTEXT_KEY),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (public_key, comment) = PublicKey::from_openssh_line(&made.line).unwrap();
+    assert_eq!(public_key.to_blob(), expected.public_key.to_blob());
+    assert_eq!(comment, expected.comment);
+    let path = directory
+        .path("state/keys")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    let file = KeyFile::from_armored(&fs::read_to_string(&path).unwrap()).unwrap();
+    let seed = file
+        .decrypt(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+        .unwrap();
+    assert_eq!(seed.as_bytes(), expected_seed.as_bytes());
+    let again = management_call(
+        &daemon,
+        own_peer(),
+        IMPORT_EXTENSION,
+        &import_request("other", PLAINTEXT_KEY),
+    )
+    .unwrap_err();
+    assert!(again.contains("already"), "{again}");
+    let sk = management_call(
+        &daemon,
+        own_peer(),
+        IMPORT_EXTENSION,
+        &import_request("", SK_KEY),
+    )
+    .unwrap_err();
+    assert!(sk.contains("ssh-mldsa44-ed25519"), "{sk}");
+    let broken = management_call(
+        &daemon,
+        own_peer(),
+        IMPORT_EXTENSION,
+        &import_request("", "not a key"),
+    )
+    .unwrap_err();
+    assert!(broken.contains("not usable"), "{broken}");
+    assert_eq!(signer.created.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn imported_keys_take_the_given_comment() {
+    let directory = Directory::new();
+    let (daemon, _) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    let made = manage::decode_made(
+        &management_call(
+            &daemon,
+            own_peer(),
+            IMPORT_EXTENSION,
+            &import_request("renamed", PLAINTEXT_KEY),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(made.line.ends_with(" renamed"), "{}", made.line);
+}
+
 #[test]
 fn keygen_does_not_save_a_key_when_the_agent_is_locked_meanwhile() {
     let directory = Directory::new();
@@ -2048,4 +2181,181 @@ fn keygen_does_not_save_a_key_when_the_agent_is_locked_meanwhile() {
         !fs::read_dir(directory.path("state/keys"))
             .is_ok_and(|mut entries| entries.next().is_some())
     );
+}
+
+const SECOND_DEVICE: &str = "Second Key";
+const SECOND_DEVICE_OUTPUT: [u8; SECRET_LENGTH] = [0x45; SECRET_LENGTH];
+const CHANGED_KEY_TEXT: &str = "changed";
+
+struct Enrolling {
+    daemon: Arc<Daemon>,
+    signer: Arc<CreatingSigner>,
+    original: KeyFile,
+    path: PathBuf,
+    fingerprint: String,
+}
+
+fn enrolling_daemon(directory: &Directory, declared: bool) -> Enrolling {
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let state = directory.subdirectory("state");
+    let credentials = directory.subdirectory("credentials");
+    let original = key_file(&salt_secret, 1, "enrolled");
+    let public_key = PublicKey::MlDsa44Ed25519(original.public_key().clone());
+    let path = if declared {
+        write_key(&credentials, "key-0", &original);
+        credentials.join("key-0")
+    } else {
+        let key_directory = directory.subdirectory("state/keys");
+        let name = keys::key_file_name(&public_key.fingerprint());
+        write_key(&key_directory, &name, &original);
+        key_directory.join(name)
+    };
+    let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_secret.id()));
+    let signer = Arc::new(CreatingSigner::default());
+    let daemon = Daemon::new(
+        current_uid(),
+        store,
+        BrokerRegistry::new(),
+        Box::new(Arc::clone(&signer)),
+    );
+    assert!(daemon.set_management(Management::new(
+        state,
+        Some(credentials),
+        Arc::new(SaltCell::new(Some(salt_secret))),
+        SaltOrigin::Stored,
+        problems,
+    )));
+    signer.daemon.set(Arc::downgrade(&daemon)).unwrap();
+    Enrolling {
+        daemon,
+        signer,
+        original,
+        path,
+        fingerprint: public_key.fingerprint().to_string(),
+    }
+}
+
+fn enroll_request(fingerprint: &str) -> Vec<u8> {
+    manage::encode_enroll(&manage::EnrollRequest {
+        fingerprint: fingerprint.into(),
+        user_verification: false,
+    })
+}
+
+fn read_key_file(path: &Path) -> KeyFile {
+    KeyFile::from_armored(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn enroll_adds_a_security_key_to_a_key_in_the_state() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let made = manage::decode_made(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            ENROLL_EXTENSION,
+            &enroll_request(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(made.notes[0].contains(SECOND_DEVICE), "{:?}", made.notes);
+    let file = read_key_file(&enrolling.path);
+    assert_eq!(file.wraps().len(), 2);
+    file.decrypt(1, &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT))
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&enrolling.path).unwrap().mode() & MODE_BITS,
+        PRIVATE_FILE_MODE
+    );
+    let list = manage::decode_list(
+        &management_call(&enrolling.daemon, own_peer(), LIST_EXTENSION, &[]).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        list.keys
+            .iter()
+            .any(|key| key.labels.iter().any(|label| label == SECOND_DEVICE)),
+        "{list:?}"
+    );
+    let unknown = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request("SHA256:unknown"),
+    )
+    .unwrap_err();
+    assert!(unknown.contains("no encrypted key"), "{unknown}");
+    assert_eq!(enrolling.signer.added.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn enroll_writes_a_declared_key_to_the_exports() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, true);
+    let made = manage::decode_made(
+        &management_call(
+            &enrolling.daemon,
+            own_peer(),
+            ENROLL_EXTENSION,
+            &enroll_request(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        made.notes.iter().any(|note| note.contains("exports")),
+        "{:?}",
+        made.notes
+    );
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+    let public_key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let export = directory
+        .path("state/exports")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    assert_eq!(read_key_file(&export).wraps().len(), 2);
+    let again = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(again.contains("exists"), "{again}");
+}
+
+#[test]
+fn enroll_does_not_replace_a_changed_key_file() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.change_file.store(true, Ordering::SeqCst);
+    let error = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&enrolling.path).unwrap(),
+        CHANGED_KEY_TEXT
+    );
+}
+
+#[test]
+fn enroll_does_not_change_the_key_file_when_the_agent_is_locked_meanwhile() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.lock_agent.store(true, Ordering::SeqCst);
+    let error = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(error.contains("locked"), "{error}");
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
 }

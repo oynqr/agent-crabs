@@ -141,6 +141,30 @@ Commands
   secret has no backup, the command shows a note. Then export the salt secret
   as root and keep the text in a safe location.
 
+``agent-crabs import <path>``
+  Encrypt an ssh-mldsa44-ed25519 private key file of OpenSSH in the agent.
+  Each usable connected security key can decrypt the key. The file must not
+  have a passphrase. Use this command for keys that ``ssh-keygen`` made. The
+  command accepts the same options as ``agent-crabs keygen``. The default
+  comment is the comment in the file. With ``--allowed-signers``, also give
+  ``--comment``. After the import, remove the private key file.
+
+``agent-crabs enroll <key>``
+  Add a connected security key to a key of the agent. Give the fingerprint of
+  the key. The list command shows it. First, touch a security key that the key
+  uses now. Then touch the new security key two times. If the configuration
+  declares the key, the agent writes the changed key file to the ``exports``
+  directory in its state directory. Then replace the declared key file with
+  that file.
+
+  ``--user-verification``
+    Ask for the PIN or the fingerprint at each use of the key with the new
+    security key.
+
+  ``--socket <path>``
+    Use the agent socket at this path. The default is the value of
+    ``SSH_AUTH_SOCK``.
+
 ``agent-crabs forget``
   Remove the tickets of this terminal from the agent.
 
@@ -152,7 +176,8 @@ Commands
     ``SSH_AUTH_SOCK``.
 
 ``agent-crabs list``
-  Show the keys of the agent and the security keys that can decrypt each key.
+  Show the keys of the agent, their fingerprints and the security keys that can
+  decrypt each key.
   The command also shows the key files that the agent cannot use.
 
   ``--socket <path>``

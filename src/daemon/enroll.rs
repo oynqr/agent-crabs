@@ -5,9 +5,10 @@ use std::time::Instant;
 use zeroize::Zeroizing;
 
 use super::fido::Candidate;
+use super::keys::{LoadedKey, StoredKey};
 use super::log;
 use super::peer::Peer;
-use super::signer::{FidoSigner, Interaction, SignError};
+use super::signer::{FidoSigner, Interaction, Job, SignError, can_verify_user};
 use crate::composite::{self, CompositeSeed};
 use crate::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
@@ -19,11 +20,11 @@ use crate::ctap::pin::{
     PinProtocol, PinToken,
 };
 use crate::ctap::select::{self, UvPlan};
-use crate::ctap::{CtapError, NoObserver};
+use crate::ctap::{CtapError, Info, NoObserver};
 use crate::key::PublicKey;
 use crate::keyfile::{
-    Credential, HmacSecretOutput, KeyFile, MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, NewKeyFile,
-    PendingWrap, RP_ID, SaltSecret, WrapFlags, is_hidden,
+    Credential, HmacSecretOutput, KeyFile, KeyFileError, MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS,
+    NewKeyFile, PendingWrap, RP_ID, SaltSecret, WrapFlags, is_hidden,
 };
 use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
@@ -35,6 +36,7 @@ pub const NO_PROMPT_BROKER: &str =
 const CREDENTIAL_USER_NAME: &str = "agent-crabs";
 const UNNAMED_LABEL: &str = "security key";
 const MAKE_OPERATION: &str = "make a new key";
+const ADD_OPERATION: &str = "add a security key to the key";
 
 pub struct CreateRequest<'a> {
     pub comment: &'a str,
@@ -136,7 +138,14 @@ impl Enrolment {
                 ),
             };
             let pending = new.prepare_wrap(&self.salt_secret)?;
-            wraps.push(self.enroll(&mut candidate, pending, &[])?);
+            wraps.push(enroll_device(
+                &self.interaction,
+                self.user_verification,
+                false,
+                &mut candidate,
+                pending,
+                &[],
+            )?);
         }
         let outputs: Vec<HmacSecretOutput> =
             wraps.iter().map(|(_, _, output)| output.clone()).collect();
@@ -146,147 +155,149 @@ impl Enrolment {
         }
         Ok(Created { file, skipped })
     }
+}
 
-    fn assertion_verification(
-        &self,
-        candidate: &mut Candidate,
-        plan: UvPlan,
-        uv_required: bool,
-        pin: Option<&[u8]>,
-    ) -> Result<AssertionVerification, SignError> {
-        let deadline = self.interaction.deadline;
-        let protocol = match plan {
-            UvPlan::Pin(protocol) => protocol,
-            UvPlan::Presence | UvPlan::BuiltIn => {
-                PinProtocol::preferred(&candidate.info.pin_protocols).unwrap_or(PinProtocol::One)
-            }
-        };
-        let agreement = pin::key_agreement(&mut candidate.device, protocol, deadline)?;
-        let token = match (uv_required, plan, pin) {
-            (true, UvPlan::Pin(_), Some(pin)) => Some(pin::pin_token_for(
-                &mut candidate.device,
-                &candidate.info,
-                &agreement,
-                pin,
-                Permissions {
-                    permissions: PERMISSION_GET_ASSERTION,
-                    rp_id: RP_ID,
-                },
-                deadline,
-            )?),
-            _ => None,
-        };
-        Ok(AssertionVerification {
-            agreement,
-            token,
-            built_in: uv_required && plan == UvPlan::BuiltIn,
-        })
-    }
-
-    fn enroll(
-        &self,
-        candidate: &mut Candidate,
-        pending: PendingWrap,
-        exclude: &[&[u8]],
-    ) -> Result<(Credential, PendingWrap, HmacSecretOutput), SignError> {
-        let interaction = &self.interaction;
-        let uv_required = select::enrollment_uv_required(&candidate.info, self.user_verification);
-        let plan = select::enrollment_plan(&candidate.info, self.user_verification)?;
-        let verified = match plan {
-            UvPlan::Pin(protocol) => Some(interaction.verify_with_pin(
-                candidate,
-                protocol,
-                Permissions {
-                    permissions: PERMISSION_MAKE_CREDENTIAL | PERMISSION_GET_ASSERTION,
-                    rp_id: RP_ID,
-                },
-            )?),
-            UvPlan::Presence | UvPlan::BuiltIn => None,
-        };
-        let creation = match (plan, &verified) {
-            (UvPlan::Pin(_), Some(verified)) => Verification::Token(&verified.token),
-            (UvPlan::BuiltIn, _) => Verification::BuiltIn,
-            _ => Verification::Presence,
-        };
-        let cred_protect = candidate.info.credential_protect.then_some(if uv_required {
-            CRED_PROTECT_UV_REQUIRED
-        } else {
-            CRED_PROTECT_UV_OPTIONAL_WITH_LIST
-        });
-        let request = MakeCredential {
-            rp_id: RP_ID,
-            user_name: CREDENTIAL_USER_NAME,
-            exclude,
-            cred_protect,
-            verification: creation,
-            hmac_secret_mc: None,
-        };
-        let mut touch = interaction.open_prompt(PromptKind::Touch)?;
-        let mut observer = interaction.observer(Some(&mut touch));
-        let created = match credential::make_credential(
-            &mut candidate.device,
-            &request,
-            interaction.soon(interaction.config.touch_timeout),
-            &mut observer,
-        ) {
-            Ok(created) => created,
-            Err(_) if observer.stopped => return Err(SignError::Declined),
-            Err(CtapError::Status(STATUS_CREDENTIAL_EXCLUDED)) => return Err(SignError::Excluded),
-            Err(error) => return Err(error.into()),
-        };
-        drop(touch);
-        if creation.verifies_user() && !created.user_verified {
-            return Err(SignError::NotVerified);
+fn assertion_verification(
+    interaction: &Interaction,
+    candidate: &mut Candidate,
+    plan: UvPlan,
+    uv_required: bool,
+    pin: Option<&[u8]>,
+) -> Result<AssertionVerification, SignError> {
+    let deadline = interaction.deadline;
+    let protocol = match plan {
+        UvPlan::Pin(protocol) => protocol,
+        UvPlan::Presence | UvPlan::BuiltIn => {
+            PinProtocol::preferred(&candidate.info.pin_protocols).unwrap_or(PinProtocol::One)
         }
-        let pin: Option<Zeroizing<Vec<u8>>> = verified.map(|verified| verified.pin);
-        let assertion = self.assertion_verification(
+    };
+    let agreement = pin::key_agreement(&mut candidate.device, protocol, deadline)?;
+    let token = match (uv_required, plan, pin) {
+        (true, UvPlan::Pin(_), Some(pin)) => Some(pin::pin_token_for(
+            &mut candidate.device,
+            &candidate.info,
+            &agreement,
+            pin,
+            Permissions {
+                permissions: PERMISSION_GET_ASSERTION,
+                rp_id: RP_ID,
+            },
+            deadline,
+        )?),
+        _ => None,
+    };
+    Ok(AssertionVerification {
+        agreement,
+        token,
+        built_in: uv_required && plan == UvPlan::BuiltIn,
+    })
+}
+
+fn enroll_device(
+    interaction: &Interaction,
+    user_verification: bool,
+    force_verification: bool,
+    candidate: &mut Candidate,
+    pending: PendingWrap,
+    exclude: &[&[u8]],
+) -> Result<(Credential, PendingWrap, HmacSecretOutput), SignError> {
+    let uv_required = select::enrollment_uv_required(&candidate.info, user_verification);
+    let plan = select::enrollment_plan(&candidate.info, user_verification || force_verification)?;
+    let verified = match plan {
+        UvPlan::Pin(protocol) => Some(interaction.verify_with_pin(
             candidate,
-            plan,
-            uv_required,
-            pin.as_deref().map(|pin| &pin[..]),
-        )?;
-        drop(pin);
-        let verification = assertion.verification();
-        let request = GetAssertion {
-            rp_id: RP_ID,
-            credential_id: &created.credential_id,
-            client_data_hash: None,
-            user_presence: true,
-            verification,
-            hmac_secret: Some((&assertion.agreement, pending.salt.as_bytes())),
-        };
-        let mut touch = interaction.open_prompt(PromptKind::Touch)?;
-        let mut observer = interaction.observer(Some(&mut touch));
-        let answer = match credential::get_assertion(
-            &mut candidate.device,
-            &request,
-            interaction.soon(interaction.config.touch_timeout),
-            &mut observer,
-        ) {
-            Ok(answer) => answer,
-            Err(_) if observer.stopped => return Err(SignError::Declined),
-            Err(error) => return Err(error.into()),
-        };
-        if !answer.user_present() {
-            return Err(SignError::NotPresent);
-        }
-        if verification.verifies_user() && !answer.user_verified() {
-            return Err(SignError::NotVerified);
-        }
-        let output = answer.hmac_secret_output.ok_or(SignError::NoHmacSecret)?;
-        let cred_protect_pin = cred_protect == Some(CRED_PROTECT_UV_REQUIRED);
-        if !cred_protect_pin {
-            find_without_verification(interaction, candidate, &created.credential_id)?;
-        }
-        let credential = Credential {
-            rp_id: RP_ID.into(),
-            credential_id: created.credential_id.into(),
-            flags: WrapFlags::new(uv_required, cred_protect_pin),
-            aaguid: created.aaguid,
-            label: label(&candidate.label).into(),
-        };
-        Ok((credential, pending, HmacSecretOutput::from_bytes(&output)))
+            protocol,
+            Permissions {
+                permissions: PERMISSION_MAKE_CREDENTIAL | PERMISSION_GET_ASSERTION,
+                rp_id: RP_ID,
+            },
+        )?),
+        UvPlan::Presence | UvPlan::BuiltIn => None,
+    };
+    let creation = match (plan, &verified) {
+        (UvPlan::Pin(_), Some(verified)) => Verification::Token(&verified.token),
+        (UvPlan::BuiltIn, _) => Verification::BuiltIn,
+        _ => Verification::Presence,
+    };
+    let cred_protect = candidate.info.credential_protect.then_some(if uv_required {
+        CRED_PROTECT_UV_REQUIRED
+    } else {
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST
+    });
+    let request = MakeCredential {
+        rp_id: RP_ID,
+        user_name: CREDENTIAL_USER_NAME,
+        exclude,
+        cred_protect,
+        verification: creation,
+        hmac_secret_mc: None,
+    };
+    let mut touch = interaction.open_prompt(PromptKind::Touch)?;
+    let mut observer = interaction.observer(Some(&mut touch));
+    let created = match credential::make_credential(
+        &mut candidate.device,
+        &request,
+        interaction.soon(interaction.config.touch_timeout),
+        &mut observer,
+    ) {
+        Ok(created) => created,
+        Err(_) if observer.stopped => return Err(SignError::Declined),
+        Err(CtapError::Status(STATUS_CREDENTIAL_EXCLUDED)) => return Err(SignError::Excluded),
+        Err(error) => return Err(error.into()),
+    };
+    drop(touch);
+    if creation.verifies_user() && !created.user_verified {
+        return Err(SignError::NotVerified);
     }
+    let pin: Option<Zeroizing<Vec<u8>>> = verified.map(|verified| verified.pin);
+    let assertion = assertion_verification(
+        interaction,
+        candidate,
+        plan,
+        uv_required,
+        pin.as_deref().map(|pin| &pin[..]),
+    )?;
+    drop(pin);
+    let verification = assertion.verification();
+    let request = GetAssertion {
+        rp_id: RP_ID,
+        credential_id: &created.credential_id,
+        client_data_hash: None,
+        user_presence: true,
+        verification,
+        hmac_secret: Some((&assertion.agreement, pending.salt.as_bytes())),
+    };
+    let mut touch = interaction.open_prompt(PromptKind::Touch)?;
+    let mut observer = interaction.observer(Some(&mut touch));
+    let answer = match credential::get_assertion(
+        &mut candidate.device,
+        &request,
+        interaction.soon(interaction.config.touch_timeout),
+        &mut observer,
+    ) {
+        Ok(answer) => answer,
+        Err(_) if observer.stopped => return Err(SignError::Declined),
+        Err(error) => return Err(error.into()),
+    };
+    if !answer.user_present() {
+        return Err(SignError::NotPresent);
+    }
+    if verification.verifies_user() && !answer.user_verified() {
+        return Err(SignError::NotVerified);
+    }
+    let output = answer.hmac_secret_output.ok_or(SignError::NoHmacSecret)?;
+    let cred_protect_pin = cred_protect == Some(CRED_PROTECT_UV_REQUIRED);
+    if !cred_protect_pin {
+        find_without_verification(interaction, candidate, &created.credential_id)?;
+    }
+    let credential = Credential {
+        rp_id: RP_ID.into(),
+        credential_id: created.credential_id.into(),
+        flags: WrapFlags::new(uv_required, cred_protect_pin),
+        aaguid: created.aaguid,
+        label: label(&candidate.label).into(),
+    };
+    Ok((credential, pending, HmacSecretOutput::from_bytes(&output)))
 }
 
 fn find_without_verification(
@@ -361,6 +372,204 @@ pub fn create(
         Some(Err(error)) => {
             log::warning(format_args!(
                 "did not make a key for process {pid}: {error}"
+            ));
+            Err(error.to_string())
+        }
+        None => Err("the security key operation did not end in time".into()),
+    }
+}
+
+pub struct AddRequest<'a> {
+    pub key: Arc<LoadedKey>,
+    pub user_verification: bool,
+    pub salt_secret: Arc<SaltSecret>,
+    pub peer: Peer,
+    pub client: Option<BorrowedFd<'a>>,
+}
+
+#[derive(Debug)]
+pub struct Added {
+    pub file: KeyFile,
+    pub label: String,
+}
+
+fn probe_ids(file: &KeyFile) -> Vec<&[u8]> {
+    file.wraps()
+        .iter()
+        .filter(|wrap| !wrap.credential.flags.cred_protect_pin())
+        .map(|wrap| &*wrap.credential.credential_id)
+        .collect()
+}
+
+fn exclude_ids<'a>(file: &'a KeyFile, info: &Info) -> Vec<&'a [u8]> {
+    let fits = |id: &&[u8]| {
+        info.maximum_credential_id_length
+            .is_none_or(|maximum| u64::try_from(id.len()).is_ok_and(|length| length <= maximum))
+    };
+    let (mut ids, probed): (Vec<&[u8]>, Vec<&[u8]>) = file
+        .wraps()
+        .iter()
+        .map(|wrap| &*wrap.credential.credential_id)
+        .filter(fits)
+        .partition(|id| {
+            file.wraps().iter().any(|wrap| {
+                *wrap.credential.credential_id == **id && wrap.credential.flags.cred_protect_pin()
+            })
+        });
+    ids.extend(probed);
+    if let Some(maximum) = info
+        .maximum_credential_count
+        .and_then(|maximum| usize::try_from(maximum).ok())
+    {
+        ids.truncate(maximum.max(1));
+    }
+    ids
+}
+
+struct Addition {
+    job: Job,
+    user_verification: bool,
+    salt_secret: Arc<SaltSecret>,
+}
+
+impl Addition {
+    fn new_devices(&self, file: &KeyFile) -> Vec<Candidate> {
+        let interaction: &Interaction = &self.job;
+        let deadline = interaction.soon(interaction.config.probe_timeout);
+        let ids = probe_ids(file);
+        interaction
+            .source
+            .open(deadline)
+            .into_iter()
+            .filter(|candidate| candidate.info.supports_hmac_secret())
+            .filter_map(|mut candidate| {
+                if ids.is_empty() {
+                    return Some(candidate);
+                }
+                match select::find_credential(
+                    &mut candidate.device,
+                    &candidate.info,
+                    RP_ID,
+                    &ids,
+                    deadline,
+                    &mut NoObserver,
+                ) {
+                    Ok(None) => Some(candidate),
+                    Ok(Some(_)) => None,
+                    Err(error) => {
+                        log::info(format_args!(
+                            "the security key {} was not searched: {error}",
+                            candidate.label
+                        ));
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn run(mut self) -> Result<Added, SignError> {
+        if self.job.client_gone() {
+            return Err(SignError::Declined);
+        }
+        let StoredKey::Composite(stored) = &self.job.key().stored else {
+            return Err(SignError::NotEncrypted);
+        };
+        let mut file = (**stored).clone();
+        if file.wraps().len() >= MAXIMUM_WRAPS {
+            return Err(SignError::KeyFile(KeyFileError::TooManyWraps));
+        }
+        if self.new_devices(&file).is_empty() {
+            return Err(SignError::NoNewDevice);
+        }
+        self.job.set_operation(format!(
+            "{ADD_OPERATION}: touch a security key that the key uses now"
+        ));
+        let (index, output) = self.job.unlock_any(&file)?;
+        let dek = file.unwrap_dek(index, &output)?;
+        drop(output);
+        self.job
+            .set_operation(format!("{ADD_OPERATION}: touch the new security key"));
+        let candidates = self.new_devices(&file);
+        if candidates.is_empty() {
+            return Err(SignError::NoNewDevice);
+        }
+        let mut candidate = self.job.choose(candidates)?;
+        let force = can_verify_user(&candidate)
+            && file
+                .wraps()
+                .iter()
+                .any(|wrap| wrap.credential.flags.cred_protect_pin());
+        let pending = file.prepare_wrap(&self.salt_secret)?;
+        let (credential, pending, output) = {
+            let exclude = exclude_ids(&file, &candidate.info);
+            enroll_device(
+                &self.job,
+                self.user_verification,
+                force,
+                &mut candidate,
+                pending,
+                &exclude,
+            )?
+        };
+        let label = credential.label.to_string();
+        file.add_wrap(&dek, credential, pending, &output)?;
+        file.decrypt(file.wraps().len() - 1, &output)?;
+        Ok(Added { file, label })
+    }
+}
+
+pub fn add(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added, String> {
+    if !signer.is_registered() {
+        return Err(NO_PROMPT_BROKER.into());
+    }
+    let config = signer.config();
+    let Some(deadline) = (3 * config.probe_timeout + 2 * config.pin_timeout)
+        .checked_add(4 * config.touch_timeout)
+        .and_then(|steps| steps.checked_add(config.device_wait))
+        .and_then(|duration| Instant::now().checked_add(duration))
+    else {
+        return Err("the configured timeouts are too long".into());
+    };
+    let fingerprint = request.key.public_key.fingerprint();
+    let (requester, requester_pidfd) =
+        Requester::describe_with_pidfd(request.peer.pid, request.peer.uid, request.client);
+    let template = Prompt {
+        id: 0,
+        kind: PromptKind::Touch,
+        key: KeyDescription {
+            comment: request.key.comment.clone(),
+            fingerprint: fingerprint.to_string(),
+            algorithm: request.key.public_key.algorithm().into(),
+        },
+        requester,
+        purpose: Purpose::Management {
+            operation: ADD_OPERATION.into(),
+        },
+        forwarded_via: Vec::new(),
+    };
+    let interaction = signer.interaction(template, requester_pidfd, request.client, deadline);
+    let job = Addition {
+        job: Job::for_key(
+            interaction,
+            Some(Arc::clone(&request.salt_secret)),
+            Arc::clone(&request.key),
+        ),
+        user_verification: request.user_verification,
+        salt_secret: Arc::clone(&request.salt_secret),
+    };
+    let pid = request.peer.pid;
+    match signer.run(deadline, move || job.run()) {
+        Some(Ok(added)) => {
+            log::notice(format_args!(
+                "added the security key {} to the key {fingerprint} for process {pid}",
+                added.label
+            ));
+            Ok(added)
+        }
+        Some(Err(error)) => {
+            log::warning(format_args!(
+                "did not add a security key to {fingerprint} for process {pid}: {error}"
             ));
             Err(error.to_string())
         }

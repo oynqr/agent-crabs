@@ -162,3 +162,81 @@ fn labels_are_printable_and_short() {
     let long = "x".repeat(MAXIMUM_LABEL_LENGTH + 10);
     assert_eq!(label(&long).len(), MAXIMUM_LABEL_LENGTH);
 }
+
+fn add_request(key: &Arc<LoadedKey>) -> AddRequest<'static> {
+    AddRequest {
+        key: Arc::clone(key),
+        user_verification: false,
+        salt_secret: Arc::new(SaltSecret::from_bytes(&SALT)),
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+        client: None,
+    }
+}
+
+#[test]
+fn a_new_security_key_can_decrypt_an_existing_key() {
+    let first = soft(Config::default());
+    let second = soft(Config::default());
+    let old = setup(vec![first.clone()]);
+    let _old_broker = connect(&old.registry, silent());
+    let created = old.signer.create(&request(1, false), seed()).unwrap();
+    let key = loaded(created.file);
+    let both = setup(vec![first, second.clone()]);
+    let broker = connect(&both.registry, silent());
+    let added = both.signer.add(&add_request(&key)).unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(added.label, "soft 1");
+    let labels: Vec<&str> = added
+        .file
+        .wraps()
+        .iter()
+        .map(|wrap| &*wrap.credential.label)
+        .collect();
+    assert_eq!(labels, ["soft 0", "soft 1"]);
+    assert_eq!(count(&prompt_kinds(&broker), "Touch"), 3);
+    let new_key = loaded(added.file);
+    let only = setup(vec![second]);
+    let _broker = connect(&only.registry, silent());
+    let blob = sign(&only.signer, &new_key).unwrap();
+    new_key.public_key.verify(MESSAGE, &blob).unwrap();
+}
+
+#[test]
+fn a_security_key_that_the_key_uses_is_not_added_again() {
+    let first = soft(Config::default());
+    let single = setup(vec![first]);
+    let broker = connect(&single.registry, silent());
+    let created = single.signer.create(&request(1, false), seed()).unwrap();
+    let key = loaded(created.file);
+    std::thread::sleep(PROMPT_SETTLE);
+    let before = prompt_kinds(&broker).len();
+    let error = single.signer.add(&add_request(&key)).unwrap_err();
+    assert_eq!(error, SignError::NoNewDevice.to_string());
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(prompt_kinds(&broker).len(), before);
+}
+
+#[test]
+fn a_pin_protected_key_asks_for_the_pin_to_exclude_its_credentials() {
+    let first = with_pin(Config::default());
+    let second = soft(Config::default());
+    let old = setup(vec![first.clone()]);
+    let _old_broker = connect(&old.registry, pin_responder());
+    let created = old.signer.create(&request(1, true), seed()).unwrap();
+    assert!(created.file.wraps()[0].credential.flags.cred_protect_pin());
+    let key = loaded(created.file);
+    let only_first = setup(vec![first]);
+    let _broker = connect(&only_first.registry, pin_responder());
+    let error = only_first.signer.add(&add_request(&key)).unwrap_err();
+    assert_eq!(error, SignError::Excluded.to_string());
+    let only_second = setup(vec![second.clone()]);
+    let _broker = connect(&only_second.registry, silent());
+    assert_eq!(
+        only_second.signer.add(&add_request(&key)).unwrap_err(),
+        SignError::NoDevice.to_string()
+    );
+}

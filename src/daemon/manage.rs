@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
 use zeroize::Zeroizing;
 
-use super::enroll::{CreateRequest, label};
+use super::enroll::{AddRequest, CreateRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
 use super::keys::{StoredKey, is_ignored, read_bounded};
 use super::lock::AgentLock;
@@ -18,14 +18,21 @@ use super::server::Signer;
 use crate::composite::CompositeSeed;
 use crate::key::PublicKey;
 use crate::keyfile::{self, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
-use crate::manage::{KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status};
+use crate::manage::{
+    EnrollRequest, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
+};
+use crate::openssh_key::{self, PrivateKey};
 use crate::storage::write_atomically;
 
 pub const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export\" and keep the text in a safe location";
+const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 private key";
+const ALREADY_KNOWN: &str = "the agent has this key already";
+const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";
+const KEY_CHANGED: &str = "the key file changed meanwhile; add the security key again";
 const LOCKED_DURING_CREATION: &str =
-    "the agent was locked during the request; the key was not saved";
+    "the agent was locked during the request; the key file was not changed";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
@@ -88,6 +95,27 @@ fn depends_on(path: &Path, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> bool {
         .ok()
         .and_then(|text| KeyFile::from_armored(&text).ok())
         .is_none_or(|file| id.is_none_or(|id| file.salt_secret_id() == id))
+}
+
+pub struct Caller<'a> {
+    pub signer: &'a dyn Signer,
+    pub peer: Peer,
+    pub client: Option<BorrowedFd<'a>>,
+    pub keys: &'a RwLock<KeyStore>,
+    pub lock: &'a AgentLock,
+}
+
+fn private_directory(directory: &Path) -> Result<(), String> {
+    match fs::DirBuilder::new()
+        .mode(PRIVATE_DIRECTORY_MODE)
+        .create(directory)
+    {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(format!(
+            "the directory {} cannot be made: {error}",
+            directory.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn used_devices_note(file: &KeyFile) -> String {
@@ -233,16 +261,49 @@ impl Management {
         Ok("a new salt secret is made; export it and keep a backup".into())
     }
 
-    pub fn keygen(
-        &self,
-        signer: &dyn Signer,
-        request: &KeygenRequest,
-        peer: Peer,
-        client: Option<BorrowedFd<'_>>,
-        keys: &RwLock<KeyStore>,
-        lock: &AgentLock,
-    ) -> Result<Made, String> {
+    pub fn keygen(&self, caller: &Caller<'_>, request: &KeygenRequest) -> Result<Made, String> {
         keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        let seed =
+            CompositeSeed::generate().map_err(|error| format!("no key can be made: {error}"))?;
+        self.make(caller, seed, request)
+    }
+
+    pub fn import(
+        &self,
+        caller: &Caller<'_>,
+        request: &KeygenRequest,
+        private_key: &str,
+    ) -> Result<Made, String> {
+        let parsed = openssh_key::parse(private_key)
+            .map_err(|error| format!("the private key file is not usable: {}", error.0))?;
+        let PrivateKey::MlDsa44Ed25519(seed) = parsed.private_key else {
+            return Err(NOT_COMPOSITE.into());
+        };
+        let request = KeygenRequest {
+            comment: if request.comment.is_empty() {
+                parsed.comment
+            } else {
+                request.comment.clone()
+            },
+            ..request.clone()
+        };
+        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        let blob = parsed.public_key.to_blob();
+        if read_keys(caller.keys)
+            .entries()
+            .any(|(key, _)| key.public_key.to_blob() == blob)
+        {
+            return Err(ALREADY_KNOWN.into());
+        }
+        self.make(caller, seed, &request)
+    }
+
+    fn make(
+        &self,
+        caller: &Caller<'_>,
+        seed: CompositeSeed,
+        request: &KeygenRequest,
+    ) -> Result<Made, String> {
         let secret = self
             .salt
             .current()
@@ -253,16 +314,14 @@ impl Management {
         {
             notes.push(NO_BACKUP_NOTE.to_owned());
         }
-        let seed =
-            CompositeSeed::generate().map_err(|error| format!("no key can be made: {error}"))?;
-        let created = signer.create(
+        let created = caller.signer.create(
             &CreateRequest {
                 comment: &request.comment,
                 minimum_devices: usize::try_from(request.minimum_devices).unwrap_or(usize::MAX),
                 user_verification: request.user_verification,
                 salt_secret: secret,
-                peer,
-                client,
+                peer: caller.peer,
+                client: caller.client,
             },
             seed,
         )?;
@@ -277,25 +336,91 @@ impl Management {
         if self.salt.current().map(|current| current.id()) != Some(id) {
             return Err(SALT_CHANGED.into());
         }
-        if lock.is_locked() {
+        if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CREATION.into());
         }
         let line = self.write_key(&created.file)?;
-        self.reload(&mut store, keys, &id);
+        self.reload(&mut store, caller.keys, &id);
         Ok(Made { line, notes })
+    }
+
+    pub fn enroll(&self, caller: &Caller<'_>, request: &EnrollRequest) -> Result<Made, String> {
+        let key = read_keys(caller.keys)
+            .entries()
+            .find(|(key, _)| {
+                matches!(key.stored, StoredKey::Composite(_))
+                    && key.source != KeySource::Runtime
+                    && key.public_key.fingerprint().to_string() == request.fingerprint
+            })
+            .map(|(key, _)| Arc::clone(key))
+            .ok_or(NO_SUCH_KEY)?;
+        let StoredKey::Composite(original) = &key.stored else {
+            return Err(NO_SUCH_KEY.into());
+        };
+        let secret = self
+            .salt
+            .current()
+            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+        let id = secret.id();
+        let added = caller.signer.add(&AddRequest {
+            key: Arc::clone(&key),
+            user_verification: request.user_verification,
+            salt_secret: secret,
+            peer: caller.peer,
+            client: caller.client,
+        })?;
+        let mut store = self.store();
+        if self.salt.current().map(|current| current.id()) != Some(id) {
+            return Err(SALT_CHANGED.into());
+        }
+        if caller.lock.is_locked() {
+            return Err(LOCKED_DURING_CREATION.into());
+        }
+        let mut notes = vec![format!("the key now uses the security key {}", added.label)];
+        let (directory, name) = if key.source == KeySource::Declared {
+            let directory = self.state.join(EXPORTS_DIRECTORY);
+            private_directory(&directory)?;
+            let name = keys::key_file_name(&key.public_key.fingerprint());
+            let path = directory.join(&name);
+            if path.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "the file {} exists; replace the declared key file with it, then remove it",
+                    path.display()
+                ));
+            }
+            notes.push(format!(
+                "the configuration declares this key; replace the declared key file with {}",
+                path.display()
+            ));
+            (directory, name)
+        } else {
+            let current = read_bounded(&key.path)
+                .ok()
+                .and_then(|text| KeyFile::from_armored(&text).ok());
+            if current.as_ref() != Some(&**original) {
+                return Err(KEY_CHANGED.into());
+            }
+            let directory = key.path.parent().ok_or(KEY_CHANGED)?.to_path_buf();
+            let name = key
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(KEY_CHANGED)?
+                .to_owned();
+            (directory, name)
+        };
+        write_atomically(&directory, &name, added.file.to_armored().as_bytes())
+            .map_err(failure("the key file cannot be written"))?;
+        self.reload(&mut store, caller.keys, &id);
+        Ok(Made {
+            line: key.public_key.to_openssh_line(&key.comment),
+            notes,
+        })
     }
 
     fn write_key(&self, file: &KeyFile) -> Result<String, String> {
         let directory = self.state.join(KEYS_DIRECTORY);
-        match fs::DirBuilder::new()
-            .mode(PRIVATE_DIRECTORY_MODE)
-            .create(&directory)
-        {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(format!("the key directory cannot be made: {error}"));
-            }
-            _ => {}
-        }
+        private_directory(&directory)?;
         let public_key = PublicKey::MlDsa44Ed25519(file.public_key().clone());
         let name = keys::key_file_name(&public_key.fingerprint());
         if directory.join(&name).symlink_metadata().is_ok() {

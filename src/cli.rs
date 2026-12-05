@@ -1,8 +1,11 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use crate::broker::{self, BrokerOptions};
-use crate::client::{self, ClientOptions, ForgetOptions, KeygenOptions, SaltCommand};
+use crate::client::{
+    self, ClientOptions, EnrollOptions, ForgetOptions, KeygenOptions, SaltCommand,
+};
 use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
@@ -26,6 +29,11 @@ Commands:
   keygen         Make a new key in the agent. Each usable connected
                  security key can decrypt the new key. The command shows
                  these security keys.
+  import <path>  Encrypt an ssh-mldsa44-ed25519 private key file of OpenSSH
+                 in the agent. Each usable connected security key can
+                 decrypt the key. The file must not have a passphrase.
+  enroll <key>   Add a connected security key to a key of the agent. Give
+                 the fingerprint of the key. The list command shows it.
   forget         Remove the tickets of this terminal from the agent.
   list           Show the keys of the agent and the security keys that can
                  decrypt each key.
@@ -78,9 +86,10 @@ Options of the prompt command:
   --socket <path>            Connect to the prompt socket at this path. The
                              default is /run/agent-crabs/<user>/prompt.sock.
 
-Options of the keygen command:
+Options of the keygen and import commands:
   -C, --comment <text>       Give this comment to the key. The default is
-                             <user>@<host>.
+                             <user>@<host>. For the import command, the
+                             default is the comment in the file.
   -o, --output <path>        Write the public key to this new file. The
                              default is the standard output.
   --allowed-signers <path>   Add a line for the key to this allowed signers
@@ -91,10 +100,15 @@ Options of the keygen command:
   --user-verification        Ask for the PIN or the fingerprint at each use
                              of the key.
 
+Options of the enroll command:
+  --user-verification        Ask for the PIN or the fingerprint at each use
+                             of the key with the new security key.
+
 Options of the forget command:
   --all                      Remove all tickets.
 
-Options of the forget, keygen, list, status and salt-secret commands:
+Options of the forget, keygen, import, enroll, list, status and
+salt-secret commands:
   --socket <path>            Use the agent socket at this path. The default
                              is the value of SSH_AUTH_SOCK.
 
@@ -120,6 +134,8 @@ pub enum Command {
     PromptWindow,
     Forget(ForgetOptions),
     Keygen(KeygenOptions),
+    Import(PathBuf, KeygenOptions),
+    Enroll(EnrollOptions),
     List(ClientOptions),
     Status(ClientOptions),
     SaltSecret(SaltCommand, ClientOptions),
@@ -226,12 +242,52 @@ fn devices(parser: &mut lexopt::Parser) -> Result<u32, lexopt::Error> {
 }
 
 fn parse_keygen(parser: &mut lexopt::Parser) -> Result<Option<KeygenOptions>, lexopt::Error> {
+    parse_key_options(parser, None)
+}
+
+fn parse_import(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
+    let mut source = None;
+    let options = parse_key_options(parser, Some(&mut source))?;
+    match (options, source) {
+        (None, _) => Ok(Command::Help),
+        (Some(options), Some(source)) => Ok(Command::Import(source, options)),
+        (Some(_), None) => Err("give the path of the private key file".into()),
+    }
+}
+
+fn parse_enroll(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = EnrollOptions::default();
+    let mut key = None;
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(Command::Help),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            Long("user-verification") => options.user_verification = true,
+            Value(value) if key.is_none() => key = Some(value.string()?),
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    options.key = key.ok_or("give the fingerprint of the key")?;
+    Ok(Command::Enroll(options))
+}
+
+fn parse_key_options(
+    parser: &mut lexopt::Parser,
+    mut source: Option<&mut Option<PathBuf>>,
+) -> Result<Option<KeygenOptions>, lexopt::Error> {
     use lexopt::prelude::*;
 
     let mut options = KeygenOptions::default();
     while let Some(argument) = parser.next()? {
         match argument {
             Short('h') | Long("help") => return Ok(None),
+            Value(value) if source.as_ref().is_some_and(|source| source.is_none()) => {
+                if let Some(source) = source.as_deref_mut() {
+                    *source = Some(value.into());
+                }
+            }
             Long("socket") => options.socket = Some(parser.value()?.into()),
             Short('C') | Long("comment") => options.comment = Some(parser.value()?.string()?),
             Short('o') | Long("output") => options.output = Some(parser.value()?.into()),
@@ -311,6 +367,8 @@ where
                 return parse_keygen(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Keygen));
             }
+            "import" => return parse_import(&mut parser),
+            "enroll" => return parse_enroll(&mut parser),
             "list" => {
                 return parse_client(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::List));
@@ -339,6 +397,10 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::PromptWindow => dialog::run(),
         Command::Forget(options) => client::forget(&options),
         Command::Keygen(options) => client::keygen(&options, output, &mut io::stderr()),
+        Command::Import(source, options) => {
+            client::import(&options, &source, output, &mut io::stderr())
+        }
+        Command::Enroll(options) => client::enroll(&options, output),
         Command::List(options) => client::list(&options, output),
         Command::Status(options) => client::status(&options, output),
         Command::SaltSecret(command, options) => {
@@ -420,6 +482,48 @@ mod tests {
         assert!(parse(["keygen", "--min-devices", "0"]).is_err());
         assert!(parse(["keygen", "--min-devices", "17"]).is_err());
         assert!(parse(["keygen", "extra"]).is_err());
+    }
+
+    #[test]
+    fn import_options_are_parsed() {
+        assert_eq!(
+            parse(["import", "/tmp/id", "--min-devices", "2"]).unwrap(),
+            Command::Import(
+                "/tmp/id".into(),
+                KeygenOptions {
+                    minimum_devices: 2,
+                    ..KeygenOptions::default()
+                }
+            )
+        );
+        assert_eq!(
+            parse(["import", "-C", "work", "/tmp/id"]).unwrap(),
+            Command::Import(
+                "/tmp/id".into(),
+                KeygenOptions {
+                    comment: Some("work".into()),
+                    ..KeygenOptions::default()
+                }
+            )
+        );
+        assert_eq!(parse(["import", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["import"]).is_err());
+        assert!(parse(["import", "/tmp/a", "/tmp/b"]).is_err());
+    }
+
+    #[test]
+    fn enroll_options_are_parsed() {
+        assert_eq!(
+            parse(["enroll", "SHA256:abc", "--user-verification"]).unwrap(),
+            Command::Enroll(EnrollOptions {
+                socket: None,
+                key: "SHA256:abc".into(),
+                user_verification: true,
+            })
+        );
+        assert_eq!(parse(["enroll", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["enroll"]).is_err());
+        assert!(parse(["enroll", "a", "b"]).is_err());
     }
 
     #[test]

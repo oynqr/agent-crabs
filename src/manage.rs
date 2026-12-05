@@ -1,4 +1,6 @@
-use crate::agent::message::SUCCESS;
+use zeroize::Zeroizing;
+
+use crate::agent::message::{LENGTH_PREFIX_LENGTH, SUCCESS};
 use crate::keyfile::SALT_SECRET_ID_LENGTH;
 use crate::wire::{FormatError, Reader, Writer as _};
 
@@ -8,6 +10,8 @@ pub const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
 pub const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
 pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
 pub const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
+pub const IMPORT_EXTENSION: &str = "import@agent-crabs";
+pub const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;
@@ -113,6 +117,12 @@ pub struct Status {
 pub struct KeygenRequest {
     pub comment: String,
     pub minimum_devices: u32,
+    pub user_verification: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrollRequest {
+    pub fingerprint: String,
     pub user_verification: bool,
 }
 
@@ -259,15 +269,53 @@ pub fn encode_keygen(request: &KeygenRequest) -> Vec<u8> {
     output
 }
 
+fn keygen_fields(reader: &mut Reader<'_>) -> Result<KeygenRequest, FormatError> {
+    Ok(KeygenRequest {
+        comment: reader.str()?.to_owned(),
+        minimum_devices: reader.u32()?,
+        user_verification: boolean(reader)?,
+    })
+}
+
 pub fn decode_keygen(contents: &[u8]) -> Result<KeygenRequest, FormatError> {
     let mut reader = Reader::new(contents);
-    let comment = reader.str()?.to_owned();
-    let minimum_devices = reader.u32()?;
+    let request = keygen_fields(&mut reader)?;
+    reader.finish()?;
+    Ok(request)
+}
+
+pub fn encode_import(request: &KeygenRequest, private_key: &str) -> Zeroizing<Vec<u8>> {
+    let fields = encode_keygen(request);
+    let mut output = Zeroizing::new(Vec::with_capacity(
+        fields.len() + LENGTH_PREFIX_LENGTH + private_key.len(),
+    ));
+    output.extend_from_slice(&fields);
+    output.put_str(private_key);
+    output
+}
+
+pub fn decode_import(contents: &[u8]) -> Result<(KeygenRequest, &str), FormatError> {
+    let mut reader = Reader::new(contents);
+    let request = keygen_fields(&mut reader)?;
+    let private_key = reader.str()?;
+    reader.finish()?;
+    Ok((request, private_key))
+}
+
+pub fn encode_enroll(request: &EnrollRequest) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.put_str(&request.fingerprint);
+    output.put_u8(u8::from(request.user_verification));
+    output
+}
+
+pub fn decode_enroll(contents: &[u8]) -> Result<EnrollRequest, FormatError> {
+    let mut reader = Reader::new(contents);
+    let fingerprint = reader.str()?.to_owned();
     let user_verification = boolean(&mut reader)?;
     reader.finish()?;
-    Ok(KeygenRequest {
-        comment,
-        minimum_devices,
+    Ok(EnrollRequest {
+        fingerprint,
         user_verification,
     })
 }

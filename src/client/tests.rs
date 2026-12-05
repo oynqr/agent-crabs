@@ -267,3 +267,87 @@ fn keygen_shows_the_public_key_if_the_output_file_fails() {
     server.join().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn import_sends_the_private_key_and_asks_to_remove_the_file() {
+    let made = manage::encode_made(&manage::Made {
+        line: NEW_KEY_LINE.into(),
+        notes: Vec::new(),
+    });
+    let (path, server) = management_agent("import", management_reply(&Outcome::Done(&made)));
+    let directory = path.parent().unwrap().to_path_buf();
+    let source = directory.join("id_mldsa");
+    std::fs::write(&source, "KEY TEXT").unwrap();
+    let options = KeygenOptions {
+        socket: Some(path.clone()),
+        ..KeygenOptions::default()
+    };
+    let mut output = Vec::new();
+    let mut notes = Vec::new();
+    import(&options, &source, &mut output, &mut notes).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{NEW_KEY_LINE}\n")
+    );
+    assert!(
+        String::from_utf8(notes)
+            .unwrap()
+            .contains("remove the private key file")
+    );
+    let request = manage::encode_import(
+        &KeygenRequest {
+            comment: String::new(),
+            minimum_devices: 1,
+            user_verification: false,
+        },
+        "KEY TEXT",
+    );
+    assert_eq!(
+        server.join().unwrap(),
+        management_request(IMPORT_EXTENSION, &request).to_vec()
+    );
+    let signers = KeygenOptions {
+        allowed_signers: Some(directory.join("allowed")),
+        ..options
+    };
+    let error = import(&signers, &source, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn private_key_files_are_limited() {
+    let key = read_private_key(&mut &b"KEY"[..]).unwrap();
+    assert_eq!(&key[..], b"KEY");
+    let long = vec![b'a'; MAXIMUM_PRIVATE_KEY_LENGTH];
+    assert!(read_private_key(&mut &long[..]).is_err());
+}
+
+#[test]
+fn enroll_sends_the_fingerprint_and_shows_the_notes() {
+    let made = manage::encode_made(&manage::Made {
+        line: NEW_KEY_LINE.into(),
+        notes: vec!["the key now uses the security key B".into()],
+    });
+    let (path, server) = management_agent("enroll", management_reply(&Outcome::Done(&made)));
+    let options = EnrollOptions {
+        socket: Some(path.clone()),
+        key: "SHA256:abc".into(),
+        user_verification: true,
+    };
+    let mut output = Vec::new();
+    enroll(&options, &mut output).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "the key now uses the security key B\n"
+    );
+    let request = manage::encode_enroll(&manage::EnrollRequest {
+        fingerprint: "SHA256:abc".into(),
+        user_verification: true,
+    });
+    assert_eq!(
+        server.join().unwrap(),
+        management_request(ENROLL_EXTENSION, &request).to_vec()
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

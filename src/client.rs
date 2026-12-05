@@ -1,6 +1,6 @@
 use std::env;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -9,10 +9,12 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_message};
+use crate::key::PublicKey;
 use crate::keyfile::is_hidden;
 use crate::manage::{
-    self, KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
-    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
+    self, ENROLL_EXTENSION, EnrollRequest, IMPORT_EXTENSION, KEYGEN_EXTENSION, KeyList,
+    KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
+    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
 };
 use crate::wire::{Reader, Writer as _};
 
@@ -22,6 +24,7 @@ pub const FORGET_TERMINAL: u8 = 0;
 pub const FORGET_ALL: u8 = 1;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KEYGEN_REPLY_TIMEOUT: Duration = Duration::from_secs(3600);
+const MAXIMUM_PRIVATE_KEY_LENGTH: usize = 64 * 1024;
 const USER_VARIABLE: &str = "USER";
 const HOSTNAME_PATH: &str = "/proc/sys/kernel/hostname";
 const UNKNOWN_USER: &str = "user";
@@ -64,6 +67,13 @@ impl Default for KeygenOptions {
             user_verification: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnrollOptions {
+    pub socket: Option<PathBuf>,
+    pub key: String,
+    pub user_verification: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -177,6 +187,9 @@ pub fn format_list(list: &KeyList) -> String {
             text.push_str(", removed with ssh-add until the agent starts again");
         }
         text.push('\n');
+        if let Ok((public_key, _)) = PublicKey::from_openssh_line(&key.line) {
+            let _ = writeln!(text, "  fingerprint: {}", public_key.fingerprint());
+        }
     }
     if list.keys.is_empty() {
         text.push_str("The agent has no keys.\n");
@@ -300,13 +313,8 @@ pub fn allowed_signers_line(principal: &str, public_key_line: &str) -> Option<St
     ))
 }
 
-pub fn keygen(
-    options: &KeygenOptions,
-    output: &mut impl Write,
-    notes: &mut impl Write,
-) -> io::Result<()> {
-    let comment = options.comment.clone().unwrap_or_else(default_comment);
-    if options.allowed_signers.is_some() && !is_principal(&comment) {
+fn check_outputs(options: &KeygenOptions, principal: &str) -> io::Result<()> {
+    if options.allowed_signers.is_some() && !is_principal(principal) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "with --allowed-signers, the comment must be one principal without spaces or commas",
@@ -320,18 +328,17 @@ pub fn keygen(
             format!("the file {} exists", path.display()),
         ));
     }
-    let request = manage::encode_keygen(&KeygenRequest {
-        comment: comment.clone(),
-        minimum_devices: options.minimum_devices,
-        user_verification: options.user_verification,
-    });
-    let payload = call_waiting(
-        options.socket.as_deref(),
-        KEYGEN_EXTENSION,
-        &request,
-        KEYGEN_REPLY_TIMEOUT,
-    )?;
-    let made = manage::decode_made(&payload)
+    Ok(())
+}
+
+fn write_made(
+    options: &KeygenOptions,
+    principal: &str,
+    payload: &[u8],
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
+    let made = manage::decode_made(payload)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
     for note in &made.notes {
         writeln!(notes, "note: {}", printable(note))?;
@@ -359,7 +366,7 @@ pub fn keygen(
         None => writeln!(output, "{line}")?,
     }
     if let Some(path) = &options.allowed_signers {
-        let entry = allowed_signers_line(&comment, &line).ok_or_else(|| {
+        let entry = allowed_signers_line(principal, &line).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the public key line is not valid",
@@ -372,6 +379,107 @@ pub fn keygen(
             .write_all(entry.as_bytes())?;
     }
     failure.map_or(Ok(()), Err)
+}
+
+fn keygen_request(options: &KeygenOptions, comment: String) -> KeygenRequest {
+    KeygenRequest {
+        comment,
+        minimum_devices: options.minimum_devices,
+        user_verification: options.user_verification,
+    }
+}
+
+pub fn keygen(
+    options: &KeygenOptions,
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
+    let comment = options.comment.clone().unwrap_or_else(default_comment);
+    check_outputs(options, &comment)?;
+    let request = manage::encode_keygen(&keygen_request(options, comment.clone()));
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        KEYGEN_EXTENSION,
+        &request,
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    write_made(options, &comment, &payload, output, notes)
+}
+
+pub fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut buffer = Zeroizing::new(vec![0; MAXIMUM_PRIVATE_KEY_LENGTH]);
+    let mut filled = 0;
+    loop {
+        if filled == buffer.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the private key file is too long",
+            ));
+        }
+        match input.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    buffer.truncate(filled);
+    Ok(buffer)
+}
+
+pub fn import(
+    options: &KeygenOptions,
+    source: &Path,
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
+    let comment = options.comment.clone().unwrap_or_default();
+    if options.allowed_signers.is_some() && comment.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "with --allowed-signers, give the principal with --comment",
+        ));
+    }
+    check_outputs(options, &comment)?;
+    let private_key = read_private_key(&mut File::open(source)?)?;
+    let text = std::str::from_utf8(&private_key).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the private key file is not text",
+        )
+    })?;
+    let request = manage::encode_import(&keygen_request(options, comment.clone()), text);
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        IMPORT_EXTENSION,
+        &request,
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    write_made(options, &comment, &payload, output, notes)?;
+    writeln!(
+        notes,
+        "note: the agent keeps the key encrypted; remove the private key file {}",
+        printable(&source.display().to_string())
+    )
+}
+
+pub fn enroll(options: &EnrollOptions, output: &mut impl Write) -> io::Result<()> {
+    let request = manage::encode_enroll(&EnrollRequest {
+        fingerprint: options.key.clone(),
+        user_verification: options.user_verification,
+    });
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        ENROLL_EXTENSION,
+        &request,
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    let made = manage::decode_made(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
+    for note in &made.notes {
+        writeln!(output, "{}", printable(note))?;
+    }
+    Ok(())
 }
 
 pub fn forget(options: &ForgetOptions) -> io::Result<()> {

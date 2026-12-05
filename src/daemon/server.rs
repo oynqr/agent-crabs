@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::activation::Listeners;
-use super::enroll::{CreateRequest, Created, NO_KEY_CREATION};
+use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION};
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
 use super::log;
-use super::manage::Management;
+use super::manage::{Caller, Management};
 use super::peer::{Peer, SocketKind, is_permitted};
 use super::session::Session;
 use super::workers::Workers;
@@ -39,8 +39,8 @@ use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
 use crate::key::{Fingerprint, PublicKey};
 use crate::manage::{
-    self, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
-    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    self, ENROLL_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome,
+    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
 };
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 use crate::requester::ProcessStat;
@@ -97,6 +97,10 @@ pub trait Signer: Send + Sync {
         _request: &CreateRequest<'_>,
         _seed: CompositeSeed,
     ) -> Result<Created, String> {
+        Err(NO_KEY_CREATION.into())
+    }
+
+    fn add(&self, _request: &AddRequest<'_>) -> Result<Added, String> {
         Err(NO_KEY_CREATION.into())
     }
 }
@@ -432,6 +436,8 @@ impl Daemon {
                     LIST_EXTENSION
                     | STATUS_EXTENSION
                     | KEYGEN_EXTENSION
+                    | IMPORT_EXTENSION
+                    | ENROLL_EXTENSION
                     | SALT_EXPORT_EXTENSION
                     | SALT_IMPORT_EXTENSION
                     | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer, client),
@@ -455,6 +461,13 @@ impl Daemon {
         if name == LIST_EXTENSION || name == STATUS_EXTENSION {
             drop(self.store());
         }
+        let caller = Caller {
+            signer: &*self.signer,
+            peer,
+            client,
+            keys: &self.keys,
+            lock: &self.lock,
+        };
         let mut payload = Zeroizing::new(Vec::with_capacity(SECRET_REPLY_CAPACITY));
         let result = match name {
             LIST_EXTENSION | STATUS_EXTENSION | SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION
@@ -476,14 +489,19 @@ impl Daemon {
             }
             KEYGEN_EXTENSION => match manage::decode_keygen(contents) {
                 Ok(request) => management
-                    .keygen(
-                        &*self.signer,
-                        &request,
-                        peer,
-                        client,
-                        &self.keys,
-                        &self.lock,
-                    )
+                    .keygen(&caller, &request)
+                    .map(|made| payload.extend(manage::encode_made(&made))),
+                Err(_) => return status(false),
+            },
+            ENROLL_EXTENSION => match manage::decode_enroll(contents) {
+                Ok(request) => management
+                    .enroll(&caller, &request)
+                    .map(|made| payload.extend(manage::encode_made(&made))),
+                Err(_) => return status(false),
+            },
+            IMPORT_EXTENSION => match manage::decode_import(contents) {
+                Ok((request, private_key)) => management
+                    .import(&caller, &request, private_key)
                     .map(|made| payload.extend(manage::encode_made(&made))),
                 Err(_) => return status(false),
             },

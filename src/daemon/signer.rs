@@ -1,5 +1,5 @@
 use std::fmt;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +10,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use super::enroll::{self, CreateRequest, Created};
+use super::enroll::{self, AddRequest, Added, CreateRequest, Created};
 use super::fido::{Candidate, DeviceSource, FidoManager};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
@@ -31,7 +31,7 @@ use crate::ctap::{CtapError, NoObserver, Observer};
 use crate::key::{self, Fingerprint, PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{HmacSecretOutput, KeyFile, KeyFileError, RP_ID, SaltSecret};
 use crate::keyring::SEED_LENGTH;
-use crate::prompt::protocol::{KeyDescription, TicketUse};
+use crate::prompt::protocol::{KeyDescription, Purpose, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
 use crate::requester::Requester;
 use crate::wire::Writer as _;
@@ -94,6 +94,8 @@ pub enum SignError {
     TooFewDevices { found: usize, needed: usize },
     TooManyDevices,
     MissingSaltSecret,
+    NoNewDevice,
+    NotEncrypted,
     Ctap(CtapError),
     Plan(PlanError),
     KeyFile(KeyFileError),
@@ -126,6 +128,12 @@ impl fmt::Display for SignError {
             ),
             Self::TooManyDevices => formatter.write_str("too many security keys are connected"),
             Self::MissingSaltSecret => formatter.write_str(MISSING_SALT_SECRET),
+            Self::NoNewDevice => {
+                formatter.write_str("connect a usable security key that the key does not use yet")
+            }
+            Self::NotEncrypted => {
+                formatter.write_str("the key is not an encrypted key of the agent")
+            }
             Self::Ctap(error) => write!(formatter, "the security key failed: {error}"),
             Self::Plan(error) => error.fmt(formatter),
             Self::KeyFile(error) => error.fmt(formatter),
@@ -214,7 +222,7 @@ pub struct VerifiedPin {
     pub pin: Zeroizing<Vec<u8>>,
 }
 
-struct Job {
+pub struct Job {
     interaction: Interaction,
     salt_secret: Option<Arc<SaltSecret>>,
     key: Arc<LoadedKey>,
@@ -230,7 +238,17 @@ impl Deref for Job {
     }
 }
 
+impl DerefMut for Job {
+    fn deref_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
 impl Interaction {
+    pub fn set_operation(&mut self, operation: String) {
+        self.template.purpose = Purpose::Management { operation };
+    }
+
     fn prompt(&self, kind: PromptKind) -> Prompt {
         Prompt {
             kind,
@@ -578,7 +596,25 @@ impl Job {
         })
     }
 
-    fn sign_composite(&self, file: &KeyFile) -> Result<Vec<u8>, SignError> {
+    pub fn for_key(
+        interaction: Interaction,
+        salt_secret: Option<Arc<SaltSecret>>,
+        key: Arc<LoadedKey>,
+    ) -> Self {
+        Self {
+            interaction,
+            salt_secret,
+            key,
+            data: Vec::new(),
+            ticket: None,
+        }
+    }
+
+    pub fn key(&self) -> &Arc<LoadedKey> {
+        &self.key
+    }
+
+    pub fn unlock_any(&self, file: &KeyFile) -> Result<(usize, HmacSecretOutput), SignError> {
         let mut labels: Vec<String> = Vec::new();
         for wrap in file.wraps() {
             if !labels.iter().any(|label| **label == *wrap.credential.label) {
@@ -601,6 +637,11 @@ impl Job {
                 self.unlock(file, &mut candidate, &wraps, true)?
             }
         };
+        Ok((index, output))
+    }
+
+    fn sign_composite(&self, file: &KeyFile) -> Result<Vec<u8>, SignError> {
+        let (index, output) = self.unlock_any(file)?;
         let signing_key = match &self.ticket {
             Some((tickets, prepared)) => {
                 let (seed, signing_key) = file.decrypt_seed_and_key(index, &output)?;
@@ -883,7 +924,7 @@ impl FidoSigner {
     }
 }
 
-fn can_verify_user(candidate: &Candidate) -> bool {
+pub fn can_verify_user(candidate: &Candidate) -> bool {
     candidate.info.client_pin == OptionState::Enabled
         || candidate.info.user_verification == OptionState::Enabled
 }
@@ -985,5 +1026,9 @@ impl Signer for FidoSigner {
 
     fn create(&self, request: &CreateRequest<'_>, seed: CompositeSeed) -> Result<Created, String> {
         enroll::create(self, request, seed)
+    }
+
+    fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+        enroll::add(self, request)
     }
 }
