@@ -155,9 +155,9 @@ in
         command = "busctl --user call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s agent-crabs"
         return machine.succeed(as_user(command))
 
-    def answer_with_pin(name, program):
+    def answer_with_pin(name, patterns):
         try:
-            wait_for_texts(["Type the PIN", program], open_timeout)
+            wait_for_texts(["Type the PIN", *patterns], open_timeout)
         except Exception:
             machine.screenshot(f"failed-{name}")
             machine.log(machine.execute("journalctl -b --no-pager -n 60 -u agent-crabs-${user}.service")[1])
@@ -186,7 +186,7 @@ in
 
     with subtest("the window asks for the PIN to make a key"):
         start_request("keygen", "agent-crabs keygen --user-verification -C plasma -o /home/${user}/plasma.pub")
-        answer_with_pin("keygen", "agent-crabs")
+        answer_with_pin("keygen", [r"program .agent-crabs. \(process", r"key .plasma.", "make a new key"])
         machine.succeed("test -s /home/${user}/plasma.pub")
 
     with subtest("a second window asks for the PIN to sign"):
@@ -194,13 +194,14 @@ in
             "sign",
             "sh -c 'echo signed > /home/${user}/signed && ssh-keygen -Y sign -q -n git -f /home/${user}/plasma.pub /home/${user}/signed'",
         )
-        answer_with_pin("sign", "ssh-keygen")
+        answer_with_pin("sign", [r"program .ssh-keygen. \(process", r"key .plasma.", r"namespace .git."])
         machine.succeed("test -s /home/${user}/signed.sig")
 
     with subtest("the prompt service ran the window in its sandbox"):
         machine.succeed("journalctl -u agent-crabs-${user}.service --grep 'signed with .* for process'")
         properties = machine.succeed(as_user("systemctl --user show -p RestrictNamespaces -p NoNewPrivileges agent-crabs-prompt.service"))
         assert "NoNewPrivileges=yes" in properties, properties
+        assert "RestrictNamespaces=yes" in properties, properties
   '';
 }).overrideTestDerivation
   (old: {

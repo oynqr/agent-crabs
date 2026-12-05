@@ -10,10 +10,19 @@ let
   usbipPort = 3240;
 
   touchWhenAsked = pkgs.writeShellScript "touch-when-asked" ''
-    until journalctl -q -u canokey-usbip.service --after-cursor="$1" --grep 'wait_for_user_presence.*: start' > /dev/null; do
+    export PATH=${
+      pkgs.lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.systemd
+      ]
+    }
+    for attempt in $(seq 300); do
+      if journalctl -q -u canokey-usbip.service --after-cursor="$1" --grep 'wait_for_user_presence.*: start' > /dev/null; then
+        exec systemctl kill -s INT canokey-usbip.service
+      fi
       sleep 0.2
     done
-    systemctl kill -s INT canokey-usbip.service
+    exit 1
   '';
 
   canokeyWaitHook = pkgs.writeText "canokey-usbip-wait.c" ''

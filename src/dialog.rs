@@ -198,7 +198,9 @@ fn show(
 ) -> io::Result<Answer> {
     let shown = content(&request.kind);
     let dialog = PromptDialog::new().map_err(io::Error::other)?;
-    slint::set_xdg_app_id(crate::cli::NAME).map_err(io::Error::other)?;
+    if let Err(error) = slint::set_xdg_app_id(crate::cli::NAME) {
+        eprintln!("the window has no application id: {error}");
+    }
     dialog.set_heading(shown.heading.as_str().into());
     dialog.set_details(request.text.as_str().into());
     dialog.set_asks_pin(shown.asks_pin);

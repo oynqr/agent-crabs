@@ -152,7 +152,7 @@ impl DeviceSource for HidrawSource {
             .filter_map(|entry| {
                 let claim = BUSY_PATHS.claim(&entry.path);
                 if claim.is_none() {
-                    log::debug(format_args!(
+                    log::info(format_args!(
                         "the security key {} is still busy with an earlier request",
                         entry.path.display()
                     ));
