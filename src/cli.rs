@@ -23,8 +23,9 @@ Commands:
                  systemd user service starts this command.
   prompt-window  Show one request in a window. Only the prompt command
                  starts this command.
-  keygen         Make a new key in the agent. Each connected security key
-                 can decrypt the new key.
+  keygen         Make a new key in the agent. Each usable connected
+                 security key can decrypt the new key. The command shows
+                 these security keys.
   forget         Remove the tickets of this terminal from the agent.
   list           Show the keys of the agent and the security keys that can
                  decrypt each key.

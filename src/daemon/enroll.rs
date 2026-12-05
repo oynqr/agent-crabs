@@ -9,7 +9,6 @@ use super::log;
 use super::peer::Peer;
 use super::signer::{FidoSigner, Interaction, SignError};
 use crate::composite::{self, CompositeSeed};
-use crate::ctap::CtapError;
 use crate::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
     MakeCredential, Verification,
@@ -20,6 +19,7 @@ use crate::ctap::pin::{
     PinProtocol, PinToken,
 };
 use crate::ctap::select::{self, UvPlan};
+use crate::ctap::{CtapError, NoObserver};
 use crate::key::PublicKey;
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, NewKeyFile,
@@ -138,7 +138,12 @@ impl Enrolment {
             let pending = new.prepare_wrap(&self.salt_secret)?;
             wraps.push(self.enroll(&mut candidate, pending, &[])?);
         }
+        let outputs: Vec<HmacSecretOutput> =
+            wraps.iter().map(|(_, _, output)| output.clone()).collect();
         let file = new.finish(&self.seed, &self.comment, wraps)?;
+        for (index, output) in outputs.iter().enumerate() {
+            file.decrypt(index, output)?;
+        }
         Ok(Created { file, skipped })
     }
 
@@ -269,8 +274,10 @@ impl Enrolment {
             return Err(SignError::NotVerified);
         }
         let output = answer.hmac_secret_output.ok_or(SignError::NoHmacSecret)?;
-        let cred_protect_pin =
-            uv_required && created.cred_protect == Some(CRED_PROTECT_UV_REQUIRED);
+        let cred_protect_pin = cred_protect == Some(CRED_PROTECT_UV_REQUIRED);
+        if !cred_protect_pin {
+            find_without_verification(interaction, candidate, &created.credential_id)?;
+        }
         let credential = Credential {
             rp_id: RP_ID.into(),
             credential_id: created.credential_id.into(),
@@ -280,6 +287,23 @@ impl Enrolment {
         };
         Ok((credential, pending, HmacSecretOutput::from_bytes(&output)))
     }
+}
+
+fn find_without_verification(
+    interaction: &Interaction,
+    candidate: &mut Candidate,
+    credential_id: &[u8],
+) -> Result<(), SignError> {
+    select::find_credential(
+        &mut candidate.device,
+        &candidate.info,
+        RP_ID,
+        &[credential_id],
+        interaction.deadline,
+        &mut NoObserver,
+    )?
+    .map(|_| ())
+    .ok_or(SignError::NotFoundWithoutVerification)
 }
 
 pub fn create(

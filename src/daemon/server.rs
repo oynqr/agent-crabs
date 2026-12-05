@@ -476,7 +476,14 @@ impl Daemon {
             }
             KEYGEN_EXTENSION => match manage::decode_keygen(contents) {
                 Ok(request) => management
-                    .keygen(&*self.signer, &request, peer, client, &self.keys)
+                    .keygen(
+                        &*self.signer,
+                        &request,
+                        peer,
+                        client,
+                        &self.keys,
+                        &self.lock,
+                    )
                     .map(|made| payload.extend(manage::encode_made(&made))),
                 Err(_) => return status(false),
             },

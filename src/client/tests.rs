@@ -237,4 +237,33 @@ fn allowed_signers_need_one_principal() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(allowed_signers_line("a", "broken"), None);
     assert!(default_comment().contains('@'));
+    for principal in ["*", "a?", "!a", "#a", "a\"b", "a,b", ""] {
+        assert!(!is_principal(principal), "{principal}");
+    }
+    assert!(is_principal("user@example.org"));
+}
+
+#[test]
+fn keygen_shows_the_public_key_if_the_output_file_fails() {
+    let made = manage::encode_made(&manage::Made {
+        line: NEW_KEY_LINE.into(),
+        notes: Vec::new(),
+    });
+    let (path, server) = management_agent("keygen-fail", management_reply(&Outcome::Done(&made)));
+    let directory = path.parent().unwrap().to_path_buf();
+    let options = KeygenOptions {
+        socket: Some(path.clone()),
+        output: Some(directory.join("missing").join("key.pub")),
+        ..KeygenOptions::default()
+    };
+    let mut output = Vec::new();
+    let error = keygen(&options, &mut output, &mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("the agent has the new key"));
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{NEW_KEY_LINE}\n")
+    );
+    server.join().unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
 }

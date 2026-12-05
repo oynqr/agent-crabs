@@ -279,11 +279,16 @@ pub fn default_comment() -> String {
     format!("{user}@{host}")
 }
 
+const PRINCIPAL_SPECIAL_CHARACTERS: [char; 5] = [',', '"', '*', '?', '!'];
+
 fn is_principal(text: &str) -> bool {
     !text.is_empty()
-        && !text
-            .chars()
-            .any(|character| character.is_whitespace() || character == ',' || is_hidden(character))
+        && !text.starts_with('#')
+        && !text.chars().any(|character| {
+            character.is_whitespace()
+                || PRINCIPAL_SPECIAL_CHARACTERS.contains(&character)
+                || is_hidden(character)
+        })
 }
 
 pub fn allowed_signers_line(principal: &str, public_key_line: &str) -> Option<String> {
@@ -332,12 +337,25 @@ pub fn keygen(
         writeln!(notes, "note: {}", printable(note))?;
     }
     let line = printable(&made.line);
+    let mut failure = None;
     match &options.output {
-        Some(path) => OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?
-            .write_all(format!("{line}\n").as_bytes())?,
+        Some(path) => {
+            if let Err(error) = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+            {
+                writeln!(output, "{line}")?;
+                failure = Some(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "the agent has the new key, but the file {} cannot be written: {error}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
         None => writeln!(output, "{line}")?,
     }
     if let Some(path) = &options.allowed_signers {
@@ -353,7 +371,7 @@ pub fn keygen(
             .open(path)?
             .write_all(entry.as_bytes())?;
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 pub fn forget(options: &ForgetOptions) -> io::Result<()> {

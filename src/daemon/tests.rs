@@ -1799,6 +1799,7 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 struct CreatingSigner {
     daemon: std::sync::OnceLock<std::sync::Weak<Daemon>>,
     change_salt: bool,
+    lock_agent: std::sync::atomic::AtomicBool,
     created: AtomicUsize,
 }
 
@@ -1816,6 +1817,17 @@ impl Signer for Arc<CreatingSigner> {
                 .and_then(std::sync::Weak::upgrade)
                 .unwrap();
             management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
+        }
+        if self.lock_agent.load(Ordering::SeqCst) {
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            assert_eq!(
+                &daemon.dispatch(&passphrase_message(LOCK, LOCK_PASSPHRASE), own_peer(), None)[..],
+                &SUCCESS_REPLY[..]
+            );
         }
         let new = NewKeyFile::new(&request.salt_secret).unwrap();
         let pending = new.prepare_wrap(&request.salt_secret).unwrap();
@@ -1888,9 +1900,13 @@ fn keygen_writes_the_key_file_and_shows_the_public_key() {
     assert_eq!(signer.created.load(Ordering::SeqCst), 1);
     let (public_key, comment) = PublicKey::from_openssh_line(&made.line).unwrap();
     assert_eq!(comment, NEW_KEY_COMMENT);
-    assert_eq!(made.notes.len(), 2, "{:?}", made.notes);
+    assert_eq!(made.notes.len(), 3, "{:?}", made.notes);
     assert!(made.notes[0].contains("salt-secret export"));
     assert!(made.notes[1].contains(SKIPPED_DEVICE));
+    assert_eq!(
+        made.notes[2],
+        "1 security keys can decrypt the key: Test Key"
+    );
     let path = directory
         .path("state/keys")
         .join(keys::key_file_name(&public_key.fingerprint()));
@@ -2012,4 +2028,24 @@ fn unreadable_or_exported_keys_stop_a_new_salt_secret_at_the_start() {
     let found = keys::has_stored_keys(&state);
     fs::set_permissions(&keys_directory, fs::Permissions::from_mode(DIRECTORY_MODE)).unwrap();
     assert!(readable || found);
+}
+
+#[test]
+fn keygen_does_not_save_a_key_when_the_agent_is_locked_meanwhile() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    signer.lock_agent.store(true, Ordering::SeqCst);
+    let error = management_call(
+        &daemon,
+        own_peer(),
+        KEYGEN_EXTENSION,
+        &keygen_request(NEW_KEY_COMMENT),
+    )
+    .unwrap_err();
+    assert!(error.contains("locked"), "{error}");
+    assert_eq!(signer.created.load(Ordering::SeqCst), 1);
+    assert!(
+        !fs::read_dir(directory.path("state/keys"))
+            .is_ok_and(|mut entries| entries.next().is_some())
+    );
 }

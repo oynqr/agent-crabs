@@ -108,11 +108,13 @@ Commands
   Show one request in a window. Only the prompt command starts this command.
 
 ``agent-crabs keygen``
-  Make a new key in the agent. Each connected security key can decrypt the new
-  key. Connect all your security keys before you use this command. Use a
-  minimum of two security keys. Then you can use the key if you lose one
-  security key. Touch each security key two times. The agent writes the
-  encrypted key in its state directory and shows the public key.
+  Make a new key in the agent. Each usable connected security key can decrypt
+  the new key. The command shows these security keys. Connect all your
+  security keys before you use this command. Use a minimum of two security
+  keys. Then you can use the key if you lose one security key. Touch each
+  security key two times. The agent writes the encrypted key in its state
+  directory and shows the public key. If the agent cannot write the file of
+  ``--output``, it shows the public key.
 
   ``-C, --comment <text>``
     Give this comment to the key. The default is ``<user>@<host>``.

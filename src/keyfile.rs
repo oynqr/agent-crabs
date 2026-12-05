@@ -202,6 +202,12 @@ impl HmacSecretOutput {
     }
 }
 
+impl Clone for HmacSecretOutput {
+    fn clone(&self) -> Self {
+        Self::from_bytes(&self.0)
+    }
+}
+
 impl Drop for HmacSecretOutput {
     fn drop(&mut self) {
         self.0.zeroize();

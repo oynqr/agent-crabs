@@ -193,6 +193,12 @@ Before it writes the key file, it takes the lock and makes sure that the salt
 secret did not change. The name of the key file is the SHA-256 fingerprint of
 the public key in hexadecimal.
 
+After the agent makes the wraps, it decrypts the key with each wrap. If a
+wrap does not need the PIN, the agent also makes sure that the security key
+finds the credential without user verification. A ``keygen`` request uses the
+thread of the security keys until it ends. Signature requests wait during that
+time.
+
 Performance
 -----------
 

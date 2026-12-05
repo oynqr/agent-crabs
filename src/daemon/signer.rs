@@ -90,6 +90,7 @@ pub enum SignError {
     NotVerified,
     BadSignature,
     Excluded,
+    NotFoundWithoutVerification,
     TooFewDevices { found: usize, needed: usize },
     TooManyDevices,
     MissingSaltSecret,
@@ -116,6 +117,9 @@ impl fmt::Display for SignError {
             Self::NotVerified => formatter.write_str("the security key did not verify the user"),
             Self::BadSignature => formatter.write_str("the security key gave a bad signature"),
             Self::Excluded => formatter.write_str("the key already uses this security key"),
+            Self::NotFoundWithoutVerification => formatter.write_str(
+                "the security key does not find the new credential without user verification",
+            ),
             Self::TooFewDevices { found, needed } => write!(
                 formatter,
                 "{found} usable security keys are connected, but the key needs {needed}"
@@ -559,7 +563,6 @@ impl Job {
                             "the security key {} was not searched: {error}",
                             candidate.label
                         ));
-                        continue;
                     }
                 }
             }

@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use super::enroll::{CreateRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
 use super::keys::{StoredKey, is_ignored, read_bounded};
+use super::lock::AgentLock;
 use super::log;
 use super::peer::Peer;
 use super::salt::{self, SaltCell};
@@ -23,6 +24,8 @@ use crate::storage::write_atomically;
 pub const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export\" and keep the text in a safe location";
+const LOCKED_DURING_CREATION: &str =
+    "the agent was locked during the request; the key was not saved";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
@@ -85,6 +88,19 @@ fn depends_on(path: &Path, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> bool {
         .ok()
         .and_then(|text| KeyFile::from_armored(&text).ok())
         .is_none_or(|file| id.is_none_or(|id| file.salt_secret_id() == id))
+}
+
+fn used_devices_note(file: &KeyFile) -> String {
+    let labels: Vec<&str> = file
+        .wraps()
+        .iter()
+        .map(|wrap| &*wrap.credential.label)
+        .collect();
+    format!(
+        "{} security keys can decrypt the key: {}",
+        labels.len(),
+        labels.join(", ")
+    )
 }
 
 fn read_keys(keys: &RwLock<KeyStore>) -> RwLockReadGuard<'_, KeyStore> {
@@ -224,6 +240,7 @@ impl Management {
         peer: Peer,
         client: Option<BorrowedFd<'_>>,
         keys: &RwLock<KeyStore>,
+        lock: &AgentLock,
     ) -> Result<Made, String> {
         keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
         let secret = self
@@ -255,9 +272,13 @@ impl Management {
                 label(skipped)
             ));
         }
+        notes.push(used_devices_note(&created.file));
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
             return Err(SALT_CHANGED.into());
+        }
+        if lock.is_locked() {
+            return Err(LOCKED_DURING_CREATION.into());
         }
         let line = self.write_key(&created.file)?;
         self.reload(&mut store, keys, &id);
