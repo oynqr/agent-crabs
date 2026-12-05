@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use crate::broker::{self, BrokerOptions};
-use crate::client::{self, ForgetOptions};
+use crate::client::{self, ClientOptions, ForgetOptions, SaltCommand};
 use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
@@ -23,6 +23,11 @@ Commands:
   prompt-window  Show one request in a window. Only the prompt command
                  starts this command.
   forget         Remove the tickets of this terminal from the agent.
+  list           Show the keys of the agent and the security keys that can
+                 decrypt each key.
+  status         Show the state of the agent.
+  salt-secret    Export, import or make the salt secret. Only root can use
+                 this command.
   version        Show the version.
   help           Show this help text.
 
@@ -71,8 +76,20 @@ Options of the prompt command:
 
 Options of the forget command:
   --all                      Remove all tickets.
+
+Options of the forget, list, status and salt-secret commands:
   --socket <path>            Use the agent socket at this path. The default
                              is the value of SSH_AUTH_SOCK.
+
+Subcommands of the salt-secret command:
+  export                     Write the salt secret as text. Keep this text
+                             in a safe location.
+  import                     Read the text of a salt secret from the
+                             standard input and use that salt secret. This
+                             is possible only if no key uses the current
+                             salt secret.
+  generate                   Make a new salt secret. This is possible only
+                             if no key uses the current salt secret.
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +100,9 @@ pub enum Command {
     Prompt(BrokerOptions),
     PromptWindow,
     Forget(ForgetOptions),
+    List(ClientOptions),
+    Status(ClientOptions),
+    SaltSecret(SaltCommand, ClientOptions),
 }
 
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
@@ -173,6 +193,39 @@ fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, le
     Ok(Some(options))
 }
 
+fn parse_client(parser: &mut lexopt::Parser) -> Result<Option<ClientOptions>, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = ClientOptions::default();
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(None),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    Ok(Some(options))
+}
+
+fn parse_salt_secret(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let command = match parser.next()? {
+        Some(Value(value)) => match value.string()?.as_str() {
+            "export" => SaltCommand::Export,
+            "import" => SaltCommand::Import,
+            "generate" => SaltCommand::Generate,
+            unknown => return Err(format!("unknown salt-secret command \"{unknown}\"").into()),
+        },
+        Some(Short('h') | Long("help")) => return Ok(Command::Help),
+        Some(argument) => return Err(argument.unexpected()),
+        None => return Err("give export, import or generate".into()),
+    };
+    Ok(parse_client(parser)?.map_or(Command::Help, |options| {
+        Command::SaltSecret(command, options)
+    }))
+}
+
 pub fn parse<I>(arguments: I) -> Result<Command, lexopt::Error>
 where
     I: IntoIterator,
@@ -203,6 +256,15 @@ where
                 return parse_forget(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Forget));
             }
+            "list" => {
+                return parse_client(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::List));
+            }
+            "status" => {
+                return parse_client(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::Status));
+            }
+            "salt-secret" => return parse_salt_secret(&mut parser),
             unknown => return Err(format!("unknown command \"{unknown}\"").into()),
         },
         _ => return Err(argument.unexpected()),
@@ -221,6 +283,11 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Prompt(options) => broker::run(&options),
         Command::PromptWindow => dialog::run(),
         Command::Forget(options) => client::forget(&options),
+        Command::List(options) => client::list(&options, output),
+        Command::Status(options) => client::status(&options, output),
+        Command::SaltSecret(command, options) => {
+            client::salt_secret(&options, command, &mut io::stdin().lock(), output)
+        }
     }?;
     output.flush()
 }
@@ -229,6 +296,38 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::daemon::ticket::TicketOptions;
+
+    #[test]
+    fn management_commands_are_parsed() {
+        let socket = ClientOptions {
+            socket: Some("/run/agent.sock".into()),
+        };
+        assert_eq!(
+            parse(["list"]).unwrap(),
+            Command::List(ClientOptions::default())
+        );
+        assert_eq!(
+            parse(["status", "--socket", "/run/agent.sock"]).unwrap(),
+            Command::Status(socket.clone())
+        );
+        assert_eq!(
+            parse(["salt-secret", "export"]).unwrap(),
+            Command::SaltSecret(SaltCommand::Export, ClientOptions::default())
+        );
+        assert_eq!(
+            parse(["salt-secret", "import", "--socket", "/run/agent.sock"]).unwrap(),
+            Command::SaltSecret(SaltCommand::Import, socket)
+        );
+        assert_eq!(
+            parse(["salt-secret", "generate"]).unwrap(),
+            Command::SaltSecret(SaltCommand::Generate, ClientOptions::default())
+        );
+        assert_eq!(parse(["list", "--help"]).unwrap(), Command::Help);
+        assert_eq!(parse(["salt-secret", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["salt-secret"]).is_err());
+        assert!(parse(["salt-secret", "rotate"]).is_err());
+        assert!(parse(["list", "--all"]).is_err());
+    }
 
     #[test]
     fn forget_options_are_parsed() {

@@ -63,3 +63,111 @@ fn a_failure_answer_is_an_error() {
     assert_eq!(server.join().unwrap(), forget_request(false));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+fn management_reply(outcome: &Outcome<'_>) -> &'static [u8] {
+    let mut frame = vec![0; LENGTH_PREFIX_LENGTH];
+    manage::reply(outcome, &mut frame);
+    let length = u32::try_from(frame.len() - LENGTH_PREFIX_LENGTH).unwrap();
+    frame[..LENGTH_PREFIX_LENGTH].copy_from_slice(&length.to_be_bytes());
+    frame.leak()
+}
+
+fn management_agent(name: &str, reply: &'static [u8]) -> (PathBuf, thread::JoinHandle<Vec<u8>>) {
+    let directory =
+        env::temp_dir().join(format!("agent-crabs-manage-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("agent.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut prefix = [0; LENGTH_PREFIX_LENGTH];
+        stream.read_exact(&mut prefix).unwrap();
+        let mut request = vec![0; usize::try_from(u32::from_be_bytes(prefix)).unwrap()];
+        stream.read_exact(&mut request).unwrap();
+        stream.write_all(reply).unwrap();
+        [&prefix[..], &request].concat()
+    });
+    (path, server)
+}
+
+fn sample_list() -> KeyList {
+    KeyList {
+        keys: vec![manage::KeyInfo {
+            line: "ssh-mldsa44-ed25519 AAAA work".into(),
+            source: manage::Source::State,
+            hidden: true,
+            labels: vec!["first".into(), "second".into()],
+        }],
+        problems: vec!["ignored /x: broken".into()],
+    }
+}
+
+#[test]
+fn management_answers_are_shown_or_are_errors() {
+    let options = |path: &PathBuf| ClientOptions {
+        socket: Some(path.clone()),
+    };
+    let payload = manage::encode_list(&sample_list());
+    let (path, server) = management_agent("done", management_reply(&Outcome::Done(&payload)));
+    let mut output = Vec::new();
+    list(&options(&path), &mut output).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format_list(&sample_list())
+    );
+    assert_eq!(
+        server.join().unwrap(),
+        management_request(LIST_EXTENSION, &[]).to_vec()
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let (path, server) = management_agent("refused", management_reply(&Outcome::Refused("no")));
+    let error = status(&options(&path), &mut Vec::new()).unwrap_err();
+    assert_eq!(error.to_string(), "no");
+    server.join().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let (path, server) = management_agent("failure", &FAILURE_REPLY);
+    let error = status(&options(&path), &mut Vec::new()).unwrap_err();
+    assert_eq!(error.to_string(), NOT_PERMITTED);
+    server.join().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn lists_and_states_are_written_as_text() {
+    let text = format_list(&sample_list());
+    assert!(text.starts_with(
+        "ssh-mldsa44-ed25519 AAAA work\n  stored key, security keys: first, second, removed with ssh-add"
+    ));
+    assert!(text.ends_with("problem: ignored /x: broken\n"));
+    assert_eq!(format_list(&KeyList::default()), "The agent has no keys.\n");
+    let state = Status {
+        locked: false,
+        keys: 2,
+        hidden: 1,
+        tickets: 0,
+        salt: manage::SaltOrigin::Stored,
+        salt_id: Some([0xab; 16]),
+        salt_exported: false,
+    };
+    let text = format_status(&state);
+    assert!(text.contains("agent: unlocked\n"));
+    assert!(text.contains("keys: 2 (1 removed with ssh-add)\n"));
+    assert!(text.contains(&format!("id {}, no backup was exported", "ab".repeat(16))));
+    let missing = Status {
+        salt: manage::SaltOrigin::Missing,
+        salt_id: None,
+        ..state
+    };
+    assert!(format_status(&missing).ends_with("salt secret: missing\n"));
+}
+
+#[test]
+fn salt_secret_text_is_limited() {
+    let contents = read_salt_text(&mut &b"c2VjcmV0\n"[..]).unwrap();
+    let mut reader = Reader::new(&contents);
+    assert_eq!(reader.str().unwrap(), "c2VjcmV0\n");
+    reader.finish().unwrap();
+    let long = vec![b'a'; MAXIMUM_SALT_TEXT_LENGTH];
+    assert!(read_salt_text(&mut &long[..]).is_err());
+}

@@ -2,15 +2,19 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use base64ct::{Base64, Encoding as _};
 use zeroize::Zeroizing;
 
 use super::keys::require_regular_file;
-use crate::keyfile::{SECRET_LENGTH, SaltSecret};
+use crate::keyfile::{SALT_SECRET_ID_LENGTH, SECRET_LENGTH, SaltSecret};
 use crate::storage::write_atomically;
 
 pub const SALT_SECRET_NAME: &str = "salt-secret";
+pub const SALT_MARKER_NAME: &str = "salt-secret-exported";
 const READ_ONLY_MODE: u32 = 0o400;
+const SALT_TEXT_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaltSource {
@@ -51,28 +55,102 @@ fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
     Ok(Some(SaltSecret::from_bytes(&bytes)))
 }
 
+pub fn open(
+    credentials: Option<&Path>,
+    state: &Path,
+    may_generate: bool,
+) -> io::Result<Option<(SaltSecret, SaltSource)>> {
+    if let Some(credentials) = credentials
+        && let Some(secret) = read_secret(&credentials.join(SALT_SECRET_NAME))?
+    {
+        return Ok(Some((secret, SaltSource::Declared)));
+    }
+    if let Some(secret) = read_secret(&state.join(SALT_SECRET_NAME))? {
+        return Ok(Some((secret, SaltSource::Stored)));
+    }
+    if !may_generate {
+        return Ok(None);
+    }
+    let secret = generate()?;
+    store(state, &secret)?;
+    Ok(Some((secret, SaltSource::Generated)))
+}
+
 pub fn load(
     credentials: Option<&Path>,
     state: &Path,
     may_generate: bool,
 ) -> io::Result<(SaltSecret, SaltSource)> {
-    if let Some(credentials) = credentials
-        && let Some(secret) = read_secret(&credentials.join(SALT_SECRET_NAME))?
-    {
-        return Ok((secret, SaltSource::Declared));
-    }
-    let stored = state.join(SALT_SECRET_NAME);
-    if let Some(secret) = read_secret(&stored)? {
-        return Ok((secret, SaltSource::Stored));
-    }
-    if !may_generate {
-        return Err(io::Error::new(
+    open(credentials, state, may_generate)?.ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::NotFound,
             "there are keys but no salt secret; restore or declare the salt secret of these keys",
-        ));
-    }
-    let secret = SaltSecret::generate().map_err(|error| io::Error::other(error.to_string()))?;
+        )
+    })
+}
+
+pub fn generate() -> io::Result<SaltSecret> {
+    SaltSecret::generate().map_err(|error| io::Error::other(error.to_string()))
+}
+
+pub fn store(state: &Path, secret: &SaltSecret) -> io::Result<()> {
     write_atomically(state, SALT_SECRET_NAME, secret.as_bytes())?;
-    fs::set_permissions(&stored, Permissions::from_mode(READ_ONLY_MODE))?;
-    Ok((secret, SaltSource::Generated))
+    fs::set_permissions(
+        state.join(SALT_SECRET_NAME),
+        Permissions::from_mode(READ_ONLY_MODE),
+    )
+}
+
+pub fn write_marker(state: &Path, id: &[u8; SALT_SECRET_ID_LENGTH]) -> io::Result<()> {
+    write_atomically(state, SALT_MARKER_NAME, id)
+}
+
+pub fn read_marker(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
+    let path = state.join(SALT_MARKER_NAME);
+    require_regular_file(&path).ok()?;
+    fs::read(path).ok()?.try_into().ok()
+}
+
+pub fn remove_marker(state: &Path) -> io::Result<()> {
+    match fs::remove_file(state.join(SALT_MARKER_NAME)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub fn to_text(secret: &SaltSecret) -> Zeroizing<String> {
+    let mut buffer = Zeroizing::new([0; SALT_TEXT_CAPACITY]);
+    let text = Base64::encode(secret.as_bytes(), &mut *buffer)
+        .expect("the salt secret text fits in the buffer");
+    Zeroizing::new(text.to_owned())
+}
+
+pub fn from_text(text: &str) -> Option<SaltSecret> {
+    let mut bytes = Zeroizing::new([0; SECRET_LENGTH]);
+    let decoded = Base64::decode(text.trim(), &mut *bytes).ok()?;
+    (decoded.len() == SECRET_LENGTH).then(|| SaltSecret::from_bytes(&bytes))
+}
+
+#[derive(Debug, Default)]
+pub struct SaltCell(RwLock<Option<Arc<SaltSecret>>>);
+
+impl SaltCell {
+    pub fn new(secret: Option<SaltSecret>) -> Self {
+        Self(RwLock::new(secret.map(Arc::new)))
+    }
+
+    pub fn shared(secret: Arc<SaltSecret>) -> Self {
+        Self(RwLock::new(Some(secret)))
+    }
+
+    pub fn current(&self) -> Option<Arc<SaltSecret>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn replace(&self, secret: SaltSecret) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(secret));
+    }
 }

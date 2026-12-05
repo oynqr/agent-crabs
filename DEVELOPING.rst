@@ -159,6 +159,27 @@ of ``Cargo.lock`` can be comments. The ``toolchain`` check makes sure that
 Cargo, rustc, Clippy and rustfmt have the version in ``rustVersion`` of
 ``flake.nix``.
 
+Management requests
+-------------------
+
+The commands ``list``, ``status``, ``forget`` and ``salt-secret`` send agent
+extension requests with names that end in ``@agent-crabs``. The module
+``src/manage.rs`` encodes these requests and their replies for the daemon and
+the command line. The daemon refuses these requests on a connection that sent
+a session bind, and from a user that is not the owner of the agent socket or
+root. Only root can use the ``salt-secret`` requests. A locked agent answers
+only the ``status`` request. A reply that is not a failure starts with an
+outcome: done with data, or refused with a reason that the command shows.
+
+The daemon keeps the salt secret in one shared cell. The signer and the
+management requests read the same cell. An import or a new salt secret holds
+the management lock while it writes the file, changes the cell and loads the
+keys again. The daemon refuses to change the salt secret while a key file in
+the state directory, in ``exports`` or in the declared keys uses it, or while
+such a file cannot be read. If keys exist but no salt secret, the daemon
+starts without a salt secret. Then only the security keys of OpenSSH work
+until root imports the backup of the salt secret.
+
 Performance
 -----------
 

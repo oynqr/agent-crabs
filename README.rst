@@ -117,6 +117,40 @@ Commands
     Use the agent socket at this path. The default is the value of
     ``SSH_AUTH_SOCK``.
 
+``agent-crabs list``
+  Show the keys of the agent and the security keys that can decrypt each key.
+  The command also shows the key files that the agent cannot use.
+
+  ``--socket <path>``
+    Use the agent socket at this path. The default is the value of
+    ``SSH_AUTH_SOCK``.
+
+``agent-crabs status``
+  Show the state of the agent: locked or unlocked, the number of keys, the
+  number of tickets and the salt secret.
+
+  ``--socket <path>``
+    Use the agent socket at this path. The default is the value of
+    ``SSH_AUTH_SOCK``.
+
+``agent-crabs salt-secret export``
+  Write the salt secret as text. Keep this text in a safe location. Only root
+  can use this command. Without the salt secret, the security keys cannot
+  decrypt the keys.
+
+``agent-crabs salt-secret import``
+  Read the text of a salt secret from the standard input and use that salt
+  secret. Only root can use this command. This is possible only if no key uses
+  the current salt secret. If the configuration declares a salt secret, change
+  the configuration instead.
+
+``agent-crabs salt-secret generate``
+  Make a new salt secret. Only root can use this command. This is possible only
+  if no key uses the current salt secret. If the configuration declares a salt
+  secret, change the configuration instead.
+
+  The three salt-secret commands also accept ``--socket <path>``.
+
 ``agent-crabs version``
   Show the version.
 

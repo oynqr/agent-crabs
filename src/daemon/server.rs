@@ -7,31 +7,39 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use std::thread;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 use super::activation::Listeners;
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
 use super::log;
+use super::manage::Management;
 use super::peer::{Peer, SocketKind, is_permitted};
 use super::session::Session;
 use super::workers::Workers;
 use crate::agent::Identities;
 use crate::agent::add::{AddIdentity, AddedKey};
 use crate::agent::message::{
-    EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE, FAILURE_REPLY, SUCCESS_REPLY, empty_frame,
-    patch_length,
+    EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE, FAILURE_REPLY, LENGTH_PREFIX_LENGTH,
+    SUCCESS_REPLY, empty_frame, patch_length,
 };
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
 use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::key::{Fingerprint, PublicKey};
+use crate::manage::{
+    self, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
+    SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+};
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 use crate::requester::ProcessStat;
 use crate::wire::{Reader, Writer as _};
@@ -48,6 +56,7 @@ pub const QUERY_EXTENSION: &str = "query";
 pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
 pub const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
 pub const ROOT_UID: u32 = 0;
+const SECRET_REPLY_CAPACITY: usize = 256;
 pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const NO_TERMINAL: u32 = 0;
@@ -76,6 +85,10 @@ pub trait Signer: Send + Sync {
     fn forget(&self, _scope: Forget) -> usize {
         0
     }
+
+    fn tickets(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -95,6 +108,7 @@ pub enum Reply {
     Static(&'static [u8]),
     Shared(Arc<[u8]>),
     Owned(Vec<u8>),
+    Secret(Zeroizing<Vec<u8>>),
 }
 
 impl Deref for Reply {
@@ -105,6 +119,7 @@ impl Deref for Reply {
             Self::Static(reply) => reply,
             Self::Shared(reply) => reply,
             Self::Owned(reply) => reply,
+            Self::Secret(reply) => reply,
         }
     }
 }
@@ -129,6 +144,13 @@ fn session_bind(contents: &[u8], peer: Peer, session: &mut Session) -> Reply {
     }
 }
 
+fn salt_text(contents: &[u8]) -> Option<Zeroizing<String>> {
+    let mut reader = Reader::new(contents);
+    let text = reader.str().ok()?;
+    reader.finish().ok()?;
+    Some(Zeroizing::new(text.to_owned()))
+}
+
 const fn status(success: bool) -> Reply {
     if success {
         Reply::Static(&SUCCESS_REPLY)
@@ -148,6 +170,7 @@ pub struct Daemon {
     pending_brokers: Arc<AtomicUsize>,
     table: ConnectionTable,
     workers: Arc<Workers>,
+    management: OnceLock<Management>,
 }
 
 struct Activity {
@@ -266,7 +289,12 @@ impl Daemon {
             pending_brokers: Arc::new(AtomicUsize::new(0)),
             table: ConnectionTable::default(),
             workers: Workers::new("agent-client", MAXIMUM_WAITING_WORKERS, WORKER_IDLE_TIMEOUT),
+            management: OnceLock::new(),
         })
+    }
+
+    pub fn set_management(&self, management: Management) -> bool {
+        self.management.set(management).is_ok()
     }
 
     pub const fn owner(&self) -> u32 {
@@ -353,6 +381,11 @@ impl Daemon {
             Request::Extension { name, contents } if *name == SESSION_BIND_EXTENSION => {
                 session_bind(contents, peer, session)
             }
+            Request::Extension { name, contents }
+                if *name == STATUS_EXTENSION && self.vendor_extension_permitted(peer, session) =>
+            {
+                self.manage(name, contents, peer)
+            }
             _ => status(false),
         }
     }
@@ -377,11 +410,75 @@ impl Daemon {
                 }
                 match name {
                     FORGET_EXTENSION => status(self.forget_tickets(contents, peer)),
+                    LIST_EXTENSION
+                    | STATUS_EXTENSION
+                    | SALT_EXPORT_EXTENSION
+                    | SALT_IMPORT_EXTENSION
+                    | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer),
                     _ => status(false),
                 }
             }
             _ => status(false),
         }
+    }
+
+    fn manage(&self, name: &str, contents: &[u8], peer: Peer) -> Reply {
+        let Some(management) = self.management.get() else {
+            return status(false);
+        };
+        let mut payload = Zeroizing::new(Vec::with_capacity(SECRET_REPLY_CAPACITY));
+        let result = match name {
+            LIST_EXTENSION | STATUS_EXTENSION | SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION
+                if !contents.is_empty() =>
+            {
+                return status(false);
+            }
+            LIST_EXTENSION => {
+                payload.extend(manage::encode_list(&management.list(&self.store())));
+                Ok(())
+            }
+            STATUS_EXTENSION => {
+                payload.extend(manage::encode_status(&management.status(
+                    &self.store(),
+                    self.lock.is_locked(),
+                    self.signer.tickets(),
+                )));
+                Ok(())
+            }
+            _ if peer.uid != ROOT_UID => {
+                Err("only root may show or change the salt secret".to_owned())
+            }
+            SALT_EXPORT_EXTENSION => management.export_salt().map(|text| payload.put_str(&text)),
+            SALT_IMPORT_EXTENSION => match salt_text(contents) {
+                Some(text) => management
+                    .import_salt(&text, &self.keys)
+                    .map(|message| payload.put_str(&message)),
+                None => return status(false),
+            },
+            _ => management
+                .generate_salt(&self.keys)
+                .map(|message| payload.put_str(&message)),
+        };
+        if name != LIST_EXTENSION && name != STATUS_EXTENSION {
+            match &result {
+                Ok(()) => log::notice(format_args!("process {} used {name}", peer.pid)),
+                Err(reason) => log::warning(format_args!(
+                    "refused {name} for process {}: {reason}",
+                    peer.pid
+                )),
+            }
+        }
+        let outcome = match &result {
+            Ok(()) => Outcome::Done(&payload),
+            Err(reason) => Outcome::Refused(reason),
+        };
+        let mut frame = Zeroizing::new(Vec::with_capacity(
+            LENGTH_PREFIX_LENGTH + SECRET_REPLY_CAPACITY + payload.len(),
+        ));
+        frame.put_u32(0);
+        manage::reply(&outcome, &mut frame);
+        patch_length(&mut frame);
+        Reply::Secret(frame)
     }
 
     fn forget_tickets(&self, contents: &[u8], peer: Peer) -> bool {

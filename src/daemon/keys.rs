@@ -14,6 +14,8 @@ pub const KEYS_DIRECTORY: &str = "keys";
 pub const KEY_SUFFIX: &str = ".key";
 pub const DECLARED_KEY_PREFIX: &str = "key-";
 pub const DECLARED_SK_KEY_PREFIX: &str = "sk-";
+pub const MISSING_SALT_SECRET: &str =
+    "the salt secret is missing; import its backup with \"agent-crabs salt-secret import\"";
 const HIDDEN_PREFIX: char = '.';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +201,47 @@ impl KeyStore {
         true
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = (&Arc<LoadedKey>, bool)> {
+        self.entries.iter().map(|entry| (&entry.key, entry.hidden))
+    }
+
+    pub fn reload(&mut self, loaded: Self) -> Result<(), IdentityError> {
+        let hidden: Vec<Vec<u8>> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.hidden && entry.key.source != KeySource::Runtime)
+            .map(|entry| entry.key.public_key.to_blob())
+            .collect();
+        let mut entries: Vec<Entry> = loaded
+            .entries
+            .into_iter()
+            .map(|entry| Entry {
+                hidden: hidden.contains(&entry.key.public_key.to_blob()),
+                key: entry.key,
+            })
+            .collect();
+        for entry in &self.entries {
+            let blob = entry.key.public_key.to_blob();
+            if entry.key.source == KeySource::Runtime
+                && !entries
+                    .iter()
+                    .any(|kept| kept.key.public_key.to_blob() == blob)
+            {
+                entries.push(Entry {
+                    key: Arc::clone(&entry.key),
+                    hidden: entry.hidden,
+                });
+            }
+        }
+        let (visible, identities) = list(&entries)?;
+        self.entries = entries;
+        self.visible = visible;
+        self.answer = identities.answer().into();
+        self.identities = identities;
+        self.next_expiry = next_expiry(&self.entries);
+        Ok(())
+    }
+
     pub fn remove_all(&mut self) {
         self.entries
             .retain(|entry| entry.key.source != KeySource::Runtime);
@@ -247,7 +290,7 @@ pub fn require_regular_file(path: &Path) -> io::Result<()> {
     }
 }
 
-fn read_bounded(path: &Path) -> io::Result<String> {
+pub fn read_bounded(path: &Path) -> io::Result<String> {
     require_regular_file(path)?;
     let file = File::open(path)?;
     let metadata = file.metadata()?;
@@ -290,10 +333,13 @@ fn sorted_entries(directory: &Path) -> io::Result<Vec<(String, PathBuf)>> {
 fn composite_key(
     path: &Path,
     source: KeySource,
-    salt_secret_id: &[u8; SALT_SECRET_ID_LENGTH],
+    salt_secret_id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
 ) -> Result<LoadedKey, String> {
     let text = read_bounded(path).map_err(|error| error.to_string())?;
     let file = KeyFile::from_armored(&text).map_err(|error| error.to_string())?;
+    let Some(salt_secret_id) = salt_secret_id else {
+        return Err(MISSING_SALT_SECRET.into());
+    };
     if file.salt_secret_id() != salt_secret_id {
         return Err("the key was made with a different salt secret".into());
     }
@@ -346,7 +392,7 @@ pub fn has_declared_keys(credentials: &Path) -> bool {
     })
 }
 
-fn is_ignored(name: &str) -> bool {
+pub fn is_ignored(name: &str) -> bool {
     name.starts_with(HIDDEN_PREFIX)
 }
 
@@ -395,6 +441,14 @@ pub fn load(
     credentials: Option<&Path>,
     state: &Path,
     salt_secret_id: &[u8; SALT_SECRET_ID_LENGTH],
+) -> (KeyStore, Vec<String>) {
+    load_with(credentials, state, Some(salt_secret_id))
+}
+
+pub fn load_with(
+    credentials: Option<&Path>,
+    state: &Path,
+    salt_secret_id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
 ) -> (KeyStore, Vec<String>) {
     let mut problems = Vec::new();
     let mut store = KeyStore::default();

@@ -24,6 +24,8 @@ pub mod keyfile;
 #[forbid(unsafe_code)]
 pub mod keyring;
 #[forbid(unsafe_code)]
+pub mod manage;
+#[forbid(unsafe_code)]
 pub mod openssh_key;
 #[forbid(unsafe_code)]
 pub mod prompt;

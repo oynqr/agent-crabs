@@ -13,8 +13,9 @@ use super::first_path;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
 use super::log::{Level, journal_line};
+use super::manage::Management;
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
-use super::salt::{self, SALT_SECRET_NAME, SaltSource};
+use super::salt::{self, SALT_SECRET_NAME, SaltCell, SaltSource};
 use super::server::{Daemon, Forget, SignRequest, Signer};
 use super::session::{
     BindError, BindOutcome, MAXIMUM_HOST_KEY_LENGTH, MAXIMUM_SESSION_BINDS,
@@ -28,13 +29,18 @@ use crate::agent::add::{
 use crate::agent::message::{
     ADD_ID_CONSTRAINED, ADD_IDENTITY, EXTENSION, EXTENSION_FAILURE_REPLY, EXTENSION_RESPONSE,
     FAILURE_REPLY, IDENTITIES_ANSWER, LENGTH_PREFIX_LENGTH, LOCK, REMOVE_ALL_IDENTITIES,
-    REMOVE_IDENTITY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS_REPLY, UNLOCK,
+    REMOVE_IDENTITY, REQUEST_IDENTITIES, SIGN_REQUEST, SIGN_RESPONSE, SUCCESS, SUCCESS_REPLY,
+    UNLOCK,
 };
 use crate::client::forget_message;
 use crate::composite::CompositeSeed;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
+};
+use crate::manage::{
+    self, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
+    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, SaltOrigin,
 };
 use crate::prompt::{BrokerRegistry, Purpose};
 use crate::requester::ProcessStat;
@@ -1228,6 +1234,337 @@ fn lock_and_remove_forget_tickets() {
             Forget::All,
             Forget::All
         ]
+    );
+}
+
+const STATE_KEY: &str = "state.key";
+const EXPORTED_KEY: &str = "exported.key";
+const READ_ONLY_MODE: u32 = 0o400;
+const MODE_BITS: u32 = 0o777;
+
+fn root_peer() -> Peer {
+    Peer {
+        uid: ROOT_UID,
+        ..own_peer()
+    }
+}
+
+fn management_daemon(
+    directory: &Directory,
+    salt_secret: Option<SaltSecret>,
+    origin: SaltOrigin,
+) -> (Arc<Daemon>, Arc<SaltCell>) {
+    let state = directory.subdirectory("state");
+    let salt_id = salt_secret.as_ref().map(SaltSecret::id);
+    let (store, problems) = keys::load_with(None, &state, salt_id.as_ref());
+    let salt = Arc::new(SaltCell::new(salt_secret));
+    let daemon = Daemon::new(
+        current_uid(),
+        store,
+        BrokerRegistry::new(),
+        Box::new(Arc::new(RecordingSigner::default())),
+    );
+    assert!(daemon.set_management(Management::new(
+        state,
+        None,
+        Arc::clone(&salt),
+        origin,
+        problems,
+    )));
+    (daemon, salt)
+}
+
+fn management_call(
+    daemon: &Daemon,
+    peer: Peer,
+    name: &str,
+    contents: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut message = vec![EXTENSION];
+    message.put_str(name);
+    message.extend_from_slice(contents);
+    let reply = daemon.dispatch(&message, peer, None);
+    let body = &reply[LENGTH_PREFIX_LENGTH..];
+    if body == &FAILURE_REPLY[LENGTH_PREFIX_LENGTH..] {
+        return Err("failure".into());
+    }
+    assert_eq!(body[0], SUCCESS);
+    match manage::parse_reply(&body[1..]).unwrap() {
+        Outcome::Done(payload) => Ok(payload.to_vec()),
+        Outcome::Refused(reason) => Err(reason.to_owned()),
+    }
+}
+
+fn text_payload(payload: &[u8]) -> String {
+    let mut reader = Reader::new(payload);
+    let text = reader.str().unwrap().to_owned();
+    reader.finish().unwrap();
+    text
+}
+
+fn salt_request(text: &str) -> Vec<u8> {
+    let mut contents = Vec::new();
+    contents.put_str(text);
+    contents
+}
+
+fn status_of(daemon: &Daemon) -> manage::Status {
+    manage::decode_status(&management_call(daemon, own_peer(), STATUS_EXTENSION, &[]).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn list_and_status_show_the_keys_and_the_salt_secret() {
+    let directory = Directory::new();
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let keys = directory.subdirectory("state/keys");
+    write_key(&keys, STATE_KEY, &key_file(&salt_secret, 1, "work"));
+    let other = SaltSecret::from_bytes(&OTHER_SALT);
+    write_key(&keys, "other.key", &key_file(&other, 2, "old"));
+    let (daemon, _) = management_daemon(&directory, Some(salt_secret), SaltOrigin::Stored);
+    let list =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(list.keys.len(), 1);
+    assert!(list.keys[0].line.starts_with("ssh-mldsa44-ed25519 "));
+    assert!(list.keys[0].line.ends_with(" work"));
+    assert_eq!(list.keys[0].source, manage::Source::State);
+    assert_eq!(list.keys[0].labels, vec!["Test Key".to_owned()]);
+    assert!(!list.keys[0].hidden);
+    assert_eq!(list.problems.len(), 1, "{:?}", list.problems);
+    let status = status_of(&daemon);
+    assert!(!status.locked);
+    assert_eq!(status.keys, 1);
+    assert_eq!(status.salt, SaltOrigin::Stored);
+    assert_eq!(status.salt_id, Some(SaltSecret::from_bytes(&SALT).id()));
+    assert!(!status.salt_exported);
+    assert_eq!(
+        &daemon.dispatch(&passphrase_message(LOCK, b"secret"), own_peer(), None)[..],
+        SUCCESS_REPLY
+    );
+    assert!(status_of(&daemon).locked);
+    assert_eq!(
+        management_call(&daemon, own_peer(), LIST_EXTENSION, &[]),
+        Err("failure".into())
+    );
+    assert_eq!(
+        management_call(&daemon, own_peer(), LIST_EXTENSION, &[0]),
+        Err("failure".into())
+    );
+}
+
+#[test]
+fn salt_secret_commands_are_only_for_root() {
+    let directory = Directory::new();
+    let (daemon, _) = management_daemon(
+        &directory,
+        Some(SaltSecret::from_bytes(&SALT)),
+        SaltOrigin::Stored,
+    );
+    let refused = management_call(&daemon, own_peer(), SALT_EXPORT_EXTENSION, &[]).unwrap_err();
+    assert!(refused.contains("only root"), "{refused}");
+    assert!(management_call(&daemon, own_peer(), SALT_GENERATE_EXTENSION, &[]).is_err());
+    let stranger = Peer {
+        uid: current_uid() + 1,
+        ..own_peer()
+    };
+    assert_eq!(
+        management_call(&daemon, stranger, STATUS_EXTENSION, &[]),
+        Err("failure".into())
+    );
+    let text =
+        text_payload(&management_call(&daemon, root_peer(), SALT_EXPORT_EXTENSION, &[]).unwrap());
+    assert_eq!(
+        salt::from_text(&text).unwrap().id(),
+        SaltSecret::from_bytes(&SALT).id()
+    );
+    assert!(status_of(&daemon).salt_exported);
+    let mut bound = Session::default();
+    assert!(bound.bind(b"not a bind").is_err());
+    let mut message = vec![EXTENSION];
+    message.put_str(SALT_EXPORT_EXTENSION);
+    assert_eq!(
+        &daemon.dispatch_on(&message, root_peer(), None, &mut bound)[..],
+        FAILURE_REPLY
+    );
+}
+
+#[test]
+fn the_salt_secret_is_kept_while_keys_use_it() {
+    let directory = Directory::new();
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let keys = directory.subdirectory("state/keys");
+    let exports = directory.subdirectory("state/exports");
+    write_key(&keys, STATE_KEY, &key_file(&salt_secret, 1, "work"));
+    write_key(
+        &exports,
+        EXPORTED_KEY,
+        &key_file(&salt_secret, 2, "exported"),
+    );
+    fs::write(exports.join("broken.key"), "not a key").unwrap();
+    let (daemon, salt) = management_daemon(&directory, Some(salt_secret), SaltOrigin::Stored);
+    let other = salt::to_text(&SaltSecret::from_bytes(&OTHER_SALT));
+    let refused = management_call(
+        &daemon,
+        root_peer(),
+        SALT_IMPORT_EXTENSION,
+        &salt_request(&other),
+    )
+    .unwrap_err();
+    for name in [STATE_KEY, EXPORTED_KEY, "broken.key"] {
+        assert!(refused.contains(name), "{refused}");
+    }
+    assert!(management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).is_err());
+    assert_eq!(
+        salt.current().unwrap().id(),
+        SaltSecret::from_bytes(&SALT).id()
+    );
+    let same = salt::to_text(&SaltSecret::from_bytes(&SALT));
+    let message = text_payload(
+        &management_call(
+            &daemon,
+            root_peer(),
+            SALT_IMPORT_EXTENSION,
+            &salt_request(&same),
+        )
+        .unwrap(),
+    );
+    assert!(message.contains("already"), "{message}");
+    assert!(status_of(&daemon).salt_exported);
+    let bad = management_call(
+        &daemon,
+        root_peer(),
+        SALT_IMPORT_EXTENSION,
+        &salt_request("short"),
+    )
+    .unwrap_err();
+    assert!(bad.contains("not a backup"), "{bad}");
+    let mut long = salt_request(&same);
+    long.push(0);
+    assert_eq!(
+        management_call(&daemon, root_peer(), SALT_IMPORT_EXTENSION, &long),
+        Err("failure".into())
+    );
+}
+
+#[test]
+fn an_imported_salt_secret_makes_the_waiting_keys_usable() {
+    let directory = Directory::new();
+    let imported = SaltSecret::from_bytes(&OTHER_SALT);
+    let keys = directory.subdirectory("state/keys");
+    write_key(&keys, STATE_KEY, &key_file(&imported, 1, "restored"));
+    let state = directory.path("state");
+    assert!(salt::open(None, &state, false).unwrap().is_none());
+    let (daemon, salt) = management_daemon(&directory, None, SaltOrigin::Missing);
+    let before =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(before.keys, Vec::new());
+    assert!(before.problems[0].contains(keys::MISSING_SALT_SECRET));
+    let status = status_of(&daemon);
+    assert_eq!(status.salt, SaltOrigin::Missing);
+    assert_eq!(status.salt_id, None);
+    assert!(management_call(&daemon, root_peer(), SALT_EXPORT_EXTENSION, &[]).is_err());
+    let text = salt::to_text(&imported);
+    management_call(
+        &daemon,
+        root_peer(),
+        SALT_IMPORT_EXTENSION,
+        &salt_request(&text),
+    )
+    .unwrap();
+    assert_eq!(salt.current().unwrap().id(), imported.id());
+    let after =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(after.keys.len(), 1);
+    assert!(after.problems.is_empty(), "{:?}", after.problems);
+    let status = status_of(&daemon);
+    assert_eq!(status.salt, SaltOrigin::Stored);
+    assert_eq!(status.salt_id, Some(imported.id()));
+    assert!(status.salt_exported);
+    let path = state.join(SALT_SECRET_NAME);
+    assert_eq!(fs::read(&path).unwrap(), OTHER_SALT);
+    assert_eq!(
+        fs::metadata(&path).unwrap().mode() & MODE_BITS,
+        READ_ONLY_MODE
+    );
+    let (reopened, _) = salt::open(None, &state, false).unwrap().unwrap();
+    assert_eq!(reopened.id(), imported.id());
+}
+
+#[test]
+fn a_declared_salt_secret_is_never_replaced() {
+    let directory = Directory::new();
+    let (daemon, salt) = management_daemon(
+        &directory,
+        Some(SaltSecret::from_bytes(&SALT)),
+        SaltOrigin::Declared,
+    );
+    let text = salt::to_text(&SaltSecret::from_bytes(&OTHER_SALT));
+    for (name, contents) in [
+        (SALT_IMPORT_EXTENSION, salt_request(&text)),
+        (SALT_GENERATE_EXTENSION, Vec::new()),
+    ] {
+        let refused = management_call(&daemon, root_peer(), name, &contents).unwrap_err();
+        assert!(refused.contains("declared"), "{refused}");
+    }
+    assert_eq!(
+        salt.current().unwrap().id(),
+        SaltSecret::from_bytes(&SALT).id()
+    );
+    assert!(!directory.path("state").join(SALT_SECRET_NAME).exists());
+}
+
+#[test]
+fn a_new_salt_secret_is_made_only_without_dependent_keys() {
+    let directory = Directory::new();
+    let old = SaltSecret::from_bytes(&SALT);
+    let state = directory.subdirectory("state");
+    salt::store(&state, &old).unwrap();
+    salt::write_marker(&state, &old.id()).unwrap();
+    let (daemon, salt) = management_daemon(&directory, Some(old), SaltOrigin::Stored);
+    management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
+    let new = salt.current().unwrap();
+    assert_ne!(new.id(), SaltSecret::from_bytes(&SALT).id());
+    assert_eq!(
+        fs::read(state.join(SALT_SECRET_NAME)).unwrap(),
+        new.as_bytes()
+    );
+    assert_eq!(salt::read_marker(&state), None);
+    let status = status_of(&daemon);
+    assert_eq!(status.salt, SaltOrigin::Generated);
+    assert!(!status.salt_exported);
+}
+
+#[test]
+fn reloaded_keys_keep_added_keys_and_removals() {
+    let directory = Directory::new();
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let keys = directory.subdirectory("state/keys");
+    write_key(&keys, STATE_KEY, &key_file(&salt_secret, 1, "work"));
+    write_key(&keys, "second.key", &key_file(&salt_secret, 2, "second"));
+    let state = directory.path("state");
+    let (mut store, _) = keys::load(None, &state, &salt_secret.id());
+    store
+        .add(LoadedKey {
+            source: KeySource::Runtime,
+            ..sk_key(TEST_APPLICATION)
+        })
+        .unwrap();
+    let removed = store.keys()[0].public_key.to_blob();
+    assert!(store.remove(&removed));
+    assert_eq!(store.keys().len(), 2);
+    let (loaded, _) = keys::load(None, &state, &salt_secret.id());
+    store.reload(loaded).unwrap();
+    assert_eq!(store.keys().len(), 2);
+    assert!(store.find(&removed).is_none());
+    assert_eq!(store.entries().count(), 3);
+    assert!(
+        store
+            .keys()
+            .iter()
+            .any(|key| key.source == KeySource::Runtime)
     );
 }
 

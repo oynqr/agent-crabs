@@ -10,8 +10,9 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::fido::{Candidate, DeviceSource, FidoManager};
-use super::keys::{LoadedKey, SkKey, StoredKey};
+use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
+use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
 use crate::composite;
@@ -678,7 +679,7 @@ pub struct FidoSigner {
     manager: FidoManager,
     source: Arc<dyn DeviceSource>,
     registry: Arc<BrokerRegistry>,
-    salt_secret: Arc<SaltSecret>,
+    salt: Arc<SaltCell>,
     config: SignerConfig,
     tickets: Option<Arc<Tickets>>,
 }
@@ -691,11 +692,22 @@ impl FidoSigner {
         salt_secret: Arc<SaltSecret>,
         config: SignerConfig,
     ) -> Self {
+        let salt = Arc::new(SaltCell::shared(salt_secret));
+        Self::with_salt(manager, source, registry, salt, config)
+    }
+
+    pub fn with_salt(
+        manager: FidoManager,
+        source: Arc<dyn DeviceSource>,
+        registry: Arc<BrokerRegistry>,
+        salt: Arc<SaltCell>,
+        config: SignerConfig,
+    ) -> Self {
         Self {
             manager,
             source,
             registry,
-            salt_secret,
+            salt,
             config,
             tickets: None,
         }
@@ -824,10 +836,14 @@ impl Signer for FidoSigner {
         {
             return Some(blob);
         }
+        let Some(salt_secret) = self.salt.current() else {
+            log::warning(format_args!("{MISSING_SALT_SECRET}"));
+            return None;
+        };
         let job = Job {
             source: Arc::clone(&self.source),
             registry: Arc::clone(&self.registry),
-            salt_secret: Arc::clone(&self.salt_secret),
+            salt_secret,
             config: self.config,
             key: Arc::clone(request.key),
             data: request.data.to_vec(),
@@ -868,5 +884,9 @@ impl Signer for FidoSigner {
             Forget::Key(key) => tickets.forget_key(key),
             Forget::Terminal { tty, session } => tickets.forget_terminal(tty, session),
         }
+    }
+
+    fn tickets(&self) -> usize {
+        self.tickets.as_ref().map_or(0, |tickets| tickets.len())
     }
 }

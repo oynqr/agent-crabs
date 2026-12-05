@@ -3,6 +3,7 @@ pub mod fido;
 pub mod keys;
 pub mod lock;
 pub mod log;
+pub mod manage;
 pub mod peer;
 pub mod salt;
 pub mod server;
@@ -27,13 +28,16 @@ use std::time::Duration;
 
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
+use crate::keyfile::SaltSecret;
 use crate::keyring::TicketStore;
+use crate::manage::SaltOrigin;
 use crate::prompt::BrokerRegistry;
 use activation::{ActivationError, Listeners};
 use fido::{FidoManager, HidrawSource};
 use log::Level;
+use manage::Management;
 use peer::socket_owner;
-use salt::SaltSource;
+use salt::{SaltCell, SaltSource};
 use server::Daemon;
 use signer::{FidoSigner, SignerConfig};
 use ticket::{ProcTerminals, TicketOptions, Tickets};
@@ -147,6 +151,14 @@ fn start_tickets(options: &TicketOptions) -> Result<Option<Arc<Tickets>>, Daemon
     Ok(Some(Arc::new(tickets)))
 }
 
+const fn salt_origin(source: SaltSource) -> SaltOrigin {
+    match source {
+        SaltSource::Declared => SaltOrigin::Declared,
+        SaltSource::Stored => SaltOrigin::Stored,
+        SaltSource::Generated => SaltOrigin::Generated,
+    }
+}
+
 fn report_salt_source(source: SaltSource, state: &Path) {
     match source {
         SaltSource::Generated => log::warning(format_args!(
@@ -171,30 +183,39 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     let credentials = env::var_os(CREDENTIALS_DIRECTORY_VARIABLE).map(PathBuf::from);
     let has_keys = credentials.as_deref().is_some_and(keys::has_declared_keys)
         || keys::has_stored_keys(&state);
-    let (salt_secret, source) = salt::load(credentials.as_deref(), &state, !has_keys)
+    let opened = salt::open(credentials.as_deref(), &state, !has_keys)
         .map_err(failed("the salt secret is not usable"))?;
-    report_salt_source(source, &state);
-    let (keys, problems) = keys::load(credentials.as_deref(), &state, &salt_secret.id());
-    for problem in problems {
+    let (salt_secret, origin) = if let Some((secret, source)) = opened {
+        report_salt_source(source, &state);
+        (Some(secret), salt_origin(source))
+    } else {
+        log::error(format_args!("{}", keys::MISSING_SALT_SECRET));
+        (None, SaltOrigin::Missing)
+    };
+    let salt_id = salt_secret.as_ref().map(SaltSecret::id);
+    let (keys, problems) = keys::load_with(credentials.as_deref(), &state, salt_id.as_ref());
+    for problem in &problems {
         log::warning(format_args!("{problem}"));
     }
+    let salt = Arc::new(SaltCell::new(salt_secret));
     log::notice(format_args!(
         "started for uid {owner} with {} keys",
         keys.keys().len()
     ));
     let registry = BrokerRegistry::new();
     let manager = FidoManager::start().map_err(failed("the security key thread cannot start"))?;
-    let mut signer = FidoSigner::new(
+    let mut signer = FidoSigner::with_salt(
         manager,
         Arc::new(HidrawSource),
         Arc::clone(&registry),
-        Arc::new(salt_secret),
+        Arc::clone(&salt),
         options.signer_config(),
     );
     if let Some(tickets) = tickets {
         signer.set_tickets(tickets);
     }
     let daemon = Daemon::new(owner, keys, registry, Box::new(signer));
+    daemon.set_management(Management::new(state, credentials, salt, origin, problems));
     daemon
         .run(listeners)
         .map_err(failed("the daemon cannot start"))

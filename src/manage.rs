@@ -1,0 +1,241 @@
+use crate::agent::message::SUCCESS;
+use crate::keyfile::SALT_SECRET_ID_LENGTH;
+use crate::wire::{FormatError, Reader, Writer as _};
+
+pub const LIST_EXTENSION: &str = "list@agent-crabs";
+pub const STATUS_EXTENSION: &str = "status@agent-crabs";
+pub const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
+pub const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
+pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
+
+const OUTCOME_DONE: u8 = 0;
+const OUTCOME_REFUSED: u8 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Declared,
+    State,
+    Runtime,
+}
+
+impl Source {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Declared => 0,
+            Self::State => 1,
+            Self::Runtime => 2,
+        }
+    }
+
+    const fn from_code(code: u8) -> Result<Self, FormatError> {
+        match code {
+            0 => Ok(Self::Declared),
+            1 => Ok(Self::State),
+            2 => Ok(Self::Runtime),
+            _ => Err(FormatError("unknown key source")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::State => "stored",
+            Self::Runtime => "added",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaltOrigin {
+    Declared,
+    Stored,
+    Generated,
+    Missing,
+}
+
+impl SaltOrigin {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Declared => 0,
+            Self::Stored => 1,
+            Self::Generated => 2,
+            Self::Missing => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Result<Self, FormatError> {
+        match code {
+            0 => Ok(Self::Declared),
+            1 => Ok(Self::Stored),
+            2 => Ok(Self::Generated),
+            3 => Ok(Self::Missing),
+            _ => Err(FormatError("unknown salt secret origin")),
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::Stored => "stored",
+            Self::Generated => "generated",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyInfo {
+    pub line: String,
+    pub source: Source,
+    pub hidden: bool,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyList {
+    pub keys: Vec<KeyInfo>,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub locked: bool,
+    pub keys: u32,
+    pub hidden: u32,
+    pub tickets: u32,
+    pub salt: SaltOrigin,
+    pub salt_id: Option<[u8; SALT_SECRET_ID_LENGTH]>,
+    pub salt_exported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome<'a> {
+    Done(&'a [u8]),
+    Refused(&'a str),
+}
+
+fn put_count(output: &mut Vec<u8>, count: usize) {
+    output.put_u32(u32::try_from(count).unwrap_or(u32::MAX));
+}
+
+fn put_strings(output: &mut Vec<u8>, values: &[String]) {
+    put_count(output, values.len());
+    for value in values {
+        output.put_str(value);
+    }
+}
+
+fn strings(reader: &mut Reader<'_>) -> Result<Vec<String>, FormatError> {
+    let count = reader.u32()?;
+    let mut values = Vec::new();
+    for _ in 0..count {
+        values.push(reader.str()?.to_owned());
+    }
+    Ok(values)
+}
+
+fn boolean(reader: &mut Reader<'_>) -> Result<bool, FormatError> {
+    match reader.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(FormatError("unknown boolean value")),
+    }
+}
+
+pub fn reply(outcome: &Outcome<'_>, message: &mut Vec<u8>) {
+    message.put_u8(SUCCESS);
+    match outcome {
+        Outcome::Done(payload) => {
+            message.put_u8(OUTCOME_DONE);
+            message.extend_from_slice(payload);
+        }
+        Outcome::Refused(reason) => {
+            message.put_u8(OUTCOME_REFUSED);
+            message.put_str(reason);
+        }
+    }
+}
+
+pub fn parse_reply(contents: &[u8]) -> Result<Outcome<'_>, FormatError> {
+    let mut reader = Reader::new(contents);
+    match reader.u8()? {
+        OUTCOME_DONE => Ok(Outcome::Done(&contents[1..])),
+        OUTCOME_REFUSED => {
+            let reason = reader.str()?;
+            reader.finish()?;
+            Ok(Outcome::Refused(reason))
+        }
+        _ => Err(FormatError("unknown outcome")),
+    }
+}
+
+pub fn encode_list(list: &KeyList) -> Vec<u8> {
+    let mut output = Vec::new();
+    put_count(&mut output, list.keys.len());
+    for key in &list.keys {
+        output.put_str(&key.line);
+        output.put_u8(key.source.code());
+        output.put_u8(u8::from(key.hidden));
+        put_strings(&mut output, &key.labels);
+    }
+    put_strings(&mut output, &list.problems);
+    output
+}
+
+pub fn decode_list(payload: &[u8]) -> Result<KeyList, FormatError> {
+    let mut reader = Reader::new(payload);
+    let count = reader.u32()?;
+    let mut keys = Vec::new();
+    for _ in 0..count {
+        keys.push(KeyInfo {
+            line: reader.str()?.to_owned(),
+            source: Source::from_code(reader.u8()?)?,
+            hidden: boolean(&mut reader)?,
+            labels: strings(&mut reader)?,
+        });
+    }
+    let problems = strings(&mut reader)?;
+    reader.finish()?;
+    Ok(KeyList { keys, problems })
+}
+
+pub fn encode_status(status: &Status) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.put_u8(u8::from(status.locked));
+    output.put_u32(status.keys);
+    output.put_u32(status.hidden);
+    output.put_u32(status.tickets);
+    output.put_u8(status.salt.code());
+    output.put_string(status.salt_id.as_ref().map_or(&[][..], |id| &id[..]));
+    output.put_u8(u8::from(status.salt_exported));
+    output
+}
+
+pub fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
+    let mut reader = Reader::new(payload);
+    let locked = boolean(&mut reader)?;
+    let keys = reader.u32()?;
+    let hidden = reader.u32()?;
+    let tickets = reader.u32()?;
+    let salt = SaltOrigin::from_code(reader.u8()?)?;
+    let id = reader.string()?;
+    let salt_id = match id.len() {
+        0 => None,
+        SALT_SECRET_ID_LENGTH => Some(id.try_into().map_err(|_| FormatError("bad salt id"))?),
+        _ => return Err(FormatError("the salt secret id has a wrong length")),
+    };
+    let salt_exported = boolean(&mut reader)?;
+    reader.finish()?;
+    Ok(Status {
+        locked,
+        keys,
+        hidden,
+        tickets,
+        salt,
+        salt_id,
+        salt_exported,
+    })
+}
+
+#[cfg(test)]
+mod tests;
