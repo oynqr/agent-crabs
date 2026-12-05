@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
+use super::enroll::{CreateRequest, Created};
 use super::first_path;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
@@ -39,8 +40,8 @@ use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
 use crate::manage::{
-    self, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
-    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, SaltOrigin,
+    self, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, SaltOrigin,
 };
 use crate::prompt::{BrokerRegistry, Purpose};
 use crate::requester::ProcessStat;
@@ -1254,16 +1255,25 @@ fn management_daemon(
     salt_secret: Option<SaltSecret>,
     origin: SaltOrigin,
 ) -> (Arc<Daemon>, Arc<SaltCell>) {
+    management_daemon_with(
+        directory,
+        salt_secret,
+        origin,
+        Box::new(Arc::new(RecordingSigner::default())),
+    )
+}
+
+fn management_daemon_with(
+    directory: &Directory,
+    salt_secret: Option<SaltSecret>,
+    origin: SaltOrigin,
+    signer: Box<dyn Signer>,
+) -> (Arc<Daemon>, Arc<SaltCell>) {
     let state = directory.subdirectory("state");
     let salt_id = salt_secret.as_ref().map(SaltSecret::id);
     let (store, problems) = keys::load_with(None, &state, salt_id.as_ref());
     let salt = Arc::new(SaltCell::new(salt_secret));
-    let daemon = Daemon::new(
-        current_uid(),
-        store,
-        BrokerRegistry::new(),
-        Box::new(Arc::new(RecordingSigner::default())),
-    );
+    let daemon = Daemon::new(current_uid(), store, BrokerRegistry::new(), signer);
     assert!(daemon.set_management(Management::new(
         state,
         None,
@@ -1779,6 +1789,184 @@ fn reloaded_stored_sk_keys_keep_their_constraints() {
     assert_eq!(store.keys().len(), 1);
     assert_eq!(store.keys()[0].constraints, constraints);
     assert_eq!(store.keys()[0].source, KeySource::State);
+}
+
+const NEW_KEY_COMMENT: &str = "new@test";
+const SKIPPED_DEVICE: &str = "U2F only";
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+#[derive(Default)]
+struct CreatingSigner {
+    daemon: std::sync::OnceLock<std::sync::Weak<Daemon>>,
+    change_salt: bool,
+    created: AtomicUsize,
+}
+
+impl Signer for Arc<CreatingSigner> {
+    fn sign(&self, _request: &SignRequest<'_>) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn create(&self, request: &CreateRequest<'_>, seed: CompositeSeed) -> Result<Created, String> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        if self.change_salt {
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
+        }
+        let new = NewKeyFile::new(&request.salt_secret).unwrap();
+        let pending = new.prepare_wrap(&request.salt_secret).unwrap();
+        let credential = Credential {
+            rp_id: RP_ID.into(),
+            credential_id: vec![3; 64].into(),
+            flags: WrapFlags::new(false, false),
+            aaguid: [1; 16],
+            label: "Test Key".into(),
+        };
+        let file = new
+            .finish(
+                &seed,
+                request.comment,
+                vec![(
+                    credential,
+                    pending,
+                    HmacSecretOutput::from_bytes(&DEVICE_OUTPUT),
+                )],
+            )
+            .unwrap();
+        Ok(Created {
+            file,
+            skipped: vec![SKIPPED_DEVICE.into()],
+        })
+    }
+}
+
+fn creating_daemon(
+    directory: &Directory,
+    salt_secret: Option<SaltSecret>,
+    change_salt: bool,
+) -> (Arc<Daemon>, Arc<CreatingSigner>) {
+    let signer = Arc::new(CreatingSigner {
+        change_salt,
+        ..CreatingSigner::default()
+    });
+    let (daemon, _) = management_daemon_with(
+        directory,
+        salt_secret,
+        SaltOrigin::Stored,
+        Box::new(Arc::clone(&signer)),
+    );
+    signer.daemon.set(Arc::downgrade(&daemon)).unwrap();
+    (daemon, signer)
+}
+
+fn keygen_request(comment: &str) -> Vec<u8> {
+    manage::encode_keygen(&manage::KeygenRequest {
+        comment: comment.into(),
+        minimum_devices: 1,
+        user_verification: false,
+    })
+}
+
+#[test]
+fn keygen_writes_the_key_file_and_shows_the_public_key() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    let made = manage::decode_made(
+        &management_call(
+            &daemon,
+            own_peer(),
+            KEYGEN_EXTENSION,
+            &keygen_request(NEW_KEY_COMMENT),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(signer.created.load(Ordering::SeqCst), 1);
+    let (public_key, comment) = PublicKey::from_openssh_line(&made.line).unwrap();
+    assert_eq!(comment, NEW_KEY_COMMENT);
+    assert_eq!(made.notes.len(), 2, "{:?}", made.notes);
+    assert!(made.notes[0].contains("salt-secret export"));
+    assert!(made.notes[1].contains(SKIPPED_DEVICE));
+    let path = directory
+        .path("state/keys")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    assert_eq!(
+        fs::metadata(&path).unwrap().mode() & MODE_BITS,
+        PRIVATE_FILE_MODE
+    );
+    let file = KeyFile::from_armored(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file.comment(), NEW_KEY_COMMENT);
+    let list =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(list.keys.len(), 1);
+    assert_eq!(list.keys[0].line, made.line);
+    assert_eq!(status_of(&daemon).keys, 1);
+}
+
+#[test]
+fn keygen_is_refused_when_the_salt_secret_changes_meanwhile() {
+    let directory = Directory::new();
+    let (daemon, _) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), true);
+    let refusal = management_call(
+        &daemon,
+        own_peer(),
+        KEYGEN_EXTENSION,
+        &keygen_request(NEW_KEY_COMMENT),
+    )
+    .unwrap_err();
+    assert!(refusal.contains("salt secret changed"), "{refusal}");
+    assert!(
+        fs::read_dir(directory.path("state/keys"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(status_of(&daemon).keys, 0);
+}
+
+#[test]
+fn keygen_needs_a_salt_secret_a_valid_comment_and_a_permitted_user() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, None, false);
+    let refusal = management_call(
+        &daemon,
+        own_peer(),
+        KEYGEN_EXTENSION,
+        &keygen_request(NEW_KEY_COMMENT),
+    )
+    .unwrap_err();
+    assert_eq!(refusal, keys::MISSING_SALT_SECRET);
+    let other = Directory::new();
+    let (daemon, _) = creating_daemon(&other, Some(SaltSecret::from_bytes(&SALT)), false);
+    let refusal = management_call(
+        &daemon,
+        own_peer(),
+        KEYGEN_EXTENSION,
+        &keygen_request("bad\ncomment"),
+    )
+    .unwrap_err();
+    assert!(refusal.contains("comment"), "{refusal}");
+    let stranger = Peer {
+        uid: current_uid() + 1,
+        ..own_peer()
+    };
+    assert_eq!(
+        management_call(
+            &daemon,
+            stranger,
+            KEYGEN_EXTENSION,
+            &keygen_request(NEW_KEY_COMMENT)
+        ),
+        Err("failure".into())
+    );
+    assert_eq!(
+        management_call(&daemon, own_peer(), KEYGEN_EXTENSION, &[1]),
+        Err("failure".into())
+    );
+    assert_eq!(signer.created.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -7,6 +7,7 @@ pub const STATUS_EXTENSION: &str = "status@agent-crabs";
 pub const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
 pub const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
 pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
+pub const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;
@@ -106,6 +107,19 @@ pub struct Status {
     pub salt: SaltOrigin,
     pub salt_id: Option<[u8; SALT_SECRET_ID_LENGTH]>,
     pub salt_exported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeygenRequest {
+    pub comment: String,
+    pub minimum_devices: u32,
+    pub user_verification: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub line: String,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +249,42 @@ pub fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
         salt_id,
         salt_exported,
     })
+}
+
+pub fn encode_keygen(request: &KeygenRequest) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.put_str(&request.comment);
+    output.put_u32(request.minimum_devices);
+    output.put_u8(u8::from(request.user_verification));
+    output
+}
+
+pub fn decode_keygen(contents: &[u8]) -> Result<KeygenRequest, FormatError> {
+    let mut reader = Reader::new(contents);
+    let comment = reader.str()?.to_owned();
+    let minimum_devices = reader.u32()?;
+    let user_verification = boolean(&mut reader)?;
+    reader.finish()?;
+    Ok(KeygenRequest {
+        comment,
+        minimum_devices,
+        user_verification,
+    })
+}
+
+pub fn encode_made(made: &Made) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.put_str(&made.line);
+    put_strings(&mut output, &made.notes);
+    output
+}
+
+pub fn decode_made(payload: &[u8]) -> Result<Made, FormatError> {
+    let mut reader = Reader::new(payload);
+    let line = reader.str()?.to_owned();
+    let notes = strings(&mut reader)?;
+    reader.finish()?;
+    Ok(Made { line, notes })
 }
 
 #[cfg(test)]

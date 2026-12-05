@@ -1,5 +1,6 @@
 use std::env;
 use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,8 @@ use zeroize::Zeroizing;
 use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_message};
 use crate::keyfile::is_hidden;
 use crate::manage::{
-    self, KeyList, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
-    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
+    self, KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
 };
 use crate::wire::{Reader, Writer as _};
 
@@ -20,6 +21,12 @@ pub const FORGET_EXTENSION: &str = "forget@agent-crabs";
 pub const FORGET_TERMINAL: u8 = 0;
 pub const FORGET_ALL: u8 = 1;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const KEYGEN_REPLY_TIMEOUT: Duration = Duration::from_secs(3600);
+const USER_VARIABLE: &str = "USER";
+const HOSTNAME_PATH: &str = "/proc/sys/kernel/hostname";
+const UNKNOWN_USER: &str = "user";
+const UNKNOWN_HOST: &str = "localhost";
+const GIT_NAMESPACE: &str = "git";
 const MAXIMUM_SALT_TEXT_LENGTH: usize = 1024;
 const SALT_REQUEST_CAPACITY: usize = MAXIMUM_SALT_TEXT_LENGTH + 64;
 const NOT_PERMITTED: &str = "the agent refused the request: the agent is locked, the connection is bound to an SSH session, or the user may not manage the agent";
@@ -34,6 +41,29 @@ pub enum SaltCommand {
     Export,
     Import,
     Generate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeygenOptions {
+    pub socket: Option<PathBuf>,
+    pub comment: Option<String>,
+    pub output: Option<PathBuf>,
+    pub allowed_signers: Option<PathBuf>,
+    pub minimum_devices: u32,
+    pub user_verification: bool,
+}
+
+impl Default for KeygenOptions {
+    fn default() -> Self {
+        Self {
+            socket: None,
+            comment: None,
+            output: None,
+            allowed_signers: None,
+            minimum_devices: 1,
+            user_verification: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,6 +88,10 @@ pub fn forget_request(all: bool) -> Vec<u8> {
 }
 
 fn connect(socket: Option<&Path>) -> io::Result<UnixStream> {
+    connect_waiting(socket, REPLY_TIMEOUT)
+}
+
+fn connect_waiting(socket: Option<&Path>, timeout: Duration) -> io::Result<UnixStream> {
     let socket = socket
         .map(Path::to_path_buf)
         .or_else(|| env::var_os(AGENT_SOCKET_VARIABLE).map(PathBuf::from))
@@ -68,7 +102,7 @@ fn connect(socket: Option<&Path>) -> io::Result<UnixStream> {
             )
         })?;
     let stream = UnixStream::connect(&socket)?;
-    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
     Ok(stream)
 }
@@ -88,7 +122,16 @@ pub fn management_request(name: &str, contents: &[u8]) -> Zeroizing<Vec<u8>> {
 }
 
 pub fn call(socket: Option<&Path>, name: &str, contents: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
-    let mut stream = connect(socket)?;
+    call_waiting(socket, name, contents, REPLY_TIMEOUT)
+}
+
+fn call_waiting(
+    socket: Option<&Path>,
+    name: &str,
+    contents: &[u8],
+    timeout: Duration,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut stream = connect_waiting(socket, timeout)?;
     stream.write_all(&management_request(name, contents))?;
     let reply = read_message(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     match reply.split_first() {
@@ -221,6 +264,96 @@ pub fn salt_secret(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
     output.write_all(text.as_bytes())?;
     output.write_all(b"\n")
+}
+
+pub fn default_comment() -> String {
+    let user = env::var(USER_VARIABLE)
+        .ok()
+        .filter(|user| !user.is_empty())
+        .unwrap_or_else(|| UNKNOWN_USER.into());
+    let host = fs::read_to_string(HOSTNAME_PATH)
+        .ok()
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| UNKNOWN_HOST.into());
+    format!("{user}@{host}")
+}
+
+fn is_principal(text: &str) -> bool {
+    !text.is_empty()
+        && !text
+            .chars()
+            .any(|character| character.is_whitespace() || character == ',' || is_hidden(character))
+}
+
+pub fn allowed_signers_line(principal: &str, public_key_line: &str) -> Option<String> {
+    let mut fields = public_key_line.split(' ');
+    let algorithm = fields.next().filter(|field| !field.is_empty())?;
+    let key = fields.next().filter(|field| !field.is_empty())?;
+    Some(format!(
+        "{principal} namespaces=\"{GIT_NAMESPACE}\" {algorithm} {key}\n"
+    ))
+}
+
+pub fn keygen(
+    options: &KeygenOptions,
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
+    let comment = options.comment.clone().unwrap_or_else(default_comment);
+    if options.allowed_signers.is_some() && !is_principal(&comment) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "with --allowed-signers, the comment must be one principal without spaces or commas",
+        ));
+    }
+    if let Some(path) = &options.output
+        && path.symlink_metadata().is_ok()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the file {} exists", path.display()),
+        ));
+    }
+    let request = manage::encode_keygen(&KeygenRequest {
+        comment: comment.clone(),
+        minimum_devices: options.minimum_devices,
+        user_verification: options.user_verification,
+    });
+    let payload = call_waiting(
+        options.socket.as_deref(),
+        KEYGEN_EXTENSION,
+        &request,
+        KEYGEN_REPLY_TIMEOUT,
+    )?;
+    let made = manage::decode_made(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;
+    for note in &made.notes {
+        writeln!(notes, "note: {}", printable(note))?;
+    }
+    let line = printable(&made.line);
+    match &options.output {
+        Some(path) => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(format!("{line}\n").as_bytes())?,
+        None => writeln!(output, "{line}")?,
+    }
+    if let Some(path) = &options.allowed_signers {
+        let entry = allowed_signers_line(&comment, &line).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the public key line is not valid",
+            )
+        })?;
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?
+            .write_all(entry.as_bytes())?;
+    }
+    Ok(())
 }
 
 pub fn forget(options: &ForgetOptions) -> io::Result<()> {

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::activation::Listeners;
+use super::enroll::{CreateRequest, Created, NO_KEY_CREATION};
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
@@ -35,10 +36,11 @@ use crate::agent::message::{
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
 use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
+use crate::composite::CompositeSeed;
 use crate::key::{Fingerprint, PublicKey};
 use crate::manage::{
-    self, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
-    SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    self, KEYGEN_EXTENSION, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
 };
 use crate::prompt::{BrokerRegistry, DeadlineReader};
 use crate::requester::ProcessStat;
@@ -88,6 +90,14 @@ pub trait Signer: Send + Sync {
 
     fn tickets(&self) -> usize {
         0
+    }
+
+    fn create(
+        &self,
+        _request: &CreateRequest<'_>,
+        _seed: CompositeSeed,
+    ) -> Result<Created, String> {
+        Err(NO_KEY_CREATION.into())
     }
 }
 
@@ -369,7 +379,9 @@ impl Daemon {
                 status(true)
             }
             Request::Lock { passphrase } => status(self.lock_agent(passphrase, peer)),
-            Request::Extension { name, contents } => self.extension(name, contents, peer, session),
+            Request::Extension { name, contents } => {
+                self.extension(name, contents, peer, client, session)
+            }
             Request::Unlock { .. } | Request::Other { .. } => status(false),
         }
     }
@@ -384,13 +396,20 @@ impl Daemon {
             Request::Extension { name, contents }
                 if *name == STATUS_EXTENSION && self.vendor_extension_permitted(peer, session) =>
             {
-                self.manage(name, contents, peer)
+                self.manage(name, contents, peer, None)
             }
             _ => status(false),
         }
     }
 
-    fn extension(&self, name: &str, contents: &[u8], peer: Peer, session: &mut Session) -> Reply {
+    fn extension(
+        &self,
+        name: &str,
+        contents: &[u8],
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+        session: &mut Session,
+    ) -> Reply {
         match name {
             SESSION_BIND_EXTENSION => session_bind(contents, peer, session),
             QUERY_EXTENSION => {
@@ -412,9 +431,10 @@ impl Daemon {
                     FORGET_EXTENSION => status(self.forget_tickets(contents, peer)),
                     LIST_EXTENSION
                     | STATUS_EXTENSION
+                    | KEYGEN_EXTENSION
                     | SALT_EXPORT_EXTENSION
                     | SALT_IMPORT_EXTENSION
-                    | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer),
+                    | SALT_GENERATE_EXTENSION => self.manage(name, contents, peer, client),
                     _ => status(false),
                 }
             }
@@ -422,7 +442,13 @@ impl Daemon {
         }
     }
 
-    fn manage(&self, name: &str, contents: &[u8], peer: Peer) -> Reply {
+    fn manage(
+        &self,
+        name: &str,
+        contents: &[u8],
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+    ) -> Reply {
         let Some(management) = self.management.get() else {
             return status(false);
         };
@@ -448,6 +474,12 @@ impl Daemon {
                 )));
                 Ok(())
             }
+            KEYGEN_EXTENSION => match manage::decode_keygen(contents) {
+                Ok(request) => management
+                    .keygen(&*self.signer, &request, peer, client, &self.keys)
+                    .map(|made| payload.extend(manage::encode_made(&made))),
+                Err(_) => return status(false),
+            },
             _ if peer.uid != ROOT_UID => {
                 Err("only root may show or change the salt secret".to_owned())
             }

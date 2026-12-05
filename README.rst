@@ -107,6 +107,38 @@ Commands
 ``agent-crabs prompt-window``
   Show one request in a window. Only the prompt command starts this command.
 
+``agent-crabs keygen``
+  Make a new key in the agent. Each connected security key can decrypt the new
+  key. Connect all your security keys before you use this command. Use a
+  minimum of two security keys. Then you can use the key if you lose one
+  security key. Touch each security key two times. The agent writes the
+  encrypted key in its state directory and shows the public key.
+
+  ``-C, --comment <text>``
+    Give this comment to the key. The default is ``<user>@<host>``.
+
+  ``-o, --output <path>``
+    Write the public key to this new file. The default is the standard output.
+
+  ``--allowed-signers <path>``
+    Add a line for the key to this allowed signers file for git. The comment is
+    the principal.
+
+  ``--min-devices <number>``
+    Make the key only if this number of usable security keys is connected. The
+    default is 1. The maximum is 16.
+
+  ``--user-verification``
+    Ask for the PIN or the fingerprint at each use of the key.
+
+  ``--socket <path>``
+    Use the agent socket at this path. The default is the value of
+    ``SSH_AUTH_SOCK``.
+
+  A security key is usable if it has the hmac-secret extension. If the salt
+  secret has no backup, the command shows a note. Then export the salt secret
+  as root and keep the text in a safe location.
+
 ``agent-crabs forget``
   Remove the tickets of this terminal from the agent.
 

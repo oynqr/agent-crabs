@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use std::time::Instant;
 
 use super::manage::EXPORTS_DIRECTORY;
 use crate::agent::{Identities, IdentityError};
-use crate::key::PublicKey;
+use crate::key::{Fingerprint, PublicKey};
 use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH};
 use crate::openssh_key::{self, PrivateKey};
 
@@ -403,6 +404,15 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
             "the file has a plaintext private key; use \"agent-crabs import\" to encrypt it".into(),
         ),
     }
+}
+
+pub fn key_file_name(fingerprint: &Fingerprint) -> String {
+    let mut name = String::with_capacity(2 * fingerprint.0.len() + KEY_SUFFIX.len());
+    for byte in fingerprint.0 {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push_str(KEY_SUFFIX);
+    name
 }
 
 fn has_files(directory: &Path, matches: impl Fn(&str) -> bool) -> bool {

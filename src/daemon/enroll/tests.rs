@@ -1,0 +1,164 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::super::server::Signer as _;
+use super::super::signer_tests::{
+    MESSAGE, SALT, connect, loaded, pin_responder, prompt_kinds, setup, sign, silent, soft,
+    with_pin,
+};
+use super::*;
+use crate::ctap::emulator::Config;
+use crate::prompt::DaemonMessage;
+
+const NEW_SEED: [u8; composite::SEED_LENGTH] = [0x77; composite::SEED_LENGTH];
+const NEW_COMMENT: &str = "new@test";
+const PROMPT_SETTLE: Duration = Duration::from_millis(100);
+
+fn request(minimum_devices: usize, user_verification: bool) -> CreateRequest<'static> {
+    CreateRequest {
+        comment: NEW_COMMENT,
+        minimum_devices,
+        user_verification,
+        salt_secret: Arc::new(SaltSecret::from_bytes(&SALT)),
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+        client: None,
+    }
+}
+
+fn seed() -> CompositeSeed {
+    CompositeSeed::from_bytes(&NEW_SEED)
+}
+
+fn count(kinds: &[String], kind: &str) -> usize {
+    kinds.iter().filter(|shown| shown.starts_with(kind)).count()
+}
+
+#[test]
+fn every_connected_security_key_can_decrypt_a_new_key() {
+    let first = soft(Config::default());
+    let second = soft(Config::default());
+    let both = setup(vec![first.clone(), second.clone()]);
+    let broker = connect(&both.registry, silent());
+    let created = both.signer.create(&request(2, false), seed()).unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(created.skipped, Vec::<String>::new());
+    assert_eq!(created.file.comment(), NEW_COMMENT);
+    let labels: Vec<&str> = created
+        .file
+        .wraps()
+        .iter()
+        .map(|wrap| &*wrap.credential.label)
+        .collect();
+    assert_eq!(labels, ["soft 0", "soft 1"]);
+    for wrap in created.file.wraps() {
+        assert!(!wrap.credential.flags.uv_required());
+        assert!(!wrap.credential.flags.cred_protect_pin());
+    }
+    assert_eq!(count(&prompt_kinds(&broker), "Touch"), 4);
+    let fingerprint = PublicKey::MlDsa44Ed25519(seed().public_key())
+        .fingerprint()
+        .to_string();
+    let prompts: Vec<Prompt> = broker
+        .received()
+        .into_iter()
+        .filter_map(|message| match message {
+            DaemonMessage::Prompt(prompt) => Some(*prompt),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.key.fingerprint == fingerprint)
+    );
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.key.comment == NEW_COMMENT)
+    );
+    let Purpose::Management { operation } = &prompts[0].purpose else {
+        panic!("the prompt has no management purpose");
+    };
+    assert!(operation.contains("security key 1 of 2"), "{operation}");
+    let key = loaded(created.file);
+    for device in [first, second] {
+        let only = setup(vec![device]);
+        let _broker = connect(&only.registry, silent());
+        let blob = sign(&only.signer, &key).unwrap();
+        key.public_key.verify(MESSAGE, &blob).unwrap();
+    }
+}
+
+#[test]
+fn too_few_security_keys_stop_the_key_before_a_touch() {
+    let single = setup(vec![soft(Config::default())]);
+    let broker = connect(&single.registry, silent());
+    let error = single
+        .signer
+        .create(&request(2, false), seed())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "1 usable security keys are connected, but the key needs 2"
+    );
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(prompt_kinds(&broker), Vec::<String>::new());
+}
+
+#[test]
+fn user_verification_asks_for_the_pin_once() {
+    let device = with_pin(Config::default());
+    let single = setup(vec![device]);
+    let broker = connect(&single.registry, pin_responder());
+    let created = single.signer.create(&request(1, true), seed()).unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    let kinds = prompt_kinds(&broker);
+    assert_eq!(count(&kinds, "Pin"), 1, "{kinds:?}");
+    assert_eq!(count(&kinds, "Touch"), 2, "{kinds:?}");
+    let flags = created.file.wraps()[0].credential.flags;
+    assert!(flags.uv_required());
+    assert!(flags.cred_protect_pin());
+    let key = loaded(created.file);
+    let blob = sign(&single.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+}
+
+#[test]
+fn a_pin_for_creation_does_not_make_the_key_need_the_pin() {
+    let device = with_pin(Config {
+        make_credential_uv_not_required: false,
+        ..Config::default()
+    });
+    let single = setup(vec![device]);
+    let _broker = connect(&single.registry, pin_responder());
+    let created = single.signer.create(&request(1, false), seed()).unwrap();
+    let flags = created.file.wraps()[0].credential.flags;
+    assert!(!flags.uv_required());
+    let key = loaded(created.file);
+    let blob = sign(&single.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+}
+
+#[test]
+fn without_a_prompt_program_no_key_is_made() {
+    let single = setup(vec![soft(Config::default())]);
+    assert_eq!(
+        single
+            .signer
+            .create(&request(1, false), seed())
+            .unwrap_err(),
+        NO_PROMPT_BROKER
+    );
+}
+
+#[test]
+fn labels_are_printable_and_short() {
+    assert_eq!(label("  YubiKey\u{1b}[31m 5 "), "YubiKey[31m 5");
+    assert_eq!(label("\u{200b}"), UNNAMED_LABEL);
+    let long = "x".repeat(MAXIMUM_LABEL_LENGTH + 10);
+    assert_eq!(label(&long).len(), MAXIMUM_LABEL_LENGTH);
+}

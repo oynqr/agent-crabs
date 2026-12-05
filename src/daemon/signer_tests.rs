@@ -34,14 +34,14 @@ use crate::prompt::scripted::{Received, Responder, ScriptedBroker};
 use crate::prompt::{Answer, BrokerMessage, BrokerRegistry, DaemonMessage, PromptKind};
 use crate::sshsig::{HashAlgorithm, SignedData, signed_data_for_message};
 
-const SALT: [u8; SECRET_LENGTH] = [0x55; SECRET_LENGTH];
+pub(super) const SALT: [u8; SECRET_LENGTH] = [0x55; SECRET_LENGTH];
 const PIN: &[u8] = b"4711";
 const WRONG_PIN: &[u8] = b"0000";
-const MESSAGE: &[u8] = b"data to sign";
+pub(super) const MESSAGE: &[u8] = b"data to sign";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-struct SharedSoft(Arc<Mutex<SoftAuthenticator>>);
+pub(super) struct SharedSoft(Arc<Mutex<SoftAuthenticator>>);
 
 impl Transport for SharedSoft {
     fn send(&mut self, packet: &Packet) -> std::io::Result<()> {
@@ -53,7 +53,7 @@ impl Transport for SharedSoft {
     }
 }
 
-struct SoftSource(Vec<SharedSoft>);
+pub(super) struct SoftSource(pub(super) Vec<SharedSoft>);
 
 impl DeviceSource for SoftSource {
     fn open(&self, deadline: Instant) -> Vec<Candidate> {
@@ -72,7 +72,7 @@ fn deadline() -> Instant {
     Instant::now() + TIMEOUT
 }
 
-fn soft(config: Config) -> SharedSoft {
+pub(super) fn soft(config: Config) -> SharedSoft {
     SharedSoft(Arc::new(Mutex::new(SoftAuthenticator::with_config(
         Behaviour::Answer,
         config,
@@ -140,7 +140,7 @@ fn key_file(soft: &SharedSoft, salt_secret: &SaltSecret, uv_required: bool) -> K
     .unwrap()
 }
 
-fn loaded(file: KeyFile) -> Arc<LoadedKey> {
+pub(super) fn loaded(file: KeyFile) -> Arc<LoadedKey> {
     Arc::new(LoadedKey {
         public_key: PublicKey::MlDsa44Ed25519(file.public_key().clone()),
         comment: file.comment().to_owned(),
@@ -151,12 +151,12 @@ fn loaded(file: KeyFile) -> Arc<LoadedKey> {
     })
 }
 
-struct Setup {
-    signer: FidoSigner,
-    registry: Arc<BrokerRegistry>,
+pub(super) struct Setup {
+    pub(super) signer: FidoSigner,
+    pub(super) registry: Arc<BrokerRegistry>,
 }
 
-fn setup(devices: Vec<SharedSoft>) -> Setup {
+pub(super) fn setup(devices: Vec<SharedSoft>) -> Setup {
     let registry = BrokerRegistry::new();
     let signer = FidoSigner::new(
         FidoManager::start().unwrap(),
@@ -173,14 +173,14 @@ fn setup(devices: Vec<SharedSoft>) -> Setup {
     Setup { signer, registry }
 }
 
-fn connect(registry: &Arc<BrokerRegistry>, responder: Responder) -> ScriptedBroker {
+pub(super) fn connect(registry: &Arc<BrokerRegistry>, responder: Responder) -> ScriptedBroker {
     let (daemon, broker) = UnixStream::pair().unwrap();
     let scripted = ScriptedBroker::start(broker, responder).unwrap();
     registry.register(daemon, deadline()).unwrap();
     scripted
 }
 
-fn sign(signer: &FidoSigner, key: &Arc<LoadedKey>) -> Option<Vec<u8>> {
+pub(super) fn sign(signer: &FidoSigner, key: &Arc<LoadedKey>) -> Option<Vec<u8>> {
     let purpose = SignPurpose::Unknown;
     signer.sign(&SignRequest {
         key,
@@ -198,7 +198,7 @@ fn sign(signer: &FidoSigner, key: &Arc<LoadedKey>) -> Option<Vec<u8>> {
     })
 }
 
-fn prompt_kinds(broker: &ScriptedBroker) -> Vec<String> {
+pub(super) fn prompt_kinds(broker: &ScriptedBroker) -> Vec<String> {
     broker
         .received()
         .iter()
@@ -210,7 +210,7 @@ fn prompt_kinds(broker: &ScriptedBroker) -> Vec<String> {
         .collect()
 }
 
-fn silent() -> Responder {
+pub(super) fn silent() -> Responder {
     Box::new(|_: &Received| Vec::new())
 }
 
@@ -362,7 +362,7 @@ impl DeviceSource for GatedSource {
     }
 }
 
-fn with_pin(config: Config) -> SharedSoft {
+pub(super) fn with_pin(config: Config) -> SharedSoft {
     let device = soft(config);
     {
         let mut opened = super::signer_tests::device(&device);
@@ -407,7 +407,7 @@ fn sk_key(soft: &SharedSoft, flags: u8, cred_protect: Option<u64>) -> Arc<Loaded
     })
 }
 
-fn pin_responder() -> Responder {
+pub(super) fn pin_responder() -> Responder {
     Box::new(|received: &Received| match &received.message {
         DaemonMessage::Prompt(prompt) if matches!(prompt.kind, PromptKind::Pin { .. }) => {
             vec![BrokerMessage::Answer {

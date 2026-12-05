@@ -1,18 +1,29 @@
 use std::fs;
 use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
 use zeroize::Zeroizing;
 
+use super::enroll::{CreateRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
 use super::keys::{StoredKey, is_ignored, read_bounded};
 use super::log;
+use super::peer::Peer;
 use super::salt::{self, SaltCell};
-use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
-use crate::manage::{KeyInfo, KeyList, SaltOrigin, Source, Status};
+use super::server::Signer;
+use crate::composite::CompositeSeed;
+use crate::key::PublicKey;
+use crate::keyfile::{self, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
+use crate::manage::{KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status};
+use crate::storage::write_atomically;
 
 pub const EXPORTS_DIRECTORY: &str = "exports";
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export\" and keep the text in a safe location";
+const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
 
@@ -206,6 +217,74 @@ impl Management {
         Ok("a new salt secret is made; export it and keep a backup".into())
     }
 
+    pub fn keygen(
+        &self,
+        signer: &dyn Signer,
+        request: &KeygenRequest,
+        peer: Peer,
+        client: Option<BorrowedFd<'_>>,
+        keys: &RwLock<KeyStore>,
+    ) -> Result<Made, String> {
+        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        let secret = self
+            .salt
+            .current()
+            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+        let id = secret.id();
+        let mut notes = Vec::new();
+        if self.store().origin != SaltOrigin::Declared && salt::read_marker(&self.state) != Some(id)
+        {
+            notes.push(NO_BACKUP_NOTE.to_owned());
+        }
+        let seed =
+            CompositeSeed::generate().map_err(|error| format!("no key can be made: {error}"))?;
+        let created = signer.create(
+            &CreateRequest {
+                comment: &request.comment,
+                minimum_devices: usize::try_from(request.minimum_devices).unwrap_or(usize::MAX),
+                user_verification: request.user_verification,
+                salt_secret: secret,
+                peer,
+                client,
+            },
+            seed,
+        )?;
+        for skipped in &created.skipped {
+            notes.push(format!(
+                "the security key {} has no hmac-secret extension; the key does not use it",
+                label(skipped)
+            ));
+        }
+        let mut store = self.store();
+        if self.salt.current().map(|current| current.id()) != Some(id) {
+            return Err(SALT_CHANGED.into());
+        }
+        let line = self.write_key(&created.file)?;
+        self.reload(&mut store, keys, &id);
+        Ok(Made { line, notes })
+    }
+
+    fn write_key(&self, file: &KeyFile) -> Result<String, String> {
+        let directory = self.state.join(KEYS_DIRECTORY);
+        match fs::DirBuilder::new()
+            .mode(PRIVATE_DIRECTORY_MODE)
+            .create(&directory)
+        {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(format!("the key directory cannot be made: {error}"));
+            }
+            _ => {}
+        }
+        let public_key = PublicKey::MlDsa44Ed25519(file.public_key().clone());
+        let name = keys::key_file_name(&public_key.fingerprint());
+        if directory.join(&name).symlink_metadata().is_ok() {
+            return Err("a key file with this public key exists".into());
+        }
+        write_atomically(&directory, &name, file.to_armored().as_bytes())
+            .map_err(failure("the key file cannot be written"))?;
+        Ok(public_key.to_openssh_line(file.comment()))
+    }
+
     fn store_secret(&self, secret: &SaltSecret) -> Result<(), String> {
         match salt::store(&self.state, secret) {
             Ok(()) => Ok(()),
@@ -247,8 +326,17 @@ impl Management {
         let id = secret.id();
         self.salt.replace(secret);
         store.origin = origin;
+        self.reload(store, keys, &id);
+    }
+
+    fn reload(
+        &self,
+        store: &mut StoreState,
+        keys: &RwLock<KeyStore>,
+        id: &[u8; SALT_SECRET_ID_LENGTH],
+    ) {
         let (loaded, problems) =
-            keys::load_with(self.credentials.as_deref(), &self.state, Some(&id));
+            keys::load_with(self.credentials.as_deref(), &self.state, Some(id));
         for problem in &problems {
             log::warning(format_args!("{problem}"));
         }

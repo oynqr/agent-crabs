@@ -343,6 +343,10 @@ pub fn is_hidden(character: char) -> bool {
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
 
+pub fn check_comment(comment: &str) -> Result<(), KeyFileError> {
+    check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")
+}
+
 fn check_text(text: &str, maximum: usize, field: &'static str) -> Result<(), KeyFileError> {
     check_length(text.len(), maximum, field)?;
     if text.chars().any(is_hidden) {

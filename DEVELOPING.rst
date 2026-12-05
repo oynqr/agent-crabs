@@ -183,6 +183,16 @@ a new salt secret while it has no salt secret and key files exist. The
 ``list`` and ``status`` requests copy the data of the management lock before
 they read the keys, so they never hold the two locks at the same time.
 
+The ``keygen`` request makes the seed of the new key in the daemon. The FIDO
+thread then makes a credential on each usable security key and gets its
+hmac-secret output with a second touch. If the security key needs the PIN, the
+daemon asks for the PIN one time. It keeps the PIN only until it has the second
+token, because a security key removes the permissions of a token after it makes
+a credential. The daemon does not hold the management lock during the touches.
+Before it writes the key file, it takes the lock and makes sure that the salt
+secret did not change. The name of the key file is the SHA-256 fingerprint of
+the public key in hexadecimal.
+
 Performance
 -----------
 

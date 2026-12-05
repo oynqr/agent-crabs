@@ -90,3 +90,26 @@ fn replies_carry_the_outcome() {
     assert!(parse_reply(&[2]).is_err());
     assert!(parse_reply(&[]).is_err());
 }
+
+#[test]
+fn keygen_requests_and_replies_are_decoded() {
+    let request = KeygenRequest {
+        comment: "user@host".into(),
+        minimum_devices: 2,
+        user_verification: true,
+    };
+    let encoded = encode_keygen(&request);
+    assert_eq!(decode_keygen(&encoded).unwrap(), request);
+    assert!(decode_keygen(&encoded[..encoded.len() - 1]).is_err());
+    let mut wrong_boolean = encoded.clone();
+    let last = wrong_boolean.len() - 1;
+    wrong_boolean[last] = 2;
+    assert!(decode_keygen(&wrong_boolean).is_err());
+    let made = Made {
+        line: "ssh-mldsa44-ed25519 AAAA user@host".into(),
+        notes: vec!["no backup".into()],
+    };
+    let encoded = encode_made(&made);
+    assert_eq!(decode_made(&encoded).unwrap(), made);
+    assert!(decode_made(&[&encoded[..], &[0]].concat()).is_err());
+}

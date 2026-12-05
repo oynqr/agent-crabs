@@ -2,10 +2,11 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use crate::broker::{self, BrokerOptions};
-use crate::client::{self, ClientOptions, ForgetOptions, SaltCommand};
+use crate::client::{self, ClientOptions, ForgetOptions, KeygenOptions, SaltCommand};
 use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
+use crate::keyfile::MAXIMUM_WRAPS;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,6 +23,8 @@ Commands:
                  systemd user service starts this command.
   prompt-window  Show one request in a window. Only the prompt command
                  starts this command.
+  keygen         Make a new key in the agent. Each connected security key
+                 can decrypt the new key.
   forget         Remove the tickets of this terminal from the agent.
   list           Show the keys of the agent and the security keys that can
                  decrypt each key.
@@ -74,10 +77,23 @@ Options of the prompt command:
   --socket <path>            Connect to the prompt socket at this path. The
                              default is /run/agent-crabs/<user>/prompt.sock.
 
+Options of the keygen command:
+  -C, --comment <text>       Give this comment to the key. The default is
+                             <user>@<host>.
+  -o, --output <path>        Write the public key to this new file. The
+                             default is the standard output.
+  --allowed-signers <path>   Add a line for the key to this allowed signers
+                             file for git. The comment is the principal.
+  --min-devices <number>     Make the key only if this number of usable
+                             security keys is connected. The default is 1.
+                             The maximum is 16.
+  --user-verification        Ask for the PIN or the fingerprint at each use
+                             of the key.
+
 Options of the forget command:
   --all                      Remove all tickets.
 
-Options of the forget, list, status and salt-secret commands:
+Options of the forget, keygen, list, status and salt-secret commands:
   --socket <path>            Use the agent socket at this path. The default
                              is the value of SSH_AUTH_SOCK.
 
@@ -102,6 +118,7 @@ pub enum Command {
     Prompt(BrokerOptions),
     PromptWindow,
     Forget(ForgetOptions),
+    Keygen(KeygenOptions),
     List(ClientOptions),
     Status(ClientOptions),
     SaltSecret(SaltCommand, ClientOptions),
@@ -195,6 +212,37 @@ fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, le
     Ok(Some(options))
 }
 
+fn devices(parser: &mut lexopt::Parser) -> Result<u32, lexopt::Error> {
+    use lexopt::ValueExt as _;
+
+    let value: u32 = parser.value()?.parse()?;
+    if value == 0 || usize::try_from(value).is_ok_and(|value| value > MAXIMUM_WRAPS) {
+        return Err(lexopt::Error::Custom(
+            format!("give a number from 1 to {MAXIMUM_WRAPS}").into(),
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_keygen(parser: &mut lexopt::Parser) -> Result<Option<KeygenOptions>, lexopt::Error> {
+    use lexopt::prelude::*;
+
+    let mut options = KeygenOptions::default();
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Short('h') | Long("help") => return Ok(None),
+            Long("socket") => options.socket = Some(parser.value()?.into()),
+            Short('C') | Long("comment") => options.comment = Some(parser.value()?.string()?),
+            Short('o') | Long("output") => options.output = Some(parser.value()?.into()),
+            Long("allowed-signers") => options.allowed_signers = Some(parser.value()?.into()),
+            Long("min-devices") => options.minimum_devices = devices(parser)?,
+            Long("user-verification") => options.user_verification = true,
+            _ => return Err(argument.unexpected()),
+        }
+    }
+    Ok(Some(options))
+}
+
 fn parse_client(parser: &mut lexopt::Parser) -> Result<Option<ClientOptions>, lexopt::Error> {
     use lexopt::prelude::*;
 
@@ -258,6 +306,10 @@ where
                 return parse_forget(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Forget));
             }
+            "keygen" => {
+                return parse_keygen(&mut parser)
+                    .map(|options| options.map_or(Command::Help, Command::Keygen));
+            }
             "list" => {
                 return parse_client(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::List));
@@ -285,6 +337,7 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::Prompt(options) => broker::run(&options),
         Command::PromptWindow => dialog::run(),
         Command::Forget(options) => client::forget(&options),
+        Command::Keygen(options) => client::keygen(&options, output, &mut io::stderr()),
         Command::List(options) => client::list(&options, output),
         Command::Status(options) => client::status(&options, output),
         Command::SaltSecret(command, options) => {
@@ -329,6 +382,43 @@ mod tests {
         assert!(parse(["salt-secret"]).is_err());
         assert!(parse(["salt-secret", "rotate"]).is_err());
         assert!(parse(["list", "--all"]).is_err());
+    }
+
+    #[test]
+    fn keygen_options_are_parsed() {
+        assert_eq!(
+            parse(["keygen"]).unwrap(),
+            Command::Keygen(KeygenOptions::default())
+        );
+        assert_eq!(
+            parse([
+                "keygen",
+                "-C",
+                "user@example.org",
+                "-o",
+                "/tmp/key.pub",
+                "--allowed-signers",
+                "/tmp/allowed",
+                "--min-devices",
+                "2",
+                "--user-verification",
+                "--socket",
+                "/run/agent.sock",
+            ])
+            .unwrap(),
+            Command::Keygen(KeygenOptions {
+                socket: Some("/run/agent.sock".into()),
+                comment: Some("user@example.org".into()),
+                output: Some("/tmp/key.pub".into()),
+                allowed_signers: Some("/tmp/allowed".into()),
+                minimum_devices: 2,
+                user_verification: true,
+            })
+        );
+        assert_eq!(parse(["keygen", "--help"]).unwrap(), Command::Help);
+        assert!(parse(["keygen", "--min-devices", "0"]).is_err());
+        assert!(parse(["keygen", "--min-devices", "17"]).is_err());
+        assert!(parse(["keygen", "extra"]).is_err());
     }
 
     #[test]

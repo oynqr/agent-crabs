@@ -1,5 +1,6 @@
 use std::fmt;
-use std::os::fd::{AsFd, OwnedFd};
+use std::ops::Deref;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -9,13 +10,14 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
+use super::enroll::{self, CreateRequest, Created};
 use super::fido::{Candidate, DeviceSource, FidoManager};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
 use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
-use crate::composite;
+use crate::composite::{self, CompositeSeed};
 use crate::ctap::credential::{self, CLIENT_DATA_HASH_LENGTH, GetAssertion, Verification};
 use crate::ctap::device::{
     STATUS_NO_CREDENTIALS, STATUS_PIN_AUTH_BLOCKED, STATUS_PIN_BLOCKED, STATUS_PIN_INVALID,
@@ -87,6 +89,9 @@ pub enum SignError {
     NotPresent,
     NotVerified,
     BadSignature,
+    Excluded,
+    TooFewDevices { found: usize, needed: usize },
+    TooManyDevices,
     MissingSaltSecret,
     Ctap(CtapError),
     Plan(PlanError),
@@ -110,6 +115,12 @@ impl fmt::Display for SignError {
             Self::NotPresent => formatter.write_str("the security key did not confirm a touch"),
             Self::NotVerified => formatter.write_str("the security key did not verify the user"),
             Self::BadSignature => formatter.write_str("the security key gave a bad signature"),
+            Self::Excluded => formatter.write_str("the key already uses this security key"),
+            Self::TooFewDevices { found, needed } => write!(
+                formatter,
+                "{found} usable security keys are connected, but the key needs {needed}"
+            ),
+            Self::TooManyDevices => formatter.write_str("too many security keys are connected"),
             Self::MissingSaltSecret => formatter.write_str(MISSING_SALT_SECRET),
             Self::Ctap(error) => write!(formatter, "the security key failed: {error}"),
             Self::Plan(error) => error.fmt(formatter),
@@ -148,10 +159,10 @@ fn client_gone(client: &OwnedFd) -> bool {
             .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR)
 }
 
-struct RequestObserver<'a> {
+pub struct RequestObserver<'a> {
     prompt: Option<&'a mut PendingPrompt>,
     client: Option<&'a OwnedFd>,
-    stopped: bool,
+    pub stopped: bool,
 }
 
 impl Observer for RequestObserver<'_> {
@@ -183,21 +194,39 @@ enum Located {
     },
 }
 
+pub struct Interaction {
+    pub source: Arc<dyn DeviceSource>,
+    pub registry: Arc<BrokerRegistry>,
+    pub config: SignerConfig,
+    pub template: Prompt,
+    pub requester: Option<OwnedFd>,
+    pub client: Option<OwnedFd>,
+    pub deadline: Instant,
+}
+
+pub struct VerifiedPin {
+    pub agreement: KeyAgreement,
+    pub token: PinToken,
+    pub pin: Zeroizing<Vec<u8>>,
+}
+
 struct Job {
-    source: Arc<dyn DeviceSource>,
-    registry: Arc<BrokerRegistry>,
+    interaction: Interaction,
     salt_secret: Option<Arc<SaltSecret>>,
-    config: SignerConfig,
     key: Arc<LoadedKey>,
     data: Vec<u8>,
-    template: Prompt,
-    requester: Option<OwnedFd>,
-    client: Option<OwnedFd>,
-    deadline: Instant,
     ticket: Option<(Arc<Tickets>, Prepared)>,
 }
 
-impl Job {
+impl Deref for Job {
+    type Target = Interaction;
+
+    fn deref(&self) -> &Interaction {
+        &self.interaction
+    }
+}
+
+impl Interaction {
     fn prompt(&self, kind: PromptKind) -> Prompt {
         Prompt {
             kind,
@@ -205,17 +234,21 @@ impl Job {
         }
     }
 
-    fn soon(&self, duration: Duration) -> Instant {
+    pub fn soon(&self, duration: Duration) -> Instant {
         Instant::now()
             .checked_add(duration)
             .map_or(self.deadline, |soon| soon.min(self.deadline))
     }
 
-    fn client_gone(&self) -> bool {
+    pub fn client_gone(&self) -> bool {
         self.client.as_ref().is_some_and(client_gone)
     }
 
-    fn answer(&self, pending: &mut PendingPrompt, deadline: Instant) -> Result<Answer, SignError> {
+    pub fn answer(
+        &self,
+        pending: &mut PendingPrompt,
+        deadline: Instant,
+    ) -> Result<Answer, SignError> {
         loop {
             let slice = deadline.min(Instant::now() + WAIT_SLICE);
             if let Some(answer) = pending.answer_before(slice) {
@@ -230,12 +263,12 @@ impl Job {
         }
     }
 
-    fn show(&self, kind: PromptKind) -> PendingPrompt {
+    pub fn show(&self, kind: PromptKind) -> PendingPrompt {
         self.registry
             .open_prompt_for(self.prompt(kind), self.requester.as_ref().map(AsFd::as_fd))
     }
 
-    fn open_prompt(&self, kind: PromptKind) -> Result<PendingPrompt, SignError> {
+    pub fn open_prompt(&self, kind: PromptKind) -> Result<PendingPrompt, SignError> {
         let pending = self.show(kind);
         if pending.id() == 0 {
             return Err(SignError::NotShown);
@@ -243,7 +276,7 @@ impl Job {
         Ok(pending)
     }
 
-    fn observer<'a>(&'a self, prompt: Option<&'a mut PendingPrompt>) -> RequestObserver<'a> {
+    pub fn observer<'a>(&'a self, prompt: Option<&'a mut PendingPrompt>) -> RequestObserver<'a> {
         RequestObserver {
             prompt,
             client: self.client.as_ref(),
@@ -251,7 +284,7 @@ impl Job {
         }
     }
 
-    fn locate<T>(
+    pub fn locate<T>(
         &self,
         labels: &[String],
         mut locate: impl FnMut(Vec<Candidate>, Instant) -> Option<T>,
@@ -310,12 +343,22 @@ impl Job {
         }
     }
 
-    fn pin_token(
+    pub fn pin_token(
         &self,
         candidate: &mut Candidate,
         protocol: PinProtocol,
-        rp_id: &str,
+        permissions: Permissions<'_>,
     ) -> Result<(KeyAgreement, PinToken), SignError> {
+        self.verify_with_pin(candidate, protocol, permissions)
+            .map(|verified| (verified.agreement, verified.token))
+    }
+
+    pub fn verify_with_pin(
+        &self,
+        candidate: &mut Candidate,
+        protocol: PinProtocol,
+        permissions: Permissions<'_>,
+    ) -> Result<VerifiedPin, SignError> {
         for _ in 0..MAXIMUM_PIN_ATTEMPTS {
             let retries = pin::pin_retries(&mut candidate.device, protocol, self.deadline)
                 .ok()
@@ -336,10 +379,6 @@ impl Job {
                 }
             };
             let agreement = pin::key_agreement(&mut candidate.device, protocol, self.deadline)?;
-            let permissions = Permissions {
-                permissions: PERMISSION_GET_ASSERTION,
-                rp_id,
-            };
             match pin::pin_token_for(
                 &mut candidate.device,
                 &candidate.info,
@@ -348,7 +387,13 @@ impl Job {
                 permissions,
                 self.deadline,
             ) {
-                Ok(token) => return Ok((agreement, token)),
+                Ok(token) => {
+                    return Ok(VerifiedPin {
+                        agreement,
+                        token,
+                        pin,
+                    });
+                }
                 Err(CtapError::Status(STATUS_PIN_INVALID)) => {}
                 Err(CtapError::Status(STATUS_PIN_BLOCKED)) => return Err(SignError::PinBlocked),
                 Err(CtapError::Status(STATUS_PIN_AUTH_BLOCKED)) => {
@@ -360,7 +405,7 @@ impl Job {
         Err(SignError::PinAttempts)
     }
 
-    fn choose(&self, mut candidates: Vec<Candidate>) -> Result<Candidate, SignError> {
+    pub fn choose(&self, mut candidates: Vec<Candidate>) -> Result<Candidate, SignError> {
         if candidates.len() == 1
             && let Some(candidate) = candidates.pop()
         {
@@ -402,7 +447,9 @@ impl Job {
             info,
         })
     }
+}
 
+impl Job {
     fn unlock(
         &self,
         file: &KeyFile,
@@ -417,7 +464,11 @@ impl Job {
         let plan = select::verification_plan(&candidate.info, uv_required)?;
         let (agreement, token) = match plan {
             UvPlan::Pin(protocol) => {
-                let (agreement, token) = self.pin_token(candidate, protocol, RP_ID)?;
+                let permissions = Permissions {
+                    permissions: PERMISSION_GET_ASSERTION,
+                    rp_id: RP_ID,
+                };
+                let (agreement, token) = self.pin_token(candidate, protocol, permissions)?;
                 (agreement, Some(token))
             }
             UvPlan::Presence | UvPlan::BuiltIn => {
@@ -601,7 +652,11 @@ impl Job {
         };
         let token = match plan {
             UvPlan::Pin(protocol) => {
-                Some(self.pin_token(&mut candidate, protocol, &sk.application)?.1)
+                let permissions = Permissions {
+                    permissions: PERMISSION_GET_ASSERTION,
+                    rp_id: &sk.application,
+                };
+                Some(self.pin_token(&mut candidate, protocol, permissions)?.1)
             }
             UvPlan::Presence | UvPlan::BuiltIn => None,
         };
@@ -721,6 +776,40 @@ impl FidoSigner {
 
     pub fn set_tickets(&mut self, tickets: Arc<Tickets>) {
         self.tickets = Some(tickets);
+    }
+
+    pub const fn config(&self) -> SignerConfig {
+        self.config
+    }
+
+    pub fn is_registered(&self) -> bool {
+        self.registry.is_registered()
+    }
+
+    pub fn interaction(
+        &self,
+        template: Prompt,
+        requester: Option<OwnedFd>,
+        client: Option<BorrowedFd<'_>>,
+        deadline: Instant,
+    ) -> Interaction {
+        Interaction {
+            source: Arc::clone(&self.source),
+            registry: Arc::clone(&self.registry),
+            config: self.config,
+            template,
+            requester,
+            client: client.and_then(|client| client.try_clone_to_owned().ok()),
+            deadline,
+        }
+    }
+
+    pub fn run<R: Send + 'static>(
+        &self,
+        deadline: Instant,
+        work: impl FnOnce() -> R + Send + 'static,
+    ) -> Option<R> {
+        self.manager.run(deadline, work)
     }
 
     fn prepare_ticket(
@@ -850,18 +939,10 @@ impl Signer for FidoSigner {
             return None;
         }
         let job = Job {
-            source: Arc::clone(&self.source),
-            registry: Arc::clone(&self.registry),
+            interaction: self.interaction(template, requester_pidfd, request.client, deadline),
             salt_secret,
-            config: self.config,
             key: Arc::clone(request.key),
             data: request.data.to_vec(),
-            template,
-            requester: requester_pidfd,
-            client: request
-                .client
-                .and_then(|client| client.try_clone_to_owned().ok()),
-            deadline,
             ticket,
         };
         match self.manager.run(deadline, move || job.sign()) {
@@ -897,5 +978,9 @@ impl Signer for FidoSigner {
 
     fn tickets(&self) -> usize {
         self.tickets.as_ref().map_or(0, |tickets| tickets.len())
+    }
+
+    fn create(&self, request: &CreateRequest<'_>, seed: CompositeSeed) -> Result<Created, String> {
+        enroll::create(self, request, seed)
     }
 }

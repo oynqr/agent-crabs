@@ -177,3 +177,64 @@ fn control_characters_in_lists_are_escaped() {
     assert_eq!(printable("work"), "work");
     assert_eq!(printable("a\u{1b}[31mb\n"), "a\\u{1b}[31mb\\u{a}");
 }
+
+const NEW_KEY_LINE: &str = "ssh-mldsa44-ed25519 AAAAB3 user@example.org";
+
+#[test]
+fn keygen_writes_the_public_key_and_the_allowed_signers_line() {
+    let made = manage::encode_made(&manage::Made {
+        line: NEW_KEY_LINE.into(),
+        notes: vec!["no backup".into()],
+    });
+    let (path, server) = management_agent("keygen", management_reply(&Outcome::Done(&made)));
+    let directory = path.parent().unwrap().to_path_buf();
+    let public = directory.join("key.pub");
+    let allowed = directory.join("allowed_signers");
+    let options = KeygenOptions {
+        socket: Some(path.clone()),
+        comment: Some("user@example.org".into()),
+        output: Some(public.clone()),
+        allowed_signers: Some(allowed.clone()),
+        minimum_devices: 2,
+        user_verification: true,
+    };
+    let mut output = Vec::new();
+    let mut notes = Vec::new();
+    keygen(&options, &mut output, &mut notes).unwrap();
+    assert_eq!(output, Vec::<u8>::new());
+    assert_eq!(String::from_utf8(notes).unwrap(), "note: no backup\n");
+    assert_eq!(
+        std::fs::read_to_string(&public).unwrap(),
+        format!("{NEW_KEY_LINE}\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&allowed).unwrap(),
+        "user@example.org namespaces=\"git\" ssh-mldsa44-ed25519 AAAAB3\n"
+    );
+    let request = manage::encode_keygen(&KeygenRequest {
+        comment: "user@example.org".into(),
+        minimum_devices: 2,
+        user_verification: true,
+    });
+    assert_eq!(
+        server.join().unwrap(),
+        management_request(KEYGEN_EXTENSION, &request).to_vec()
+    );
+    let error = keygen(&options, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn allowed_signers_need_one_principal() {
+    let options = KeygenOptions {
+        socket: Some("/nonexistent/agent.sock".into()),
+        comment: Some("two words".into()),
+        allowed_signers: Some("/nonexistent/allowed".into()),
+        ..KeygenOptions::default()
+    };
+    let error = keygen(&options, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(allowed_signers_line("a", "broken"), None);
+    assert!(default_comment().contains('@'));
+}
