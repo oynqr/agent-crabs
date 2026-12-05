@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
@@ -136,11 +136,39 @@ pub struct HidrawTransport {
     file: File,
 }
 
+const MAXIMUM_PENDING_REPORTS: usize = 128;
+
 impl HidrawTransport {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             file: OpenOptions::new().read(true).write(true).open(path)?,
         })
+    }
+
+    pub fn discard_pending(&mut self) -> io::Result<()> {
+        let no_wait = Timespec::try_from(Duration::ZERO).map_err(io::Error::other)?;
+        for _ in 0..MAXIMUM_PENDING_REPORTS {
+            let mut descriptors = [PollFd::new(&self.file, PollFlags::IN)];
+            match poll(&mut descriptors, Some(&no_wait)) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            if descriptors[0]
+                .revents()
+                .intersects(PollFlags::HUP | PollFlags::ERR)
+            {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            let mut packet = [0; PACKET_SIZE];
+            if self.file.read(&mut packet)? == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+        }
+        Err(io::Error::other(
+            "the security key sends reports without a request",
+        ))
     }
 }
 

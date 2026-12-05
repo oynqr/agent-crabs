@@ -274,6 +274,14 @@ standard error. The kernel keyring of a process is only available to the
 threads that start after the agent opens it. Thus the agent, the tests and
 the benchmark open the ticket store before they start other threads.
 
+The kernel starts the USB endpoint of a security key each time a program
+opens its hidraw file. In a virtual machine this open takes about 50 ms. Thus
+the agent keeps the file of a security key open for 20 seconds after a
+request and uses it again for the next request. Before it uses the file
+again, it reads and discards the reports that other programs caused. If the
+file fails, the agent opens the security key again. A thread closes the files
+when their time ends and stops when no file is open.
+
 To show the prompt window above other windows, the broker gives KWin a
 script and then calls ``org.kde.kwin.Scripting.start``. This call also
 starts the KWin scripts that are enabled in ``kwinrc`` and the loaded

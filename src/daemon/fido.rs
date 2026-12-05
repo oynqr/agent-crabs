@@ -3,11 +3,12 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::log;
+use crate::ctap::hid::Packet;
 use crate::ctap::hidraw::{self, HidrawTransport};
 use crate::ctap::select::Hotplug;
 use crate::ctap::{Device, Info, Transport, get_info};
@@ -15,8 +16,160 @@ use crate::ctap::{Device, Info, Transport, get_info};
 pub type AnyTransport = Box<dyn Transport + Send>;
 
 const OPEN_SHARE_DIVISOR: u32 = 2;
+const IDLE_LIFETIME: Duration = Duration::from_secs(20);
 
 static BUSY_PATHS: BusyPaths = BusyPaths::new();
+static IDLE_FILES: IdleFiles<HidrawTransport> = IdleFiles::new();
+
+struct IdleFile<T> {
+    path: PathBuf,
+    file: T,
+    until: Instant,
+}
+
+struct IdleState<T> {
+    files: Vec<IdleFile<T>>,
+    reaping: bool,
+}
+
+struct IdleFiles<T>(Mutex<IdleState<T>>);
+
+impl<T> IdleFiles<T> {
+    const fn new() -> Self {
+        Self(Mutex::new(IdleState {
+            files: Vec::new(),
+            reaping: false,
+        }))
+    }
+
+    fn state(&self) -> MutexGuard<'_, IdleState<T>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self, path: &Path, now: Instant) -> Option<T> {
+        let mut state = self.state();
+        let index = state.files.iter().position(|idle| idle.path == path)?;
+        let idle = state.files.swap_remove(index);
+        drop(state);
+        (idle.until > now).then_some(idle.file)
+    }
+
+    fn keep(&self, path: PathBuf, file: T, now: Instant) -> bool {
+        let mut state = self.state();
+        let replaced = state
+            .files
+            .iter()
+            .position(|idle| idle.path == path)
+            .map(|index| state.files.swap_remove(index));
+        state.files.push(IdleFile {
+            path,
+            file,
+            until: now + IDLE_LIFETIME,
+        });
+        let start_reaper = !state.reaping;
+        state.reaping = true;
+        drop(state);
+        drop(replaced);
+        start_reaper
+    }
+
+    fn expire(&self, now: Instant) -> Option<Instant> {
+        let mut state = self.state();
+        let (kept, expired): (Vec<_>, Vec<_>) = std::mem::take(&mut state.files)
+            .into_iter()
+            .partition(|idle| idle.until > now);
+        state.files = kept;
+        let next = state.files.iter().map(|idle| idle.until).min();
+        state.reaping = next.is_some();
+        drop(state);
+        drop(expired);
+        next
+    }
+
+    fn clear(&self) {
+        let mut state = self.state();
+        let files = std::mem::take(&mut state.files);
+        state.reaping = false;
+        drop(state);
+        drop(files);
+    }
+}
+
+fn keep_idle(path: PathBuf, transport: HidrawTransport) {
+    if !IDLE_FILES.keep(path, transport, Instant::now()) {
+        return;
+    }
+    let reaper = thread::Builder::new().name("fido-idle".into()).spawn(|| {
+        while let Some(next) = IDLE_FILES.expire(Instant::now()) {
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    });
+    if let Err(error) = reaper {
+        log::warning(format_args!(
+            "the security keys are not kept open: no thread: {error}"
+        ));
+        IDLE_FILES.clear();
+    }
+}
+
+struct PooledTransport {
+    path: PathBuf,
+    transport: Option<HidrawTransport>,
+    healthy: bool,
+}
+
+impl PooledTransport {
+    fn boxed(path: &Path, transport: HidrawTransport) -> AnyTransport {
+        Box::new(Self {
+            path: path.to_path_buf(),
+            transport: Some(transport),
+            healthy: true,
+        })
+    }
+
+    fn transport(&mut self) -> io::Result<&mut HidrawTransport> {
+        self.transport
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+    }
+}
+
+impl Transport for PooledTransport {
+    fn send(&mut self, packet: &Packet) -> io::Result<()> {
+        let sent = self.transport()?.send(packet);
+        self.healthy &= sent.is_ok();
+        sent
+    }
+
+    fn receive(&mut self, deadline: Instant) -> io::Result<Option<Packet>> {
+        let received = self.transport()?.receive(deadline);
+        self.healthy &= received.is_ok();
+        received
+    }
+}
+
+impl Drop for PooledTransport {
+    fn drop(&mut self) {
+        if let Some(transport) = self.transport.take()
+            && self.healthy
+        {
+            keep_idle(std::mem::take(&mut self.path), transport);
+        }
+    }
+}
+
+fn open_or_reuse(path: &Path) -> io::Result<(HidrawTransport, bool)> {
+    if let Some(mut transport) = IDLE_FILES.take(path, Instant::now()) {
+        match transport.discard_pending() {
+            Ok(()) => return Ok((transport, true)),
+            Err(error) => log::info(format_args!(
+                "the open security key {} is opened again: {error}",
+                path.display()
+            )),
+        }
+    }
+    HidrawTransport::open(path).map(|transport| (transport, false))
+}
 
 struct BusyPaths(Mutex<BTreeSet<PathBuf>>);
 
@@ -161,7 +314,7 @@ impl DeviceSource for HidrawSource {
             })
             .collect();
         let files = open_in_parallel(claimed, deadline, |(entry, claim)| {
-            HidrawTransport::open(&entry.path)
+            open_or_reuse(&entry.path)
                 .inspect_err(|error| {
                     log::info(format_args!(
                         "the security key {} cannot be opened: {error}",
@@ -169,10 +322,33 @@ impl DeviceSource for HidrawSource {
                     ));
                 })
                 .ok()
-                .map(|transport| (entry, claim, transport))
+                .map(|(transport, reused)| (entry, claim, transport, reused))
         });
-        open_in_parallel(files, deadline, move |(entry, _busy, transport)| {
-            open_candidate(entry.name, Box::new(transport), deadline)
+        open_in_parallel(files, deadline, move |(entry, _busy, transport, reused)| {
+            let opened = open_candidate(
+                entry.name.clone(),
+                PooledTransport::boxed(&entry.path, transport),
+                deadline,
+            );
+            let opened = match opened {
+                Err(error) if reused => {
+                    log::info(format_args!(
+                        "the open security key {} is opened again: {error}",
+                        entry.path.display()
+                    ));
+                    HidrawTransport::open(&entry.path)
+                        .map_err(crate::ctap::CtapError::Io)
+                        .and_then(|transport| {
+                            open_candidate(
+                                entry.name,
+                                PooledTransport::boxed(&entry.path, transport),
+                                deadline,
+                            )
+                        })
+                }
+                other => other,
+            };
+            opened
                 .inspect_err(|error| {
                     log::info(format_args!(
                         "the security key {} is not usable: {error}",
@@ -236,7 +412,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{BusyPaths, open_deadline, open_in_parallel};
+    use super::{BusyPaths, IDLE_LIFETIME, IdleFiles, open_deadline, open_in_parallel};
 
     const ITEMS: usize = 3;
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -290,6 +466,27 @@ mod tests {
         assert!(paths.claim(std::path::Path::new("/dev/hidraw8")).is_some());
         drop(claim);
         assert!(paths.claim(busy).is_some());
+    }
+
+    #[test]
+    fn an_idle_security_key_is_used_again_until_it_expires() {
+        let files = IdleFiles::new();
+        let now = Instant::now();
+        let first = std::path::Path::new("/dev/hidraw3");
+        let second = std::path::Path::new("/dev/hidraw4");
+        assert!(files.keep(first.to_path_buf(), 1, now));
+        assert!(!files.keep(second.to_path_buf(), 2, now + POLL));
+        assert!(!files.keep(first.to_path_buf(), 3, now + POLL));
+        assert_eq!(files.take(first, now), Some(3));
+        assert_eq!(files.take(first, now), None);
+        assert_eq!(files.expire(now), Some(now + POLL + IDLE_LIFETIME));
+        assert_eq!(files.take(second, now + POLL + IDLE_LIFETIME), None);
+        assert!(!files.keep(second.to_path_buf(), 5, now));
+        assert_eq!(files.expire(now + IDLE_LIFETIME), None);
+        assert_eq!(files.take(second, now), None);
+        assert!(files.keep(second.to_path_buf(), 4, now));
+        files.clear();
+        assert_eq!(files.take(second, now), None);
     }
 
     #[test]
