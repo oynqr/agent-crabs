@@ -347,3 +347,24 @@ fn a_mixed_key_excludes_its_pin_protected_credential() {
         SignError::Excluded.to_string()
     );
 }
+
+#[test]
+fn a_key_that_always_needs_the_pin_skips_a_security_key_without_a_pin() {
+    let first = with_pin(Config::default());
+    let old = setup(vec![first.clone()]);
+    let _old_broker = connect(&old.registry, pin_responder());
+    let key = loaded(old.signer.create(&request(1, true), seed()).unwrap().file);
+    let plain = soft(Config::default());
+    let mixed = setup(vec![first.clone(), plain]);
+    let _mixed_broker = connect(&mixed.registry, pin_responder());
+    assert_eq!(
+        mixed.signer.add(&add_request(&key)).unwrap_err(),
+        SignError::NoVerifyingDevice.to_string()
+    );
+    let only_first = setup(vec![first]);
+    let _first_broker = connect(&only_first.registry, pin_responder());
+    assert_eq!(
+        only_first.signer.add(&add_request(&key)).unwrap_err(),
+        SignError::Excluded.to_string()
+    );
+}

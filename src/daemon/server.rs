@@ -190,9 +190,10 @@ fn change_keys(
         DELETE_EXTENSION => {
             made(management.delete(caller, &manage::decode_fingerprint(contents).ok()?))
         }
-        _ => management
+        EXPORT_EXTENSION => management
             .export(caller.keys, &manage::decode_fingerprint(contents).ok()?)
             .map(|text| manage::encode_text(&text)),
+        _ => return None,
     })
 }
 

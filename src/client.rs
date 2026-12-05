@@ -201,6 +201,14 @@ pub fn format_list(list: &KeyList) -> String {
         if let Ok((public_key, _)) = PublicKey::from_openssh_line(&key.line) {
             let _ = writeln!(text, "  fingerprint: {}", public_key.fingerprint());
         }
+        for (position, label) in key.labels.iter().enumerate() {
+            let _ = writeln!(
+                text,
+                "  security key {}: {}",
+                position + 1,
+                printable(label)
+            );
+        }
     }
     if list.keys.is_empty() {
         text.push_str("The agent has no keys.\n");
@@ -554,12 +562,16 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
         ));
     }
     match &options.output {
-        Some(path) => OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(EXPORT_FILE_MODE)
-            .open(path)?
-            .write_all(text.as_bytes()),
+        Some(path) => {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(EXPORT_FILE_MODE)
+                .open(path)?;
+            file.write_all(text.as_bytes()).inspect_err(|_| {
+                drop(fs::remove_file(path));
+            })
+        }
         None => output.write_all(text.as_bytes()),
     }
 }

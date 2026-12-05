@@ -1807,6 +1807,8 @@ struct CreatingSigner {
     proved: Mutex<Vec<usize>>,
     refuse_proof: std::sync::atomic::AtomicBool,
     created: AtomicUsize,
+    forgotten: Mutex<Vec<Forget>>,
+    change_salt_in_proof: std::sync::atomic::AtomicBool,
 }
 
 impl Signer for Arc<CreatingSigner> {
@@ -1863,8 +1865,22 @@ impl Signer for Arc<CreatingSigner> {
         if self.change_file.load(Ordering::SeqCst) {
             fs::write(&request.key.path, CHANGED_KEY_TEXT).unwrap();
         }
+        if self.change_salt_in_proof.load(Ordering::SeqCst) {
+            fs::remove_file(&request.key.path).unwrap();
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
+        }
         self.lock_if_asked();
         Ok(())
+    }
+
+    fn forget(&self, scope: Forget) -> usize {
+        self.forgotten.lock().unwrap().push(scope);
+        0
     }
 }
 
@@ -2784,4 +2800,220 @@ fn enroll_loads_a_changed_key_file_before_a_touch() {
     )
     .unwrap();
     assert_eq!(read_key_file(&enrolling.path).wraps().len(), 3);
+}
+
+fn enrolled_fingerprint(enrolling: &Enrolling) -> crate::key::Fingerprint {
+    PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone()).fingerprint()
+}
+
+fn export_path(directory: &Directory, enrolling: &Enrolling) -> PathBuf {
+    directory
+        .subdirectory("state/exports")
+        .join(keys::key_file_name(&enrolled_fingerprint(enrolling)))
+}
+
+fn key_call(enrolling: &Enrolling, extension: &str, contents: &[u8]) -> Result<Vec<u8>, String> {
+    management_call(&enrolling.daemon, own_peer(), extension, contents)
+}
+
+#[test]
+fn unenroll_and_delete_forget_the_tickets_of_the_key() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    let fingerprint = enrolled_fingerprint(&enrolling);
+    key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap();
+    assert_eq!(
+        *enrolling.signer.forgotten.lock().unwrap(),
+        [Forget::Key(fingerprint)]
+    );
+    key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert_eq!(
+        *enrolling.signer.forgotten.lock().unwrap(),
+        [Forget::Key(fingerprint), Forget::Key(fingerprint)]
+    );
+}
+
+#[test]
+fn unenroll_and_delete_stop_when_the_agent_is_locked_during_the_proof() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    enrolling.signer.lock_agent.store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+    let other = Directory::new();
+    let deleting = enrolling_daemon(&other, false);
+    deleting.signer.lock_agent.store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &deleting,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&deleting.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(deleting.path.exists());
+    assert_eq!(*deleting.signer.forgotten.lock().unwrap(), [Forget::All]);
+}
+
+#[test]
+fn unenroll_stops_when_the_salt_secret_changes_during_the_proof() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    enrolling
+        .signer
+        .change_salt_in_proof
+        .store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert!(refused.contains("salt secret changed"), "{refused}");
+    assert!(!enrolling.path.exists());
+}
+
+#[test]
+fn unenroll_checks_the_key_file_before_the_touch() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    fs::write(&enrolling.path, CHANGED_KEY_TEXT).unwrap();
+    let refused = key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn unenroll_accepts_only_digits_as_a_number() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    let refused = key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, "+2"),
+    )
+    .unwrap_err();
+    assert!(refused.contains("name or position"), "{refused}");
+    assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+}
+
+#[test]
+fn export_refuses_an_exported_file_with_another_key() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let path = export_path(&directory, &enrolling);
+    fs::write(
+        &path,
+        key_file(&SaltSecret::from_bytes(&SALT), 2, "other").to_armored(),
+    )
+    .unwrap();
+    let refused = key_call(
+        &enrolling,
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("another key"), "{refused}");
+}
+
+#[test]
+fn declared_keys_are_checked_before_a_touch() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, true, SECOND_DEVICE);
+    let path = export_path(&directory, &enrolling);
+    fs::write(&path, enrolling.original.to_armored()).unwrap();
+    let refused = key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap_err();
+    assert!(refused.contains("exists"), "{refused}");
+    let refused = key_call(
+        &enrolling,
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("exists"), "{refused}");
+    assert_eq!(enrolling.signer.added.load(Ordering::SeqCst), 0);
+    let other = Directory::new();
+    let declared = enrolling_daemon(&other, true);
+    let refused = key_call(
+        &declared,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&declared.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("configuration"), "{refused}");
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+    assert_eq!(*declared.signer.proved.lock().unwrap(), Vec::<usize>::new());
+}
+
+#[test]
+fn delete_of_a_declared_key_removes_its_copy_in_the_state() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, true);
+    let copy = directory
+        .subdirectory("state/keys")
+        .join(keys::key_file_name(&enrolled_fingerprint(&enrolling)));
+    fs::write(&copy, enrolling.original.to_armored()).unwrap();
+    let made = manage::decode_made(
+        &key_call(
+            &enrolling,
+            DELETE_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!copy.exists());
+    assert!(enrolling.path.exists());
+    assert!(
+        made.notes.iter().any(|note| note.contains("configuration")),
+        "{:?}",
+        made.notes
+    );
+    let other_key = directory
+        .subdirectory("state/keys")
+        .join(keys::key_file_name(&enrolled_fingerprint(&enrolling)));
+    fs::write(
+        &other_key,
+        key_file(&SaltSecret::from_bytes(&SALT), 3, "other").to_armored(),
+    )
+    .unwrap();
+    let refused = key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("configuration"), "{refused}");
+    assert!(other_key.exists());
 }

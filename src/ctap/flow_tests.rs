@@ -13,7 +13,9 @@ use super::device::{
     STATUS_OPERATION_DENIED, STATUS_PIN_AUTH_BLOCKED, STATUS_PIN_BLOCKED, STATUS_PIN_INVALID,
     STATUS_PIN_NOT_SET, STATUS_PIN_REQUIRED,
 };
-use super::emulator::{Config, MAXIMUM_PIN_RETRIES, MISMATCHES_BEFORE_POWER_CYCLE};
+use super::emulator::{
+    Config, MAXIMUM_PIN_RETRIES, MISMATCHES_BEFORE_POWER_CYCLE, STATUS_LIMIT_EXCEEDED,
+};
 use super::get_info;
 use super::info::OptionState;
 use super::pin::{
@@ -661,4 +663,57 @@ fn always_uv_keys_are_enrolled_with_verification() {
         super::select::verification_plan(&info, true),
         Ok(super::select::UvPlan::Pin(protocol))
     );
+}
+
+#[test]
+fn pin_protected_credentials_are_excluded_only_with_verification() {
+    let mut device = open(Config::default());
+    pin::set_pin(&mut device, PinProtocol::Two, PIN, deadline()).unwrap();
+    let pin_token = token(&mut device, PinProtocol::Two).unwrap();
+    let protected = enroll(
+        &mut device,
+        Verification::Token(&pin_token),
+        CRED_PROTECT_UV_REQUIRED,
+        &[],
+    )
+    .unwrap();
+    enroll(
+        &mut device,
+        Verification::Presence,
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &[&protected.credential_id],
+    )
+    .unwrap();
+    let again = token(&mut device, PinProtocol::Two).unwrap();
+    let error = enroll(
+        &mut device,
+        Verification::Token(&again),
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &[&protected.credential_id],
+    )
+    .unwrap_err();
+    assert_eq!(status(&error), STATUS_CREDENTIAL_EXCLUDED);
+}
+
+#[test]
+fn an_exclude_list_above_the_limit_is_refused() {
+    let limit = usize::try_from(Config::default().maximum_credentials_in_list).unwrap();
+    let mut device = open(Config::default());
+    let at_limit: Vec<&[u8]> = vec![b"unknown"; limit];
+    enroll(
+        &mut device,
+        Verification::Presence,
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &at_limit,
+    )
+    .unwrap();
+    let above_limit: Vec<&[u8]> = vec![b"unknown"; limit + 1];
+    let error = enroll(
+        &mut device,
+        Verification::Presence,
+        CRED_PROTECT_UV_OPTIONAL_WITH_LIST,
+        &above_limit,
+    )
+    .unwrap_err();
+    assert_eq!(status(&error), STATUS_LIMIT_EXCEEDED);
 }

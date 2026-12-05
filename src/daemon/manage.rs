@@ -46,6 +46,8 @@ const DELETE_OPERATION: &str = "delete the key";
 const DECLARED_DELETE: &str =
     "the configuration declares this key; remove it from the configuration";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
+const SALT_CHANGED_DURING_CHANGE: &str =
+    "the salt secret changed during the request; the key file was not changed";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
 
@@ -179,13 +181,35 @@ fn wrap_index(file: &KeyFile, security_key: &str) -> Result<usize, String> {
         .collect();
     match named[..] {
         [index] => Ok(index),
-        [] => security_key
-            .parse::<usize>()
-            .ok()
+        [] => Some(security_key)
+            .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|text| text.parse::<usize>().ok())
             .and_then(|position| position.checked_sub(1))
             .filter(|&index| index < file.wraps().len())
             .ok_or_else(|| NO_SUCH_SECURITY_KEY.to_owned()),
         _ => Err(SAME_NAMES.into()),
+    }
+}
+
+fn export_exists(path: &Path) -> String {
+    format!(
+        "the file {} exists; replace the declared key file with it, then remove it",
+        path.display()
+    )
+}
+
+fn has_key(path: &Path, key: &LoadedKey) -> bool {
+    read_bounded(path)
+        .ok()
+        .and_then(|text| KeyFile::from_armored(&text).ok())
+        .is_some_and(|file| PublicKey::MlDsa44Ed25519(file.public_key().clone()) == key.public_key)
+}
+
+fn remove_synced(path: &Path) -> io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => sync_parent(path).map(|()| true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -417,6 +441,7 @@ impl Management {
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
         self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
+        self.refuse_existing_export(&key)?;
         let added = caller.signer.add(&AddRequest {
             key: Arc::clone(&key),
             user_verification: request.user_verification,
@@ -473,10 +498,7 @@ impl Management {
             let name = keys::key_file_name(&key.public_key.fingerprint());
             let path = directory.join(&name);
             if path.symlink_metadata().is_ok() {
-                return Err(format!(
-                    "the file {} exists; replace the declared key file with it, then remove it",
-                    path.display()
-                ));
+                return Err(export_exists(&path));
             }
             notes.push(format!(
                 "the configuration declares this key; replace the declared key file with {}",
@@ -508,6 +530,7 @@ impl Management {
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
         self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
+        self.refuse_existing_export(&key)?;
         caller.signer.prove(ProveRequest {
             key: Arc::clone(&key),
             file: remaining.clone(),
@@ -518,7 +541,7 @@ impl Management {
         })?;
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
-            return Err(SALT_CHANGED.into());
+            return Err(SALT_CHANGED_DURING_CHANGE.into());
         }
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
@@ -534,10 +557,10 @@ impl Management {
         let (directory, name) = self.replacement(&key, &mut notes)?;
         write_atomically(&directory, &name, remaining.to_armored().as_bytes())
             .map_err(failure("the key file cannot be written"))?;
+        self.reload(&mut store, caller.keys, Some(&id));
         caller
             .signer
             .forget(Forget::Key(key.public_key.fingerprint()));
-        self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),
             notes,
@@ -546,6 +569,9 @@ impl Management {
 
     pub fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
         let (key, original) = find_encrypted(caller.keys, fingerprint)?;
+        if key.source == KeySource::Declared && self.removable(&key).is_empty() {
+            return Err(DECLARED_DELETE.into());
+        }
         if caller.peer.uid != ROOT_UID {
             let secret = self
                 .salt
@@ -564,50 +590,72 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
-        let exports = self.state.join(EXPORTS_DIRECTORY);
-        let mut paths = vec![exports.join(keys::key_file_name(&key.public_key.fingerprint()))];
-        if key.source == KeySource::State {
-            paths.push(key.path.clone());
+        let paths = self.removable(&key);
+        if key.source == KeySource::Declared && paths.is_empty() {
+            return Err(DECLARED_DELETE.into());
         }
         let mut notes = Vec::new();
+        let mut failures = Vec::new();
         for path in &paths {
-            match fs::remove_file(path) {
-                Ok(()) => {
-                    sync_parent(path).map_err(failure("the directory cannot be written"))?;
-                    notes.push(format!("removed the file {}", path.display()));
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "the file {} cannot be removed: {error}",
-                        path.display()
-                    ));
-                }
+            match remove_synced(path) {
+                Ok(true) => notes.push(format!("removed the file {}", path.display())),
+                Ok(false) => {}
+                Err(error) => failures.push(format!(
+                    "the file {} cannot be removed: {error}",
+                    path.display()
+                )),
             }
         }
-        if key.source == KeySource::Declared {
-            if notes.is_empty() {
-                return Err(DECLARED_DELETE.into());
-            }
-            notes.push(DECLARED_DELETE.into());
-        }
+        let id = self.salt.current().map(|secret| secret.id());
+        self.reload(&mut store, caller.keys, id.as_ref());
         caller
             .signer
             .forget(Forget::Key(key.public_key.fingerprint()));
-        let id = self.salt.current().map(|secret| secret.id());
-        self.reload(&mut store, caller.keys, id.as_ref());
+        if !failures.is_empty() {
+            return Err(failures.join("; "));
+        }
+        if key.source == KeySource::Declared {
+            notes.push(DECLARED_DELETE.into());
+        }
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),
             notes,
         })
     }
 
+    fn removable(&self, key: &LoadedKey) -> Vec<PathBuf> {
+        let name = keys::key_file_name(&key.public_key.fingerprint());
+        let state_file = if key.source == KeySource::State {
+            Some(key.path.clone())
+        } else {
+            let copy = self.state.join(KEYS_DIRECTORY).join(&name);
+            has_key(&copy, key).then_some(copy)
+        };
+        state_file
+            .into_iter()
+            .chain([self.state.join(EXPORTS_DIRECTORY).join(name)])
+            .filter(|path| path.symlink_metadata().is_ok())
+            .collect()
+    }
+
+    fn export_path(&self, key: &LoadedKey) -> PathBuf {
+        self.state
+            .join(EXPORTS_DIRECTORY)
+            .join(keys::key_file_name(&key.public_key.fingerprint()))
+    }
+
+    fn refuse_existing_export(&self, key: &LoadedKey) -> Result<(), String> {
+        let path = self.export_path(key);
+        if key.source == KeySource::Declared && path.symlink_metadata().is_ok() {
+            Err(export_exists(&path))
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn export(&self, keys: &RwLock<KeyStore>, fingerprint: &str) -> Result<String, String> {
         let (key, original) = find_encrypted(keys, fingerprint)?;
-        let path = self
-            .state
-            .join(EXPORTS_DIRECTORY)
-            .join(keys::key_file_name(&key.public_key.fingerprint()));
+        let path = self.export_path(&key);
         match read_bounded(&path) {
             Ok(text) => {
                 let file = KeyFile::from_armored(&text).map_err(|error| {

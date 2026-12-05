@@ -169,7 +169,7 @@ Commands
 
 ``agent-crabs unenroll <key> <security key>``
   Remove a security key from a key of the agent. Give the fingerprint of the
-  key and the name of the security key or its position in the output of the
+  key and the name of the security key or its number in the output of the
   list command. Touch one of the other security keys of the key. Then the
   agent knows that the key stays usable. The agent does not remove the last
   security key of a key. Old copies of the key file can still use the removed
@@ -181,7 +181,9 @@ Commands
   the key. Root does not touch a security key. Thus root can remove a key if
   all its security keys are lost. The agent also removes the file of the key
   in the ``exports`` directory and the tickets of the key. To remove a key
-  that the configuration declares, change the configuration.
+  that the configuration declares, change the configuration. For such a key,
+  the command removes only the copies of the key file in the state directory
+  of the agent.
 
 ``agent-crabs export <key>``
   Show the encrypted key file of a key. You can declare this file in the

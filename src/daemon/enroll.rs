@@ -479,20 +479,6 @@ impl Addition {
             .collect()
     }
 
-    fn cannot_search(&self, candidate: &mut Candidate, file: &KeyFile) -> bool {
-        let ids = probe_ids(file);
-        !ids.is_empty()
-            && select::find_credential(
-                &mut candidate.device,
-                &candidate.info,
-                RP_ID,
-                &ids,
-                self.job.deadline,
-                &mut NoObserver,
-            )
-            .is_err()
-    }
-
     fn run(mut self) -> Result<Added, SignError> {
         if self.job.client_gone() {
             return Err(SignError::Declined);
@@ -519,14 +505,21 @@ impl Addition {
         if candidates.is_empty() {
             return Err(SignError::NoNewDevice);
         }
+        let user_verification = wrap_verification(&file, self.user_verification);
+        let (candidates, unverified): (Vec<Candidate>, Vec<Candidate>) = candidates
+            .into_iter()
+            .partition(|candidate| !user_verification || can_verify_user(candidate));
+        let skipped_unverified = !unverified.is_empty();
+        drop(unverified);
+        if candidates.is_empty() {
+            return Err(SignError::NoVerifyingDevice);
+        }
         let mut candidate = self.job.choose(candidates)?;
         let protected = file
             .wraps()
             .iter()
             .any(|wrap| wrap.credential.flags.cred_protect_pin());
-        let force =
-            can_verify_user(&candidate) && (protected || self.cannot_search(&mut candidate, &file));
-        let user_verification = wrap_verification(&file, self.user_verification);
+        let force = can_verify_user(&candidate) && protected;
         let pending = file.prepare_wrap(&self.salt_secret)?;
         let (credential, pending, output) = {
             let exclude = exclude_ids(&file, &candidate.info);
@@ -537,7 +530,11 @@ impl Addition {
                 &mut candidate,
                 pending,
                 &exclude,
-            )?
+            )
+            .map_err(|error| match error {
+                SignError::Excluded if skipped_unverified => SignError::NoVerifyingDevice,
+                other => other,
+            })?
         };
         let label = credential.label.to_string();
         file.add_wrap(&dek, credential, pending, &output)?;

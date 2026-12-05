@@ -39,7 +39,7 @@ Commands:
   unenroll <key> <security key>
                  Remove a security key from a key of the agent. Give the
                  fingerprint of the key and the name of the security key or
-                 its position in the output of the list command. Touch one of
+                 its number in the output of the list command. Touch one of
                  the other security keys of the key.
   delete <key>   Remove a key from the state directory of the agent. Touch a
                  security key of the key. Root does not touch a security key.

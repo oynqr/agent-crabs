@@ -386,3 +386,12 @@ fn export_writes_a_private_file_and_refuses_binary_text() {
     assert!(!is_armored_text("a\u{1b}[31m"));
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn the_list_numbers_the_security_keys() {
+    let text = format_list(&sample_list());
+    assert!(
+        text.contains("\n  security key 1: first\n  security key 2: second\n"),
+        "{text}"
+    );
+}
