@@ -122,6 +122,7 @@ fn composite_key(seed: &[u8; SEED_LENGTH], confirm: bool) -> LoadedKey {
         constraints: KeyConstraints {
             confirm,
             expires: None,
+            ..KeyConstraints::default()
         },
     }
 }

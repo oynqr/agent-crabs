@@ -1,4 +1,5 @@
 pub mod add;
+pub mod destination;
 pub mod identities;
 pub mod message;
 pub mod purpose;

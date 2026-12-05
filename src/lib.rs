@@ -28,6 +28,8 @@ pub mod manage;
 #[forbid(unsafe_code)]
 pub mod openssh_key;
 #[forbid(unsafe_code)]
+pub mod pattern;
+#[forbid(unsafe_code)]
 pub mod prompt;
 #[forbid(unsafe_code)]
 pub mod requester;

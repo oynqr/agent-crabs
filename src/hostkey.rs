@@ -2,6 +2,8 @@ use p256::ecdsa::signature::Verifier as _;
 use rsa::BoxedUint;
 use rsa::pkcs1v15;
 use rsa::traits::PublicKeyParts as _;
+use std::ops::Range;
+
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::composite::{self, CompositePublicKey};
@@ -9,7 +11,8 @@ use crate::key::{
     ED25519_ALGORITHM, ED25519_PUBLIC_KEY_LENGTH, Fingerprint, PublicKey, SK_ED25519_ALGORITHM,
     SignatureError,
 };
-use crate::wire::{FormatError, Reader, Result};
+use crate::pattern;
+use crate::wire::{self, FormatError, Reader, Result};
 
 pub const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
 pub const ECDSA_P384_ALGORITHM: &str = "ecdsa-sha2-nistp384";
@@ -77,8 +80,41 @@ enum Role {
 pub struct HostKey {
     blob: Box<[u8]>,
     key: Plain,
-    certificate_authority: Option<Box<[u8]>>,
+    certificate: Option<Certificate>,
     fingerprint: Fingerprint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificate {
+    kind: u32,
+    valid_after: u64,
+    valid_before: u64,
+    principals: Range<usize>,
+    authority: Range<usize>,
+    critical_options: bool,
+}
+
+impl Certificate {
+    pub fn authority<'a>(&self, blob: &'a [u8]) -> &'a [u8] {
+        &blob[self.authority.clone()]
+    }
+
+    pub fn permits_host(&self, blob: &[u8], hostname: &str, now: u64) -> bool {
+        if self.kind != HOST_CERTIFICATE
+            || now < self.valid_after
+            || now >= self.valid_before
+            || self.critical_options
+        {
+            return false;
+        }
+        let mut principals = Reader::new(&blob[self.principals.clone()]);
+        while let Ok(principal) = principals.str() {
+            if pattern::is_match(hostname, principal) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn plain_digest(base: &str, fields: &[u8]) -> Fingerprint {
@@ -196,7 +232,7 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
     }
 }
 
-fn certificate_base(algorithm: &str) -> Option<&str> {
+pub fn certificate_base(algorithm: &str) -> Option<&str> {
     if algorithm == COMPOSITE_CERTIFICATE_ALGORITHM {
         return Some(composite::ALGORITHM);
     }
@@ -370,7 +406,7 @@ impl HostKey {
             return Ok(Self {
                 blob: blob.into(),
                 key,
-                certificate_authority: None,
+                certificate: None,
                 fingerprint: Fingerprint(Sha256::digest(blob).into()),
             });
         };
@@ -386,12 +422,16 @@ impl HostKey {
         if !is_c_string(reader.string()?) {
             return Err(BAD_KEY_ID);
         }
-        check_principals(reader.string()?)?;
-        read_u64(&mut reader)?;
-        read_u64(&mut reader)?;
-        check_options(reader.string()?)?;
+        let principals_start = consumed(blob, &reader) + wire::string_length(0);
+        let principals = reader.string()?;
+        check_principals(principals)?;
+        let valid_after = read_u64(&mut reader)?;
+        let valid_before = read_u64(&mut reader)?;
+        let critical_options = reader.string()?;
+        check_options(critical_options)?;
         check_options(reader.string()?)?;
         reader.string()?;
+        let authority_start = consumed(blob, &reader) + wire::string_length(0);
         let authority_blob = reader.string()?;
         let signed_length = consumed(blob, &reader);
         let signature = reader.string()?;
@@ -403,7 +443,14 @@ impl HostKey {
         Ok(Self {
             blob: blob.into(),
             key,
-            certificate_authority: Some(authority_blob.into()),
+            certificate: Some(Certificate {
+                kind: certificate_type,
+                valid_after,
+                valid_before,
+                principals: principals_start..principals_start + principals.len(),
+                authority: authority_start..authority_start + authority_blob.len(),
+                critical_options: !critical_options.is_empty(),
+            }),
             fingerprint,
         })
     }
@@ -413,7 +460,17 @@ impl HostKey {
     }
 
     pub fn certificate_authority(&self) -> Option<&[u8]> {
-        self.certificate_authority.as_deref()
+        self.certificate
+            .as_ref()
+            .map(|certificate| certificate.authority(&self.blob))
+    }
+
+    pub const fn certificate(&self) -> Option<&Certificate> {
+        self.certificate.as_ref()
+    }
+
+    pub fn into_parts(self) -> (Box<[u8]>, Option<Certificate>) {
+        (self.blob, self.certificate)
     }
 
     pub const fn fingerprint(&self) -> Fingerprint {

@@ -1,3 +1,4 @@
+use super::destination::RESTRICT_DESTINATION_EXTENSION;
 use crate::composite;
 use crate::key::{ED25519_PUBLIC_KEY_LENGTH, SK_ED25519_ALGORITHM};
 use crate::wire::{FormatError, Reader, Result};
@@ -13,6 +14,8 @@ const KEY_HANDLE_TOO_LONG: FormatError = FormatError("the key handle is too long
 const LIFETIME_TWICE: FormatError = FormatError("the lifetime constraint is given twice");
 const CONFIRM_TWICE: FormatError = FormatError("the confirm constraint is given twice");
 const PROVIDER_TWICE: FormatError = FormatError("the sk-provider constraint is given twice");
+const DESTINATION_TWICE: FormatError =
+    FormatError("the restrict-destination constraint is given twice");
 const UNKNOWN_CONSTRAINT: FormatError = FormatError("the key has a constraint that is not known");
 const UNKNOWN_EXTENSION: FormatError =
     FormatError("the key has a constraint extension that is not supported");
@@ -34,6 +37,7 @@ pub struct Constraints<'a> {
     pub lifetime: Option<u32>,
     pub confirm: bool,
     pub sk_provider: Option<&'a str>,
+    pub destinations: Option<&'a [u8]>,
 }
 
 impl<'a> Constraints<'a> {
@@ -53,15 +57,21 @@ impl<'a> Constraints<'a> {
                     }
                     constraints.confirm = true;
                 }
-                CONSTRAIN_EXTENSION => {
-                    if reader.str()? != SK_PROVIDER_EXTENSION {
-                        return Err(UNKNOWN_EXTENSION);
+                CONSTRAIN_EXTENSION => match reader.str()? {
+                    SK_PROVIDER_EXTENSION => {
+                        if constraints.sk_provider.is_some() {
+                            return Err(PROVIDER_TWICE);
+                        }
+                        constraints.sk_provider = Some(reader.str()?);
                     }
-                    if constraints.sk_provider.is_some() {
-                        return Err(PROVIDER_TWICE);
+                    RESTRICT_DESTINATION_EXTENSION => {
+                        if constraints.destinations.is_some() {
+                            return Err(DESTINATION_TWICE);
+                        }
+                        constraints.destinations = Some(reader.string()?);
                     }
-                    constraints.sk_provider = Some(reader.str()?);
-                }
+                    _ => return Err(UNKNOWN_EXTENSION),
+                },
                 _ => return Err(UNKNOWN_CONSTRAINT),
             }
         }

@@ -737,6 +737,7 @@ fn declared_security_keys_keep_their_key_handle_when_added_again() {
     added.constraints = KeyConstraints {
         confirm: true,
         expires: Some(now),
+        ..KeyConstraints::default()
     };
     store.add(added).unwrap();
     let key = Arc::clone(&store.keys()[0]);
@@ -1776,13 +1777,14 @@ fn reloaded_stored_sk_keys_keep_their_constraints() {
     let constraints = KeyConstraints {
         confirm: true,
         expires: None,
+        ..KeyConstraints::default()
     };
     let mut store = KeyStore::default();
     store.push(stored()).unwrap();
     store
         .add(LoadedKey {
             source: KeySource::Runtime,
-            constraints,
+            constraints: constraints.clone(),
             ..sk_key(TEST_APPLICATION)
         })
         .unwrap();
@@ -3149,4 +3151,63 @@ fn delete_keeps_an_exported_file_with_another_key() {
     .unwrap();
     assert!(!enrolling.path.exists());
     assert!(export.exists());
+}
+
+fn identity_names(daemon: &Daemon, session: &mut Session) -> Vec<String> {
+    let answer = daemon.dispatch_on(&[REQUEST_IDENTITIES], peer(), None, session);
+    let mut reader = Reader::new(&answer[4..]);
+    assert_eq!(reader.u8(), Ok(IDENTITIES_ANSWER));
+    let count = reader.u32().unwrap();
+    (0..count)
+        .map(|_| {
+            reader.string().unwrap();
+            reader.str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn destination_constrained_keys_are_listed_and_used_only_for_their_hosts() {
+    use crate::agent::destination::testing::{
+        SESSION_A, SESSION_B, constraint, destination, hop, host, origin, session, userauth,
+    };
+    let (daemon, signer) = managed_daemon();
+    let a = host(1);
+    let b = host(2);
+    let key = sk_public_key(6);
+    let restricted = constraint(&[destination(
+        &origin(),
+        &hop("alice", "a.example", &[(&a.blob, false)]),
+    )]);
+    assert_eq!(
+        &daemon.dispatch(&add_message(&key, "constrained", &restricted), peer(), None)[..],
+        SUCCESS_REPLY
+    );
+    let constrained = "constrained".to_owned();
+    assert!(identity_names(&daemon, &mut Session::default()).contains(&constrained));
+    let mut at_b = session(&[(&b.blob, &b, SESSION_B, false)]);
+    let names = identity_names(&daemon, &mut at_b);
+    assert!(!names.contains(&constrained), "{names:?}");
+    assert_eq!(names.len(), 1);
+    let mut at_a = session(&[(&a.blob, &a, SESSION_A, false)]);
+    assert!(identity_names(&daemon, &mut at_a).contains(&constrained));
+    let login = sign_message(&key, &userauth(&key, SESSION_A, "alice", None));
+    let reply = daemon.dispatch_on(&login, peer(), None, &mut at_a);
+    assert_eq!(Reader::new(&reply[4..]).u8(), Ok(SIGN_RESPONSE));
+    let other_user = sign_message(&key, &userauth(&key, SESSION_A, "bob", None));
+    assert_eq!(
+        &daemon.dispatch_on(&other_user, peer(), None, &mut at_a)[..],
+        FAILURE_REPLY
+    );
+    let data = sshsig::signed_data_for_message("git", HashAlgorithm::Sha512, b"commit");
+    assert_eq!(
+        &daemon.dispatch_on(&sign_message(&key, &data), peer(), None, &mut at_a)[..],
+        FAILURE_REPLY
+    );
+    let at_b_login = sign_message(&key, &userauth(&key, SESSION_B, "alice", None));
+    assert_eq!(
+        &daemon.dispatch_on(&at_b_login, peer(), None, &mut at_b)[..],
+        FAILURE_REPLY
+    );
+    assert_eq!(signer.purposes.lock().unwrap().len(), 1);
 }

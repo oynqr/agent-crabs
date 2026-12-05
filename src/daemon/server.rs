@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::activation::Listeners;
+use super::destination;
 use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION, ProveRequest};
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyStore, LoadedKey, StoredKey};
@@ -404,7 +405,7 @@ impl Daemon {
             return self.dispatch_locked(&request, peer, session);
         }
         match request {
-            Request::RequestIdentities => Reply::Shared(self.store().answer()),
+            Request::RequestIdentities => Reply::Shared(self.identities(session)),
             Request::Sign {
                 key_blob,
                 data,
@@ -683,6 +684,13 @@ impl Daemon {
             }
             None => None,
         };
+        let destinations = match add.constraints.destinations {
+            Some(data) => match crate::agent::destination::parse(data) {
+                Ok(destinations) => Some(Arc::from(destinations)),
+                Err(error) => return refuse(&error.to_string()),
+            },
+            None => None,
+        };
         let public_key = PublicKey::SkEd25519 {
             key: *key,
             application: application.into(),
@@ -701,6 +709,7 @@ impl Daemon {
             constraints: KeyConstraints {
                 confirm: add.constraints.confirm,
                 expires,
+                destinations,
             },
         };
         match self.store_mut().add(loaded) {
@@ -730,6 +739,22 @@ impl Daemon {
         removed
     }
 
+    fn identities(&self, session: &Session) -> Arc<[u8]> {
+        let store = self.store();
+        if !store.has_destinations() {
+            return store.answer();
+        }
+        let now = destination::now();
+        store.answer_where(|key| {
+            key.constraints
+                .destinations
+                .as_deref()
+                .is_none_or(|destinations| {
+                    destination::identity_permitted(destinations, session, None, now)
+                })
+        })
+    }
+
     fn sign(
         &self,
         key_blob: &[u8],
@@ -751,6 +776,17 @@ impl Daemon {
         {
             log::warning(format_args!(
                 "refused to sign unknown data with the web key {} for process {}",
+                key.public_key.fingerprint(),
+                peer.pid
+            ));
+            return None;
+        }
+        if let Some(destinations) = &key.constraints.destinations
+            && let Err(refusal) =
+                destination::check_sign(destinations, session, &purpose, destination::now())
+        {
+            log::warning(format_args!(
+                "refused to sign with the destination-constrained key {} for process {}: {refusal}",
                 key.public_key.fingerprint(),
                 peer.pid
             ));

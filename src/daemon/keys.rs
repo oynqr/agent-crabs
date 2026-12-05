@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::manage::EXPORTS_DIRECTORY;
+use crate::agent::destination::Destination;
 use crate::agent::{Identities, IdentityError};
 use crate::key::{Fingerprint, PublicKey};
 use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH};
@@ -28,10 +29,11 @@ pub enum KeySource {
     Runtime,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyConstraints {
     pub confirm: bool,
     pub expires: Option<Instant>,
+    pub destinations: Option<Arc<[Destination]>>,
 }
 
 impl KeyConstraints {
@@ -93,6 +95,23 @@ impl KeyStore {
 
     pub fn answer(&self) -> Arc<[u8]> {
         self.identities.shared_answer()
+    }
+
+    pub fn has_destinations(&self) -> bool {
+        self.visible
+            .iter()
+            .any(|key| key.constraints.destinations.is_some())
+    }
+
+    pub fn answer_where(&self, keep: impl Fn(&LoadedKey) -> bool) -> Arc<[u8]> {
+        Identities::from_keys(
+            self.visible
+                .iter()
+                .filter(|key| keep(key))
+                .map(|key| (key.public_key.clone(), key.comment.as_str())),
+        )
+        .expect("a part of the listed keys can be listed")
+        .shared_answer()
     }
 
     pub fn find(&self, blob: &[u8]) -> Option<&Arc<LoadedKey>> {
@@ -249,7 +268,7 @@ impl KeyStore {
             comment: key.comment.clone(),
             source: key.source,
             path: key.path.clone(),
-            constraints: constrained.key.constraints,
+            constraints: constrained.key.constraints.clone(),
         })
     }
 

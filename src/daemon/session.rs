@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::hostkey::HostKey;
+use crate::hostkey::{Certificate, HostKey};
 use crate::key::Fingerprint;
 use crate::wire::{FormatError, Reader};
 
@@ -51,11 +51,13 @@ pub struct SessionBind {
     session_id_length: u8,
     forwarded: bool,
     fingerprint: Fingerprint,
+    certificate: Option<Certificate>,
 }
 
 impl SessionBind {
     fn new(session_id: &[u8], host_key: &HostKey, forwarded: bool) -> Result<Self, BindError> {
         let fingerprint = host_key.fingerprint();
+        let certificate = host_key.certificate().cloned();
         let host_key = host_key.blob();
         let session_id_length =
             u8::try_from(session_id.len()).map_err(|_| BindError::SessionIdTooLong)?;
@@ -67,6 +69,7 @@ impl SessionBind {
             session_id_length,
             forwarded,
             fingerprint,
+            certificate,
         })
     }
 
@@ -84,6 +87,10 @@ impl SessionBind {
 
     pub const fn fingerprint(&self) -> Fingerprint {
         self.fingerprint
+    }
+
+    pub const fn certificate(&self) -> Option<&Certificate> {
+        self.certificate.as_ref()
     }
 }
 
