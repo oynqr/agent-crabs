@@ -273,6 +273,10 @@ pkgs.runCommand "agent-crabs-module-evaluation"
     fi
     expect "$aliceServicePath" "StartLimitIntervalSec=0"
     expect "$promptServicePath" "ConditionPathExists=/run/agent-crabs/%u/prompt.sock"
+    if grep -E -q '^(Protect|Private)' "$promptServicePath"; then
+      echo "the prompt service has a namespace option, so it cannot use the terminals of programs" >&2
+      exit 1
+    fi
     printf '%s' "$expectedConstraints" | cmp - "$constraintsPath"
     grep -q 'GROUP="agent-crabs-fido"' "$udevRules"
     if grep -q uaccess "$udevRules"; then

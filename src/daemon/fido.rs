@@ -12,6 +12,8 @@ use crate::ctap::{Device, Info, Transport, get_info};
 
 pub type AnyTransport = Box<dyn Transport + Send>;
 
+const OPEN_SHARE_DIVISOR: u32 = 2;
+
 pub struct Candidate {
     pub label: String,
     pub device: Device<AnyTransport>,
@@ -43,6 +45,37 @@ pub fn open_candidate(
     })
 }
 
+pub fn open_deadline(now: Instant, deadline: Instant) -> Instant {
+    now + deadline.saturating_duration_since(now) / OPEN_SHARE_DIVISOR
+}
+
+pub fn open_in_parallel<Item: Send, Opened: Send>(
+    items: Vec<Item>,
+    open: impl Fn(Item) -> Option<Opened> + Sync,
+) -> Vec<Opened> {
+    let open = &open;
+    thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .into_iter()
+            .filter_map(|item| {
+                thread::Builder::new()
+                    .name("fido-open".into())
+                    .spawn_scoped(scope, move || open(item))
+                    .inspect_err(|error| {
+                        log::warning(format_args!(
+                            "a security key was not opened: no thread: {error}"
+                        ));
+                    })
+                    .ok()
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    })
+}
+
 impl DeviceSource for HidrawSource {
     fn open(&self, deadline: Instant) -> Vec<Candidate> {
         let entries = match hidraw::enumerate() {
@@ -52,22 +85,19 @@ impl DeviceSource for HidrawSource {
                 return Vec::new();
             }
         };
-        let mut candidates = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let opened = HidrawTransport::open(&entry.path)
+        let deadline = open_deadline(Instant::now(), deadline);
+        open_in_parallel(entries, |entry| {
+            HidrawTransport::open(&entry.path)
                 .map_err(crate::ctap::CtapError::Io)
-                .and_then(|transport| {
-                    open_candidate(entry.name.clone(), Box::new(transport), deadline)
-                });
-            match opened {
-                Ok(candidate) => candidates.push(candidate),
-                Err(error) => log::info(format_args!(
-                    "the security key {} is not usable: {error}",
-                    entry.path.display()
-                )),
-            }
-        }
-        candidates
+                .and_then(|transport| open_candidate(entry.name, Box::new(transport), deadline))
+                .inspect_err(|error| {
+                    log::info(format_args!(
+                        "the security key {} is not usable: {error}",
+                        entry.path.display()
+                    ));
+                })
+                .ok()
+        })
     }
 
     fn hotplug(&self) -> Option<Hotplug> {
@@ -114,5 +144,42 @@ impl FidoManager {
             .checked_duration_since(Instant::now())
             .unwrap_or(Duration::ZERO);
         receiver.recv_timeout(timeout).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::{open_deadline, open_in_parallel};
+
+    const ITEMS: usize = 3;
+    const WAIT_LIMIT: Duration = Duration::from_secs(10);
+    const POLL: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn security_keys_are_opened_at_the_same_time() {
+        let running = AtomicUsize::new(0);
+        let opened = open_in_parallel((0..ITEMS).collect(), |item| {
+            running.fetch_add(1, Ordering::SeqCst);
+            let started = Instant::now();
+            while running.load(Ordering::SeqCst) < ITEMS {
+                if started.elapsed() > WAIT_LIMIT {
+                    return None;
+                }
+                std::thread::sleep(POLL);
+            }
+            (item != 1).then_some(item * 10)
+        });
+        assert_eq!(opened, vec![0, 20]);
+    }
+
+    #[test]
+    fn opening_takes_half_of_the_time_that_remains() {
+        let now = Instant::now();
+        let ten_seconds = Duration::from_secs(10);
+        assert_eq!(open_deadline(now, now + ten_seconds), now + ten_seconds / 2);
+        assert_eq!(open_deadline(now + ten_seconds, now), now + ten_seconds);
     }
 }
