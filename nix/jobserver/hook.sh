@@ -48,6 +48,7 @@ jobserverAcquirePhase() {
     local extraWait="${jobserverExtraTokenWait:-60}"
     local token
     [[ "$wanted" =~ ^[1-9][0-9]*$ ]] || wanted=1
+    [[ "$extraWait" =~ ^[1-9][0-9]*$ ]] || extraWait=60
     exec {_jobserverFd}<>"$_jobserverNode"
     _jobserverTokens=()
     if IFS= read -r -d '' -n1 -u "$_jobserverFd" token; then

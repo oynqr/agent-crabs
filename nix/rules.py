@@ -33,14 +33,67 @@ ALLOWED_PATHS = [
     r"\.github/dependabot\.yml",
 ]
 
-RUST_CHARACTER = re.compile(
-    r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'"
-)
 RUST_RAW_STRING = re.compile(r'(?:b|c)?r(#*)"')
 RUST_STRING_PREFIX = re.compile(r'(?:b|c)?"')
 RUST_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 RUST_NUMBER = re.compile(r"[0-9][0-9A-Za-z_]*(?:\.[0-9][0-9A-Za-z_]*)?")
 RUST_BRACES = "{}"
+RUST_RAW_IDENTIFIER = re.compile(r"r#[A-Za-z_][A-Za-z0-9_]*")
+RUST_SHEBANG = "#!"
+RUST_INNER_ATTRIBUTE = re.compile(r"#!\s*\[")
+
+
+def is_identifier_start(character):
+    return character.isascii() and (character.isalpha() or character == "_")
+
+
+def is_identifier_continue(character):
+    return character.isascii() and (character.isalnum() or character == "_")
+
+
+def single_quoted_end(text, index):
+    length = len(text)
+    if index + 1 < length and text[index + 1] == "'" and text[index] != "\\":
+        return index + 2
+    while index < length:
+        character = text[index]
+        if character == "'":
+            return index + 1
+        if character == "/":
+            return index
+        if character == "\n" and text[index + 1 : index + 2] != "'":
+            return index
+        index += 2 if character == "\\" else 1
+    return index
+
+
+def lifetime_or_character(text, index):
+    first = text[index + 1 : index + 2]
+    second = text[index + 2 : index + 3]
+    third = text[index + 3 : index + 4]
+    can_be_lifetime = second != "'" and (
+        is_identifier_start(first) or (first.isascii() and first.isdigit())
+    )
+    if not can_be_lifetime:
+        return None, single_quoted_end(text, index + 1)
+    if first == "r" and second == "#" and is_identifier_start(third):
+        end = index + 4
+        while end < len(text) and is_identifier_continue(text[end]):
+            end += 1
+        return text[index + 1 : end], end
+    end = index + 2
+    while end < len(text) and is_identifier_continue(text[end]):
+        end += 1
+    if text[end : end + 1] == "'":
+        return None, end + 1
+    return text[index + 1 : end], end
+
+
+def shebang_length(text):
+    if not text.startswith(RUST_SHEBANG) or RUST_INNER_ATTRIBUTE.match(text):
+        return 0
+    end = text.find("\n")
+    return len(text) if end < 0 else end
 
 
 class Problems:
@@ -57,6 +110,7 @@ def line_of(text, index):
 
 def rust_lexemes(text, index=0):
     length = len(text)
+    index = max(index, shebang_length(text))
     while index < length:
         if text.startswith("//", index):
             yield None, index
@@ -78,6 +132,11 @@ def rust_lexemes(text, index=0):
                 else:
                     index += 1
             continue
+        raw_identifier = RUST_RAW_IDENTIFIER.match(text, index)
+        if raw_identifier:
+            yield raw_identifier.group(0), index
+            index = raw_identifier.end()
+            continue
         raw = RUST_RAW_STRING.match(text, index)
         if raw:
             terminator = '"' + raw.group(1)
@@ -91,9 +150,14 @@ def rust_lexemes(text, index=0):
                 index += 2 if text[index] == "\\" else 1
             index += 1
             continue
-        character = RUST_CHARACTER.match(text, index)
-        if character:
-            index = character.end()
+        if text.startswith("b'", index):
+            index = single_quoted_end(text, index + 2)
+            continue
+        if text[index] == "'":
+            lifetime, end = lifetime_or_character(text, index)
+            if lifetime is not None:
+                yield lifetime, index + 1
+            index = end
             continue
         number = RUST_NUMBER.match(text, index)
         if number:
@@ -970,7 +1034,9 @@ def token_scope_problems(relative, text):
         if token is None:
             continue
         end = index + len(token)
-        if text[max(0, index - len(RAW_IDENTIFIER)) : index] == RAW_IDENTIFIER:
+        if token.startswith(RAW_IDENTIFIER) or (
+            text[max(0, index - len(RAW_IDENTIFIER)) : index] == RAW_IDENTIFIER
+        ):
             yield index, "raw identifiers are not permitted"
         if token == "use":
             yield from use_problems(text, index)
@@ -1018,6 +1084,8 @@ def unsafe_scope_problems(relative, text):
 
 
 def rust_problems(text, relative=""):
+    if shebang_length(text):
+        yield 0, "a Rust file may start with #! only for an inner attribute"
     for token, index in rust_tokens(text):
         if token is None:
             yield index, "comments are not permitted"

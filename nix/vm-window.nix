@@ -95,7 +95,7 @@ in
     pin = "2468"
     open_timeout = 300
     answer_timeout = 30
-    answer_margin = 15
+    answer_margin = 30
     script_timeout = 60
     light_minimum = 160
     dark_maximum = 96
@@ -151,6 +151,8 @@ in
             variants = [machine.get_screen_text()]
             if screen_has(patterns, variants):
                 return
+            if time.monotonic() >= deadline:
+                break
             variants = machine.get_screen_text_variants()
             if screen_has(patterns, variants):
                 return
@@ -297,7 +299,7 @@ in
             mark_focus(f"control-{number}", step_deadline)
             machine.succeed(f"chmod 700 {scripts}")
             machine.succeed(f"touch {directory}/close-{number}")
-            wait_for_line(f"answered {number}", answer_timeout)
+            wait_for_line(f"answered {number}", remaining(step_deadline, answer_timeout))
             return
         wait_for_texts([program, heading], remaining(step_deadline, open_timeout))
         machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(seconds=remaining(step_deadline, script_timeout)))
@@ -305,7 +307,7 @@ in
         loaded = [name.removesuffix(".js") for name in names if name.endswith(".js")]
         for plugin in loaded:
             check_script(plugin, script_pattern)
-            machine.wait_until_succeeds(script_state(plugin, "true"), timeout=timedelta(seconds=answer_timeout))
+            machine.wait_until_succeeds(script_state(plugin, "true"), timeout=timedelta(seconds=remaining(step_deadline, answer_timeout)))
         plugins.extend(loaded)
         if screenshot is not None:
             machine.screenshot(screenshot)
@@ -318,7 +320,7 @@ in
             machine.log(f"dark window luminance {luminance:.0f}")
             assert luminance < dark_maximum, luminance
         answer()
-        wait_for_line(f"answered {number}", answer_timeout)
+        wait_for_line(f"answered {number}", remaining(step_deadline, answer_timeout))
 
     for number, (program, heading, screenshot, answer) in enumerate(steps):
         with subtest(f"step {number}: {program}"):

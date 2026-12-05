@@ -114,8 +114,10 @@ cannot import a crate, and a module cannot have the name of a crate. A ``use``
 item can import a name from ``MACRO_NAMES`` only from the standard library,
 but the two Criterion macros can come from ``criterion``. Raw identifiers,
 ``macro_rules``, ``extern``, ``include!`` and ``include_modules!`` are not
-permitted. The check reads a number with its suffix as one token, in the same
-way as the Rust compiler.
+permitted. The check reads numbers, character literals, lifetimes and raw
+identifiers in the same way as ``rustc_lexer``, so that it finds the same
+strings and comments as the Rust compiler. A Rust file can start with ``#!``
+only for an inner attribute.
 
 The ``repository-rules`` check reads all files that Git knows. It finds files
 that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,
