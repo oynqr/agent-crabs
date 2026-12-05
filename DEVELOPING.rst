@@ -154,3 +154,14 @@ The ``broker`` benchmark measures the prompt broker: a prompt and a
 ``Describe`` request through the prompt socket, the text cleaning and the
 environment filter. If a session bus is available, it also measures the
 request for the environment of the systemd user manager.
+
+The ``window`` benchmark starts the ``prompt-window`` command of the release
+package with the ``offscreen`` Qt platform. It measures the time until the
+window sends its ready message, with a font cache that Fontconfig already
+filled and with an empty font cache. Before the Criterion measurements, it
+writes the resident memory of one window. The ``bench`` and ``profile``
+applications give the path of the release package in
+``AGENT_CRABS_EXECUTABLE``.
+
+``samply`` can record a profile only if
+``/proc/sys/kernel/perf_event_paranoid`` is 1 or less.

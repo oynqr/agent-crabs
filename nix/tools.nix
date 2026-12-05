@@ -37,6 +37,8 @@ let
     fi
     CRITERION_HOME="$runtime/agent-crabs/criterion"
     export CRITERION_HOME
+    AGENT_CRABS_EXECUTABLE=${pkgs.lib.getExe project.package}
+    export AGENT_CRABS_EXECUTABLE
     mkdir -p "$CRITERION_HOME"
     cd "$CRITERION_HOME"
   '';

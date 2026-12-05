@@ -126,6 +126,10 @@ harness = false
 name = "broker"
 harness = false
 
+[[bench]]
+name = "window"
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"
