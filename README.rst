@@ -265,11 +265,12 @@ Use with ssh-add
   Add a key for a security key. The agent asks you before each use of the key.
 
 ``ssh-add -h <destination> <file>``
-  Add a key for a security key that the agent uses only for these
-  destinations. Use the destination format of ``ssh-add``. The agent shows the
-  key only to SSH connections to these hosts. The agent uses the key only for
-  the user authentication to these hosts. The agent does not use the key for
-  other signatures, for example for signatures of Git commits.
+  Add a key for a security key that the agent uses only for the given
+  destinations. Use the destination format of ``ssh-add``. You can give
+  ``-h`` more than one time. The agent does not show the key to SSH
+  connections to other hosts. The agent uses the key only for the user
+  authentication to the given hosts. The agent does not use the key for other
+  signatures, for example for signatures of Git commits.
 
 ``ssh-add -d <file>`` and ``ssh-add -D``
   Remove one key or all keys from the list of the agent. A key from the state

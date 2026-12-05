@@ -52,6 +52,10 @@ impl Default for CertificateFields<'_> {
 }
 
 impl Host {
+    pub fn signing_key_bytes(&self) -> [u8; 32] {
+        self.signing.verifying_key().to_bytes()
+    }
+
     pub fn public_key(&self) -> PublicKey {
         PublicKey::Ed25519(self.signing.verifying_key().to_bytes())
     }

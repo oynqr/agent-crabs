@@ -1,6 +1,7 @@
 use super::testing::{CertificateFields, destination, hop, host, origin};
 use super::*;
 use crate::agent::add::Constraints;
+use crate::key::PublicKey;
 use crate::wire::Writer as _;
 
 fn parsed(destinations: &[Vec<u8>]) -> Result<Box<[Destination]>> {
@@ -126,4 +127,34 @@ fn a_second_destination_constraint_is_refused() {
             "the restrict-destination constraint is given twice"
         ))
     );
+}
+
+#[test]
+fn a_security_key_can_be_a_certificate_authority_of_a_hop() {
+    let a = host(1);
+    let authority = PublicKey::SkEd25519 {
+        key: a.signing_key_bytes(),
+        application: "ssh:".into(),
+    }
+    .to_blob();
+    let by_authority = destination(&origin(), &hop("", "*.example", &[(&authority, true)]));
+    assert!(parsed(&[by_authority]).is_ok());
+    let as_host_key = destination(&origin(), &hop("", "a.example", &[(&authority, false)]));
+    assert_eq!(parsed(&[as_host_key]).err(), Some(BAD_HOP_KEY));
+}
+
+#[test]
+fn the_longest_user_pattern_is_accepted_and_trailing_data_is_refused() {
+    let a = host(1);
+    let longest = "u".repeat(MAXIMUM_USER_PATTERN_LENGTH);
+    let to_a = hop(&longest, "a.example", &[(&a.blob, false)]);
+    assert!(parsed(&[destination(&origin(), &to_a)]).is_ok());
+    let mut inner = Vec::new();
+    inner.put_string(&origin());
+    inner.put_string(&to_a);
+    inner.put_string(&[]);
+    inner.push(0);
+    let mut trailing = Vec::new();
+    trailing.put_string(&inner);
+    assert!(parsed(&[trailing]).is_err());
 }

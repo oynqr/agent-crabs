@@ -3314,3 +3314,36 @@ fn security_key_certificates_are_added_listed_used_and_removed() {
         FAILURE_REPLY
     );
 }
+
+#[test]
+fn a_reload_keeps_the_destinations_of_an_added_key() {
+    use crate::agent::destination::testing::{destination, hop, host, origin};
+    let a = host(1);
+    let list: Arc<[crate::agent::destination::Destination]> = Arc::from(
+        crate::agent::destination::parse(&destination(
+            &origin(),
+            &hop("", "a.example", &[(&a.blob, false)]),
+        ))
+        .unwrap(),
+    );
+    let stored = || LoadedKey {
+        source: KeySource::Declared,
+        ..sk_key(TEST_APPLICATION)
+    };
+    let mut store = KeyStore::default();
+    store.push(stored()).unwrap();
+    store
+        .add(LoadedKey {
+            source: KeySource::Runtime,
+            constraints: KeyConstraints {
+                destinations: Some(Arc::clone(&list)),
+                ..KeyConstraints::default()
+            },
+            ..sk_key(TEST_APPLICATION)
+        })
+        .unwrap();
+    let mut loaded = KeyStore::default();
+    loaded.push(stored()).unwrap();
+    store.reload(loaded).unwrap();
+    assert_eq!(store.keys()[0].constraints.destinations, Some(list));
+}

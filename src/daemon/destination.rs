@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::session::{Session, SessionBind};
 use crate::agent::SignPurpose;
-use crate::agent::destination::{Destination, Hop};
+use crate::agent::destination::{Destination, Hop, MAXIMUM_USER_PATTERN_LENGTH};
 use crate::pattern;
 
 const ORIGIN: &str = "(ORIGIN)";
@@ -43,13 +43,12 @@ fn permitted_by(
             None => destination.from.hostname.is_none() && destination.from.keys.is_empty(),
             Some(bind) => matches_hop(bind, &destination.from, now),
         };
-        let user_matches = match (destination.to.user.as_deref(), user) {
-            (Some(wanted), Some(user)) => pattern::is_match(user, wanted),
-            _ => true,
-        };
         from_matches
             && to.is_none_or(|bind| matches_hop(bind, &destination.to, now))
-            && user_matches
+            && match (destination.to.user.as_deref(), user) {
+                (Some(wanted), Some(user)) => pattern::is_match(user, wanted),
+                _ => true,
+            }
     })
 }
 
@@ -94,6 +93,7 @@ pub enum Refusal {
     Unbound,
     NotUserAuthentication,
     BadUser,
+    UserTooLong,
     NotPermitted,
     OtherSession,
     NoHostKey,
@@ -106,6 +106,7 @@ impl std::fmt::Display for Refusal {
             Self::Unbound => "the connection has no session bind",
             Self::NotUserAuthentication => "the data is not a user authentication request",
             Self::BadUser => "the user name is not valid text",
+            Self::UserTooLong => "the user name is too long",
             Self::NotPermitted => "the destination constraints do not permit this host or user",
             Self::OtherSession => "the session is not the last bound session",
             Self::NoHostKey => "the request of a forwarded connection has no host key",
@@ -128,6 +129,9 @@ pub fn check_sign(
         return Err(Refusal::NotUserAuthentication);
     };
     let user = std::str::from_utf8(request.user).map_err(|_| Refusal::BadUser)?;
+    if user.len() > MAXIMUM_USER_PATTERN_LENGTH {
+        return Err(Refusal::UserTooLong);
+    }
     if !identity_permitted(destinations, session, Some(user), now) {
         return Err(Refusal::NotPermitted);
     }

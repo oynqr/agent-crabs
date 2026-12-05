@@ -1,4 +1,4 @@
-use crate::hostkey::{HostKey, certificate_base};
+use crate::hostkey::{self, HostKey, certificate_base};
 use crate::wire::{FormatError, Reader, Result};
 
 pub const RESTRICT_DESTINATION_EXTENSION: &str = "restrict-destination-v00@openssh.com";
@@ -67,7 +67,12 @@ fn parse_hop(data: &[u8]) -> Result<Hop> {
         {
             return Err(CERTIFICATE_HOP_KEY);
         }
-        HostKey::parse(blob).map_err(|_| BAD_HOP_KEY)?;
+        if authority {
+            hostkey::check_authority(blob)
+        } else {
+            HostKey::parse(blob).map(drop)
+        }
+        .map_err(|_| BAD_HOP_KEY)?;
         keys.push(HopKey {
             blob: blob.into(),
             authority,

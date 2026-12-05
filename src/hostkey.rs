@@ -100,7 +100,7 @@ pub struct Certificate {
 
 impl Certificate {
     pub fn authority<'a>(&self, blob: &'a [u8]) -> &'a [u8] {
-        &blob[self.authority.clone()]
+        blob.get(self.authority.clone()).unwrap_or_default()
     }
 
     pub fn permits_host(&self, blob: &[u8], hostname: &str, now: u64) -> bool {
@@ -111,7 +111,7 @@ impl Certificate {
         {
             return false;
         }
-        let mut principals = Reader::new(&blob[self.principals.clone()]);
+        let mut principals = Reader::new(blob.get(self.principals.clone()).unwrap_or_default());
         while let Ok(principal) = principals.str() {
             if pattern::is_match(hostname, principal) {
                 return true;
@@ -349,6 +349,10 @@ fn check_options(options: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub fn check_authority(blob: &[u8]) -> Result<()> {
+    parse_authority(blob).map(drop)
+}
+
 fn parse_authority(blob: &[u8]) -> Result<Plain> {
     let mut reader = Reader::new(blob);
     let algorithm = reader.str()?;
@@ -487,10 +491,6 @@ impl HostKey {
 
     pub const fn certificate(&self) -> Option<&Certificate> {
         self.certificate.as_ref()
-    }
-
-    pub fn into_parts(self) -> (Box<[u8]>, Option<Certificate>) {
-        (self.blob, self.certificate)
     }
 
     pub const fn fingerprint(&self) -> Fingerprint {

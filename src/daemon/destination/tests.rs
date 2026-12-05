@@ -270,3 +270,70 @@ fn constrained_keys_sign_only_user_authentication_of_the_last_session() {
         Ok(())
     );
 }
+
+#[test]
+fn a_constraint_for_a_later_hop_does_not_permit_a_direct_connection() {
+    let a = host(1);
+    let b = host(2);
+    let list = destinations(&[between(&a, "a.example", &b, "b.example")]);
+    let at_b = session(&[(&b.blob, &b, SESSION_B, false)]);
+    assert!(!identity_permitted(&list, &at_b, None, NOW));
+    assert!(!identity_permitted(&list, &at_b, Some("alice"), NOW));
+}
+
+#[test]
+fn the_plain_key_of_a_certificate_authority_is_not_a_host_key() {
+    let authority = host(9);
+    let list = destinations(&[destination(
+        &origin(),
+        &hop("", "a.example", &[(&authority.blob, true)]),
+    )]);
+    let at_authority = session(&[(&authority.blob, &authority, SESSION_A, false)]);
+    assert!(!identity_permitted(&list, &at_authority, None, NOW));
+}
+
+#[test]
+fn each_hop_of_a_long_chain_needs_its_own_constraint() {
+    let a = host(1);
+    let b = host(2);
+    let c = host(3);
+    let chain = session(&[
+        (&a.blob, &a, SESSION_A, true),
+        (&b.blob, &b, SESSION_B, true),
+        (&c.blob, &c, SESSION_C, false),
+    ]);
+    let without_b_to_c = destinations(&[
+        to(&a, "a.example", ""),
+        between(&a, "a.example", &b, "b.example"),
+        between(&a, "a.example", &c, "c.example"),
+    ]);
+    assert!(!identity_permitted(
+        &without_b_to_c,
+        &chain,
+        Some("alice"),
+        NOW
+    ));
+    let with_b_to_c = destinations(&[
+        to(&a, "a.example", ""),
+        between(&a, "a.example", &b, "b.example"),
+        between(&b, "b.example", &c, "c.example"),
+    ]);
+    assert!(identity_permitted(&with_b_to_c, &chain, Some("alice"), NOW));
+}
+
+#[test]
+fn a_too_long_user_name_is_refused_before_matching() {
+    let a = host(1);
+    let list = destinations(&[to(&a, "a.example", "*")]);
+    let at_a = session(&[(&a.blob, &a, SESSION_A, false)]);
+    let longest = "u".repeat(MAXIMUM_USER_PATTERN_LENGTH);
+    assert_eq!(
+        sign_check(&list, &at_a, &userauth(SESSION_A, &longest, None)),
+        Ok(())
+    );
+    let too_long = "u".repeat(MAXIMUM_USER_PATTERN_LENGTH + 1);
+    assert_eq!(
+        sign_check(&list, &at_a, &userauth(SESSION_A, &too_long, None)),
+        Err(Refusal::UserTooLong)
+    );
+}
