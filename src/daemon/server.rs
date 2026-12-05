@@ -60,6 +60,7 @@ pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
 pub const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
 pub const ROOT_UID: u32 = 0;
 const SECRET_REPLY_CAPACITY: usize = 256;
+const REPLY_HEADER_LENGTH: usize = 2;
 pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const NO_TERMINAL: u32 = 0;
@@ -195,6 +196,14 @@ fn change_keys(
             .map(|text| manage::encode_text(&text)),
         _ => return None,
     })
+}
+
+fn public_frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(LENGTH_PREFIX_LENGTH + REPLY_HEADER_LENGTH + payload.len());
+    frame.put_u32(0);
+    manage::reply(&Outcome::Done(payload), &mut frame);
+    patch_length(&mut frame);
+    frame
 }
 
 const fn status(success: bool) -> Reply {
@@ -494,7 +503,20 @@ impl Daemon {
             return status(false);
         };
         if name == LIST_EXTENSION || name == STATUS_EXTENSION {
+            if !contents.is_empty() {
+                return status(false);
+            }
             drop(self.store());
+            let payload = if name == LIST_EXTENSION {
+                manage::encode_list(&management.list(&self.keys))
+            } else {
+                manage::encode_status(&management.status(
+                    &self.keys,
+                    self.lock.is_locked(),
+                    self.signer.tickets(),
+                ))
+            };
+            return Reply::Owned(public_frame(&payload));
         }
         let caller = Caller {
             signer: &*self.signer,
@@ -505,22 +527,8 @@ impl Daemon {
         };
         let mut payload = Zeroizing::new(Vec::with_capacity(SECRET_REPLY_CAPACITY));
         let result = match name {
-            LIST_EXTENSION | STATUS_EXTENSION | SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION
-                if !contents.is_empty() =>
-            {
+            SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION if !contents.is_empty() => {
                 return status(false);
-            }
-            LIST_EXTENSION => {
-                payload.extend(manage::encode_list(&management.list(&self.keys)));
-                Ok(())
-            }
-            STATUS_EXTENSION => {
-                payload.extend(manage::encode_status(&management.status(
-                    &self.keys,
-                    self.lock.is_locked(),
-                    self.signer.tickets(),
-                )));
-                Ok(())
             }
             KEYGEN_EXTENSION | IMPORT_EXTENSION | ENROLL_EXTENSION | UNENROLL_EXTENSION
             | DELETE_EXTENSION | EXPORT_EXTENSION => {
@@ -543,14 +551,12 @@ impl Daemon {
                 .generate_salt(&self.keys)
                 .map(|message| payload.put_str(&message)),
         };
-        if name != LIST_EXTENSION && name != STATUS_EXTENSION {
-            match &result {
-                Ok(()) => log::notice(format_args!("process {} used {name}", peer.pid)),
-                Err(reason) => log::warning(format_args!(
-                    "refused {name} for process {}: {reason}",
-                    peer.pid
-                )),
-            }
+        match &result {
+            Ok(()) => log::notice(format_args!("process {} used {name}", peer.pid)),
+            Err(reason) => log::warning(format_args!(
+                "refused {name} for process {}: {reason}",
+                peer.pid
+            )),
         }
         let outcome = match &result {
             Ok(()) => Outcome::Done(&payload),

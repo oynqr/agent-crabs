@@ -2,7 +2,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::message::{LENGTH_PREFIX_LENGTH, SUCCESS};
 use crate::keyfile::SALT_SECRET_ID_LENGTH;
-use crate::wire::{FormatError, Reader, Writer as _};
+use crate::wire::{self, FormatError, Reader, Writer as _};
 
 pub const LIST_EXTENSION: &str = "list@agent-crabs";
 pub const STATUS_EXTENSION: &str = "status@agent-crabs";
@@ -18,6 +18,8 @@ pub const EXPORT_EXTENSION: &str = "export@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;
+const COUNT_LENGTH: usize = 4;
+const SOURCE_AND_HIDDEN_LENGTH: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -202,8 +204,26 @@ pub fn parse_reply(contents: &[u8]) -> Result<Outcome<'_>, FormatError> {
     }
 }
 
+fn strings_length(values: &[String]) -> usize {
+    COUNT_LENGTH
+        + values
+            .iter()
+            .map(|value| wire::string_length(value.len()))
+            .sum::<usize>()
+}
+
 pub fn encode_list(list: &KeyList) -> Vec<u8> {
-    let mut output = Vec::new();
+    let keys_length: usize = list
+        .keys
+        .iter()
+        .map(|key| {
+            wire::string_length(key.line.len())
+                + SOURCE_AND_HIDDEN_LENGTH
+                + strings_length(&key.labels)
+        })
+        .sum();
+    let mut output =
+        Vec::with_capacity(COUNT_LENGTH + keys_length + strings_length(&list.problems));
     put_count(&mut output, list.keys.len());
     for key in &list.keys {
         output.put_str(&key.line);

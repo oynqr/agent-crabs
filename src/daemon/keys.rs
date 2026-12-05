@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -68,26 +69,12 @@ struct Entry {
     hidden: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct KeyStore {
     entries: Vec<Entry>,
     visible: Vec<Arc<LoadedKey>>,
     identities: Identities,
-    answer: Arc<[u8]>,
     next_expiry: Option<Instant>,
-}
-
-impl Default for KeyStore {
-    fn default() -> Self {
-        let identities = Identities::new();
-        Self {
-            entries: Vec::new(),
-            visible: Vec::new(),
-            answer: identities.answer().into(),
-            identities,
-            next_expiry: None,
-        }
-    }
 }
 
 impl KeyStore {
@@ -96,7 +83,6 @@ impl KeyStore {
         let key = Arc::new(key);
         self.visible.push(Arc::clone(&key));
         self.entries.push(Entry { key, hidden: false });
-        self.answer = self.identities.answer().into();
         self.next_expiry = next_expiry(&self.entries);
         Ok(())
     }
@@ -106,7 +92,7 @@ impl KeyStore {
     }
 
     pub fn answer(&self) -> Arc<[u8]> {
-        Arc::clone(&self.answer)
+        self.identities.shared_answer()
     }
 
     pub fn find(&self, blob: &[u8]) -> Option<&Arc<LoadedKey>> {
@@ -180,7 +166,6 @@ impl KeyStore {
         let (visible, identities) = list(&entries)?;
         self.entries = entries;
         self.visible = visible;
-        self.answer = identities.answer().into();
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
         Ok(())
@@ -241,7 +226,6 @@ impl KeyStore {
         let (visible, identities) = list(&entries)?;
         self.entries = entries;
         self.visible = visible;
-        self.answer = identities.answer().into();
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
         Ok(())
@@ -282,19 +266,22 @@ impl KeyStore {
         let (visible, identities) =
             list(&self.entries).expect("a subset of listed keys can be listed");
         self.visible = visible;
-        self.answer = identities.answer().into();
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
     }
 }
 
 fn list(entries: &[Entry]) -> Result<(Vec<Arc<LoadedKey>>, Identities), IdentityError> {
-    let mut visible = Vec::with_capacity(entries.len());
-    let mut identities = Identities::new();
-    for entry in entries.iter().filter(|entry| !entry.hidden) {
-        identities.push(entry.key.public_key.clone(), &entry.key.comment)?;
-        visible.push(Arc::clone(&entry.key));
-    }
+    let visible: Vec<Arc<LoadedKey>> = entries
+        .iter()
+        .filter(|entry| !entry.hidden)
+        .map(|entry| Arc::clone(&entry.key))
+        .collect();
+    let identities = Identities::from_keys(
+        visible
+            .iter()
+            .map(|key| (key.public_key.clone(), key.comment.as_str())),
+    )?;
     Ok((visible, identities))
 }
 
@@ -317,9 +304,20 @@ pub fn require_regular_file(path: &Path) -> io::Result<()> {
     }
 }
 
+fn no_follow_no_block() -> i32 {
+    i32::try_from(
+        rustix::fs::OFlags::NOFOLLOW
+            .union(rustix::fs::OFlags::NONBLOCK)
+            .bits(),
+    )
+    .expect("the open flags fit")
+}
+
 pub fn read_bounded(path: &Path) -> io::Result<String> {
-    require_regular_file(path)?;
-    let file = File::open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(no_follow_no_block())
+        .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -333,7 +331,8 @@ pub fn read_bounded(path: &Path) -> io::Result<String> {
             "the key file is too large",
         ));
     }
-    let mut text = String::new();
+    let mut text =
+        String::with_capacity(usize::try_from(metadata.len()).map_or(0, |length| length + 1));
     file.take(MAXIMUM_KEY_FILE_LENGTH + 1)
         .read_to_string(&mut text)?;
     if text.len() as u64 > MAXIMUM_KEY_FILE_LENGTH {

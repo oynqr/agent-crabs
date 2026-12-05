@@ -135,6 +135,10 @@ harness = false
 name = "tickets"
 harness = false
 
+[[bench]]
+name = "manage"
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"

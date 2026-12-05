@@ -580,6 +580,11 @@ impl KeyFile {
         Ok(seed)
     }
 
+    pub fn check_wrap(&self, index: usize, output: &HmacSecretOutput) -> Result<(), KeyFileError> {
+        self.open_payload(&self.unwrap_dek(index, output)?)
+            .map(drop)
+    }
+
     pub fn decrypt(
         &self,
         index: usize,

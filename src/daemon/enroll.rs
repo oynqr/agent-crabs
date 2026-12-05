@@ -151,7 +151,7 @@ impl Enrolment {
             wraps.iter().map(|(_, _, output)| output.clone()).collect();
         let file = new.finish(&self.seed, &self.comment, wraps)?;
         for (index, output) in outputs.iter().enumerate() {
-            file.decrypt(index, output)?;
+            file.check_wrap(index, output)?;
         }
         Ok(Created { file, skipped })
     }
@@ -538,7 +538,7 @@ impl Addition {
         };
         let label = credential.label.to_string();
         file.add_wrap(&dek, credential, pending, &output)?;
-        file.decrypt(file.wraps().len() - 1, &output)?;
+        file.check_wrap(file.wraps().len() - 1, &output)?;
         Ok(Added { file, label })
     }
 }
@@ -610,7 +610,7 @@ pub fn prove(signer: &FidoSigner, request: ProveRequest<'_>) -> Result<(), Strin
             return Err(SignError::Declined);
         }
         let (index, output) = job.unlock_any(&file)?;
-        file.decrypt(index, &output)?;
+        file.check_wrap(index, &output)?;
         Ok(())
     });
     match result {

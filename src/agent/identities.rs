@@ -1,4 +1,6 @@
 use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
 
 use crate::agent::message::{
     IDENTITIES_ANSWER, LENGTH_PREFIX_LENGTH, MAXIMUM_MESSAGE_LENGTH, empty_frame, patch_length,
@@ -29,14 +31,14 @@ impl std::error::Error for IdentityError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub key: PublicKey,
-    pub blob: Box<[u8]>,
     pub comment: Box<str>,
+    blob: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identities {
     entries: Vec<Identity>,
-    answer: Vec<u8>,
+    answer: Arc<[u8]>,
 }
 
 impl Default for Identities {
@@ -51,32 +53,68 @@ impl Identities {
         answer.put_u32(0);
         Self {
             entries: Vec::new(),
-            answer,
+            answer: answer.into(),
         }
     }
 
+    pub fn from_keys<'a>(
+        keys: impl IntoIterator<Item = (PublicKey, &'a str)>,
+    ) -> Result<Self, IdentityError> {
+        let mut identities = Self::new();
+        let mut answer = identities.answer.to_vec();
+        for (key, comment) in keys {
+            identities.append(&mut answer, key, comment)?;
+        }
+        identities.answer = answer.into();
+        Ok(identities)
+    }
+
     pub fn push(&mut self, key: PublicKey, comment: &str) -> Result<(), IdentityError> {
-        let blob = key.to_blob().into_boxed_slice();
-        if self.find(&blob).is_some() {
+        let mut answer = Vec::with_capacity(
+            self.answer.len()
+                + wire::string_length(key.blob_length())
+                + wire::string_length(comment.len()),
+        );
+        answer.extend_from_slice(&self.answer);
+        self.append(&mut answer, key, comment)?;
+        self.answer = answer.into();
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        answer: &mut Vec<u8>,
+        key: PublicKey,
+        comment: &str,
+    ) -> Result<(), IdentityError> {
+        let blob = key.to_blob();
+        if position_in(&self.entries, answer, &blob).is_some() {
             return Err(IdentityError::Duplicate);
         }
         let entry_length = wire::string_length(blob.len()) + wire::string_length(comment.len());
-        if self.answer.len() - LENGTH_PREFIX_LENGTH + entry_length > MAXIMUM_MESSAGE_LENGTH {
+        if answer.len() - LENGTH_PREFIX_LENGTH + entry_length > MAXIMUM_MESSAGE_LENGTH {
             return Err(IdentityError::AnswerTooLong);
         }
-        self.answer.reserve_exact(entry_length);
-        self.answer.put_string(&blob);
-        self.answer.put_str(comment);
+        let start = answer.len() + wire::string_length(0);
+        answer.put_string(&blob);
+        answer.put_str(comment);
         self.entries.push(Identity {
             key,
-            blob,
             comment: comment.into(),
+            blob: start..start + blob.len(),
         });
         let count = u32::try_from(self.entries.len()).expect("the key count fits the answer");
-        self.answer[COUNT_OFFSET..COUNT_OFFSET + COUNT_LENGTH]
-            .copy_from_slice(&count.to_be_bytes());
-        patch_length(&mut self.answer);
+        answer[COUNT_OFFSET..COUNT_OFFSET + COUNT_LENGTH].copy_from_slice(&count.to_be_bytes());
+        patch_length(answer);
         Ok(())
+    }
+
+    pub fn blob(&self, identity: &Identity) -> &[u8] {
+        &self.answer[identity.blob.clone()]
+    }
+
+    pub fn shared_answer(&self) -> Arc<[u8]> {
+        Arc::clone(&self.answer)
     }
 
     pub fn answer(&self) -> &[u8] {
@@ -88,7 +126,7 @@ impl Identities {
     }
 
     pub fn position(&self, blob: &[u8]) -> Option<usize> {
-        self.entries.iter().position(|entry| *entry.blob == *blob)
+        position_in(&self.entries, &self.answer, blob)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Identity> {
@@ -102,4 +140,10 @@ impl Identities {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+fn position_in(entries: &[Identity], answer: &[u8], blob: &[u8]) -> Option<usize> {
+    entries
+        .iter()
+        .position(|entry| answer.get(entry.blob.clone()) == Some(blob))
 }

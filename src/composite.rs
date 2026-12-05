@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 use ed25519_dalek::Signer as _;
 use ml_dsa::{EncodedVerifyingKey, MlDsa44, SigningKey, VerifyingKey};
@@ -61,11 +62,11 @@ pub fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct CompositePublicKey(Box<[u8; PUBLIC_KEY_LENGTH]>);
+pub struct CompositePublicKey(Arc<[u8; PUBLIC_KEY_LENGTH]>);
 
 impl CompositePublicKey {
     pub fn from_bytes(bytes: &[u8; PUBLIC_KEY_LENGTH]) -> Self {
-        Self(Box::new(*bytes))
+        Self(Arc::new(*bytes))
     }
 
     pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_LENGTH] {
@@ -186,7 +187,7 @@ impl CompositeSigningKey {
         let verifying_key: &VerifyingKey<MlDsa44> = self.mldsa44.as_ref().as_ref();
         mldsa44.copy_from_slice(&verifying_key.encode());
         ed25519.copy_from_slice(self.ed25519.verifying_key().as_bytes());
-        CompositePublicKey(bytes)
+        CompositePublicKey(Arc::from(bytes))
     }
 
     pub fn sign(&self, message: &[u8]) -> Result<Box<Signature>, CompositeError> {

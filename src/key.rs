@@ -121,16 +121,21 @@ impl PublicKey {
     }
 
     pub fn to_openssh_line(&self, comment: &str) -> String {
-        let mut line = format!(
-            "{} {}",
-            self.algorithm(),
-            Base64::encode_string(&self.to_blob())
-        );
+        let blob = self.to_blob();
+        let algorithm = self.algorithm();
+        let start = algorithm.len() + 1;
+        let end = start + Base64::encoded_len(&blob);
+        let mut line = Vec::with_capacity(end + 1 + comment.len());
+        line.extend_from_slice(algorithm.as_bytes());
+        line.push(b' ');
+        line.resize(end, 0);
+        Base64::encode(&blob, &mut line[start..end])
+            .expect("the line has room for the Base64 text");
         if !comment.is_empty() {
-            line.push(' ');
-            line.push_str(comment);
+            line.push(b' ');
+            line.extend_from_slice(comment.as_bytes());
         }
-        line
+        String::from_utf8(line).expect("the algorithm, the Base64 text and the comment are UTF-8")
     }
 
     pub fn from_openssh_line(line: &str) -> wire::Result<(Self, &str)> {

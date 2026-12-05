@@ -247,6 +247,11 @@ session bind for each host key type.
 The ``requester`` benchmark measures how fast the agent reads the data of
 the requesting process from ``/proc``.
 
+The ``manage`` benchmark measures the management requests ``list``,
+``status`` and ``export`` with 32 keys in the state directory, the load of
+these keys and a new key file with two checked wraps. Before the Criterion
+measurements, it writes the resident memory of one loaded key.
+
 The ``broker`` benchmark measures the prompt broker: a prompt and a
 ``Describe`` request through the prompt socket, the text cleaning and the
 environment filter. If a session bus is available, it also measures the
