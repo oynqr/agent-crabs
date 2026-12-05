@@ -434,12 +434,12 @@ impl Daemon {
                 return status(false);
             }
             LIST_EXTENSION => {
-                payload.extend(manage::encode_list(&management.list(&self.store())));
+                payload.extend(manage::encode_list(&management.list(&self.keys)));
                 Ok(())
             }
             STATUS_EXTENSION => {
                 payload.extend(manage::encode_status(&management.status(
-                    &self.store(),
+                    &self.keys,
                     self.lock.is_locked(),
                     self.signer.tickets(),
                 )));

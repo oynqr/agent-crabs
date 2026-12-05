@@ -87,6 +87,7 @@ pub enum SignError {
     NotPresent,
     NotVerified,
     BadSignature,
+    MissingSaltSecret,
     Ctap(CtapError),
     Plan(PlanError),
     KeyFile(KeyFileError),
@@ -109,6 +110,7 @@ impl fmt::Display for SignError {
             Self::NotPresent => formatter.write_str("the security key did not confirm a touch"),
             Self::NotVerified => formatter.write_str("the security key did not verify the user"),
             Self::BadSignature => formatter.write_str("the security key gave a bad signature"),
+            Self::MissingSaltSecret => formatter.write_str(MISSING_SALT_SECRET),
             Self::Ctap(error) => write!(formatter, "the security key failed: {error}"),
             Self::Plan(error) => error.fmt(formatter),
             Self::KeyFile(error) => error.fmt(formatter),
@@ -184,7 +186,7 @@ enum Located {
 struct Job {
     source: Arc<dyn DeviceSource>,
     registry: Arc<BrokerRegistry>,
-    salt_secret: Arc<SaltSecret>,
+    salt_secret: Option<Arc<SaltSecret>>,
     config: SignerConfig,
     key: Arc<LoadedKey>,
     data: Vec<u8>,
@@ -408,6 +410,10 @@ impl Job {
         wraps: &[usize],
         uv_required: bool,
     ) -> Result<(usize, HmacSecretOutput), SignError> {
+        let salt_secret = self
+            .salt_secret
+            .as_deref()
+            .ok_or(SignError::MissingSaltSecret)?;
         let plan = select::verification_plan(&candidate.info, uv_required)?;
         let (agreement, token) = match plan {
             UvPlan::Pin(protocol) => {
@@ -429,7 +435,7 @@ impl Job {
         let mut touch = self.open_prompt(PromptKind::Touch)?;
         let touch_deadline = self.soon(self.config.touch_timeout);
         for &index in wraps {
-            let salt = file.salt(&self.salt_secret, index)?;
+            let salt = file.salt(salt_secret, index)?;
             let request = GetAssertion {
                 rp_id: RP_ID,
                 credential_id: &file.wraps()[index].credential.credential_id,
@@ -836,10 +842,13 @@ impl Signer for FidoSigner {
         {
             return Some(blob);
         }
-        let Some(salt_secret) = self.salt.current() else {
-            log::warning(format_args!("{MISSING_SALT_SECRET}"));
+        let salt_secret = self.salt.current();
+        if salt_secret.is_none() && matches!(request.key.stored, StoredKey::Composite(_)) {
+            log::warning(format_args!(
+                "refused to sign with {fingerprint} for process {pid}: {MISSING_SALT_SECRET}"
+            ));
             return None;
-        };
+        }
         let job = Job {
             source: Arc::clone(&self.source),
             registry: Arc::clone(&self.registry),

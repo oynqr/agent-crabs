@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
 use super::keys::{KeyConstraints, KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
+use super::salt::SaltCell;
 use super::server::Forget;
 use super::server::{SignRequest, Signer};
 use super::session::Session;
@@ -1010,4 +1011,29 @@ fn a_ticket_signs_again_without_a_touch_until_it_is_forgotten() {
     sign_git(&signer, &key, &data).unwrap();
     wait_for_count(&broker, is_touch, 3);
     assert_eq!(count(&broker, is_ticket_use), 1);
+}
+
+#[test]
+fn sk_keys_sign_without_a_salt_secret() {
+    let device = soft(Config::default());
+    let key = sk_key(&device, SK_FLAGS_TOUCH, None);
+    let registry = BrokerRegistry::new();
+    let signer = FidoSigner::with_salt(
+        FidoManager::start().unwrap(),
+        Arc::new(SoftSource(vec![device])),
+        Arc::clone(&registry),
+        Arc::new(SaltCell::new(None)),
+        SignerConfig {
+            touch_timeout: TIMEOUT,
+            pin_timeout: TIMEOUT,
+            device_wait: Duration::ZERO,
+            probe_timeout: TIMEOUT,
+        },
+    );
+    let _broker = connect(&registry, silent());
+    let blob = sign(&signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    let composite = soft(Config::default());
+    let file = key_file(&composite, &SaltSecret::from_bytes(&SALT), false);
+    assert!(sign(&signer, &loaded(file)).is_none());
 }

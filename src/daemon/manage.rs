@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
 use zeroize::Zeroizing;
 
@@ -41,30 +41,43 @@ fn failure(action: &str) -> impl Fn(io::Error) -> String + '_ {
 }
 
 fn key_files(directory: &Path, prefix: &str) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return Vec::new();
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec![directory.to_path_buf()],
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let matches = if prefix.is_empty() {
-                name.ends_with(KEY_SUFFIX)
-            } else {
-                name.starts_with(prefix)
-            };
-            (matches && !is_ignored(&name)).then(|| entry.path())
-        })
-        .collect();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            paths.push(directory.to_path_buf());
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let matches = if prefix.is_empty() {
+            name.ends_with(KEY_SUFFIX)
+        } else {
+            name.starts_with(prefix)
+        };
+        if matches && !is_ignored(&name) {
+            paths.push(entry.path());
+        }
+    }
     paths.sort();
+    paths.dedup();
     paths
 }
 
-fn depends_on(path: &Path, id: &[u8; SALT_SECRET_ID_LENGTH]) -> bool {
+fn depends_on(path: &Path, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> bool {
     read_bounded(path)
         .ok()
         .and_then(|text| KeyFile::from_armored(&text).ok())
-        .is_none_or(|file| file.salt_secret_id() == id)
+        .is_none_or(|file| id.is_none_or(|id| file.salt_secret_id() == id))
+}
+
+fn read_keys(keys: &RwLock<KeyStore>) -> RwLockReadGuard<'_, KeyStore> {
+    keys.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Management {
@@ -87,8 +100,9 @@ impl Management {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn list(&self, keys: &KeyStore) -> KeyList {
+    pub fn list(&self, keys: &RwLock<KeyStore>) -> KeyList {
         let problems = self.store().problems.clone();
+        let keys = read_keys(keys);
         let keys = keys
             .entries()
             .map(|(key, hidden)| KeyInfo {
@@ -108,8 +122,9 @@ impl Management {
         KeyList { keys, problems }
     }
 
-    pub fn status(&self, keys: &KeyStore, locked: bool, tickets: usize) -> Status {
+    pub fn status(&self, keys: &RwLock<KeyStore>, locked: bool, tickets: usize) -> Status {
         let origin = self.store().origin;
+        let keys = read_keys(keys);
         let salt_id = self.salt.current().map(|secret| secret.id());
         let hidden = keys.entries().filter(|(_, hidden)| *hidden).count();
         Status {
@@ -123,7 +138,7 @@ impl Management {
         }
     }
 
-    pub fn dependents(&self, id: &[u8; SALT_SECRET_ID_LENGTH]) -> Vec<String> {
+    pub fn dependents(&self, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> Vec<String> {
         let mut paths = key_files(&self.state.join(KEYS_DIRECTORY), "");
         paths.extend(key_files(&self.state.join(EXPORTS_DIRECTORY), ""));
         if let Some(credentials) = &self.credentials {
@@ -163,12 +178,15 @@ impl Management {
                 .map_err(failure("the backup marker cannot be written"))?;
             return Ok("the salt secret is already in use".into());
         }
-        self.refuse_dependents()?;
-        salt::store(&self.state, &secret).map_err(failure("the salt secret cannot be written"))?;
-        salt::write_marker(&self.state, &id)
-            .map_err(failure("the backup marker cannot be written"))?;
+        self.refuse_dependents(false)?;
+        self.store_secret(&secret)?;
+        let mut message = String::from("the salt secret is imported");
+        if let Err(error) = salt::write_marker(&self.state, &id) {
+            log::warning(format_args!("the backup marker cannot be written: {error}"));
+            message.push_str("; the backup marker cannot be written, export the salt secret");
+        }
         self.replace(&mut store, secret, SaltOrigin::Stored, keys);
-        Ok("the salt secret is imported".into())
+        Ok(message)
     }
 
     pub fn generate_salt(&self, keys: &RwLock<KeyStore>) -> Result<String, String> {
@@ -176,9 +194,9 @@ impl Management {
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
         }
-        self.refuse_dependents()?;
+        self.refuse_dependents(true)?;
         let secret = salt::generate().map_err(failure("no salt secret can be made"))?;
-        salt::store(&self.state, &secret).map_err(failure("the salt secret cannot be written"))?;
+        self.store_secret(&secret)?;
         if let Err(error) = salt::remove_marker(&self.state) {
             log::warning(format_args!(
                 "the old backup marker cannot be removed: {error}"
@@ -188,18 +206,34 @@ impl Management {
         Ok("a new salt secret is made; export it and keep a backup".into())
     }
 
-    fn refuse_dependents(&self) -> Result<(), String> {
-        let Some(current) = self.salt.current() else {
-            return Ok(());
+    fn store_secret(&self, secret: &SaltSecret) -> Result<(), String> {
+        match salt::store(&self.state, secret) {
+            Ok(()) => Ok(()),
+            Err(error) if salt::stored_id(&self.state) == Some(secret.id()) => {
+                log::warning(format_args!(
+                    "the salt secret is written, but an error occurred: {error}"
+                ));
+                Ok(())
+            }
+            Err(error) => Err(format!("the salt secret cannot be written: {error}")),
+        }
+    }
+
+    fn refuse_dependents(&self, missing_has_dependents: bool) -> Result<(), String> {
+        let current = self.salt.current();
+        let reason = match &current {
+            Some(_) => "these keys use the current salt secret",
+            None if missing_has_dependents => {
+                "these keys use a salt secret that is missing; import its backup"
+            }
+            None => return Ok(()),
         };
-        let dependents = self.dependents(&current.id());
+        let id = current.as_ref().map(|current| current.id());
+        let dependents = self.dependents(id.as_ref());
         if dependents.is_empty() {
             Ok(())
         } else {
-            Err(format!(
-                "these keys use the current salt secret: {}",
-                dependents.join(", ")
-            ))
+            Err(format!("{reason}: {}", dependents.join(", ")))
         }
     }
 

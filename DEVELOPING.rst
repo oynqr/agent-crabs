@@ -176,9 +176,12 @@ management requests read the same cell. An import or a new salt secret holds
 the management lock while it writes the file, changes the cell and loads the
 keys again. The daemon refuses to change the salt secret while a key file in
 the state directory, in ``exports`` or in the declared keys uses it, or while
-such a file cannot be read. If keys exist but no salt secret, the daemon
-starts without a salt secret. Then only the security keys of OpenSSH work
-until root imports the backup of the salt secret.
+such a file or its directory cannot be read. If keys exist but no salt secret,
+the daemon starts without a salt secret. Then only the security keys of OpenSSH
+work until root imports the backup of the salt secret. The daemon does not make
+a new salt secret while it has no salt secret and key files exist. The
+``list`` and ``status`` requests copy the data of the management lock before
+they read the keys, so they never hold the two locks at the same time.
 
 Performance
 -----------

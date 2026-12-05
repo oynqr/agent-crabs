@@ -8,6 +8,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_message};
+use crate::keyfile::is_hidden;
 use crate::manage::{
     self, KeyList, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
     SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status,
@@ -108,13 +109,26 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
+pub fn printable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for character in text.chars() {
+        if is_hidden(character) {
+            shown.extend(character.escape_unicode());
+        } else {
+            shown.push(character);
+        }
+    }
+    shown
+}
+
 pub fn format_list(list: &KeyList) -> String {
     let mut text = String::new();
     for key in &list.keys {
-        let _ = writeln!(text, "{}", key.line);
+        let _ = writeln!(text, "{}", printable(&key.line));
         let _ = write!(text, "  {} key", key.source.name());
         if !key.labels.is_empty() {
-            let _ = write!(text, ", security keys: {}", key.labels.join(", "));
+            let labels: Vec<String> = key.labels.iter().map(|label| printable(label)).collect();
+            let _ = write!(text, ", security keys: {}", labels.join(", "));
         }
         if key.hidden {
             text.push_str(", removed with ssh-add until the agent starts again");
@@ -125,7 +139,7 @@ pub fn format_list(list: &KeyList) -> String {
         text.push_str("The agent has no keys.\n");
     }
     for problem in &list.problems {
-        let _ = writeln!(text, "problem: {problem}");
+        let _ = writeln!(text, "problem: {}", printable(problem));
     }
     text
 }

@@ -215,9 +215,12 @@ impl KeyStore {
         let mut entries: Vec<Entry> = loaded
             .entries
             .into_iter()
-            .map(|entry| Entry {
-                hidden: hidden.contains(&entry.key.public_key.to_blob()),
-                key: entry.key,
+            .map(|entry| {
+                let blob = entry.key.public_key.to_blob();
+                Entry {
+                    hidden: hidden.contains(&blob),
+                    key: self.with_constraints(entry.key, &blob),
+                }
             })
             .collect();
         for entry in &self.entries {
@@ -240,6 +243,28 @@ impl KeyStore {
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
         Ok(())
+    }
+
+    fn with_constraints(&self, key: Arc<LoadedKey>, blob: &[u8]) -> Arc<LoadedKey> {
+        let StoredKey::Sk(stored) = &key.stored else {
+            return key;
+        };
+        let constrained = self.entries.iter().find(|entry| {
+            entry.key.source != KeySource::Runtime
+                && entry.key.constraints != KeyConstraints::default()
+                && entry.key.public_key.to_blob() == blob
+        });
+        let Some(constrained) = constrained else {
+            return key;
+        };
+        Arc::new(LoadedKey {
+            stored: StoredKey::Sk(stored.clone()),
+            public_key: key.public_key.clone(),
+            comment: key.comment.clone(),
+            source: key.source,
+            path: key.path.clone(),
+            constraints: constrained.key.constraints,
+        })
     }
 
     pub fn remove_all(&mut self) {
@@ -386,9 +411,9 @@ pub fn has_stored_keys(state: &Path) -> bool {
 
 pub fn has_declared_keys(credentials: &Path) -> bool {
     sorted_entries(credentials).is_ok_and(|entries| {
-        entries.iter().any(|(name, _)| {
-            name.starts_with(DECLARED_KEY_PREFIX) || name.starts_with(DECLARED_SK_KEY_PREFIX)
-        })
+        entries
+            .iter()
+            .any(|(name, _)| name.starts_with(DECLARED_KEY_PREFIX))
     })
 }
 

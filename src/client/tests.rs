@@ -171,3 +171,9 @@ fn salt_secret_text_is_limited() {
     let long = vec![b'a'; MAXIMUM_SALT_TEXT_LENGTH];
     assert!(read_salt_text(&mut &long[..]).is_err());
 }
+
+#[test]
+fn control_characters_in_lists_are_escaped() {
+    assert_eq!(printable("work"), "work");
+    assert_eq!(printable("a\u{1b}[31mb\n"), "a\\u{1b}[31mb\\u{a}");
+}

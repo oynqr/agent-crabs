@@ -101,6 +101,13 @@ pub fn store(state: &Path, secret: &SaltSecret) -> io::Result<()> {
     )
 }
 
+pub fn stored_id(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
+    read_secret(&state.join(SALT_SECRET_NAME))
+        .ok()
+        .flatten()
+        .map(|secret| secret.id())
+}
+
 pub fn write_marker(state: &Path, id: &[u8; SALT_SECRET_ID_LENGTH]) -> io::Result<()> {
     write_atomically(state, SALT_MARKER_NAME, id)
 }

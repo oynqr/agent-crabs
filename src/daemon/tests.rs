@@ -1647,3 +1647,130 @@ fn tickets_made_while_the_agent_locks_or_removes_the_key_are_forgotten() {
     assert_eq!(racing_scopes(RaceAction::RemoveAll), [Forget::Key(key)]);
     assert_eq!(racing_scopes(RaceAction::Nothing), []);
 }
+
+const CONCURRENT_ROUNDS: usize = 50;
+const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const NO_ACCESS_MODE: u32 = 0;
+const DIRECTORY_MODE: u32 = 0o700;
+
+#[test]
+fn list_and_status_do_not_block_salt_secret_changes() {
+    let directory = Directory::new();
+    let (daemon, _) = management_daemon(
+        &directory,
+        Some(SaltSecret::from_bytes(&SALT)),
+        SaltOrigin::Stored,
+    );
+    let (done, finished) = std::sync::mpsc::channel();
+    let reader = Arc::clone(&daemon);
+    let listing = std::thread::spawn(move || {
+        for _ in 0..CONCURRENT_ROUNDS {
+            management_call(&reader, own_peer(), LIST_EXTENSION, &[]).unwrap();
+            status_of(&reader);
+        }
+        done.send(()).unwrap();
+    });
+    let secrets = [
+        SaltSecret::from_bytes(&OTHER_SALT),
+        SaltSecret::from_bytes(&SALT),
+    ];
+    for round in 0..CONCURRENT_ROUNDS {
+        let text = salt::to_text(&secrets[round % secrets.len()]);
+        management_call(
+            &daemon,
+            root_peer(),
+            SALT_IMPORT_EXTENSION,
+            &salt_request(&text),
+        )
+        .unwrap();
+    }
+    finished.recv_timeout(DEADLOCK_TIMEOUT).unwrap();
+    listing.join().unwrap();
+}
+
+#[test]
+fn an_import_uses_the_new_salt_secret_when_the_marker_cannot_be_written() {
+    let directory = Directory::new();
+    let (daemon, salt) = management_daemon(
+        &directory,
+        Some(SaltSecret::from_bytes(&SALT)),
+        SaltOrigin::Stored,
+    );
+    let state = directory.path("state");
+    fs::create_dir(state.join(salt::SALT_MARKER_NAME)).unwrap();
+    let imported = SaltSecret::from_bytes(&OTHER_SALT);
+    let message = text_payload(
+        &management_call(
+            &daemon,
+            root_peer(),
+            SALT_IMPORT_EXTENSION,
+            &salt_request(&salt::to_text(&imported)),
+        )
+        .unwrap(),
+    );
+    assert!(message.contains("backup marker"), "{message}");
+    assert_eq!(salt.current().unwrap().id(), imported.id());
+    assert_eq!(salt::stored_id(&state), Some(imported.id()));
+    assert!(!status_of(&daemon).salt_exported);
+}
+
+#[test]
+fn a_new_salt_secret_is_refused_while_keys_wait_for_a_missing_one() {
+    let directory = Directory::new();
+    let keys = directory.subdirectory("state/keys");
+    let lost = SaltSecret::from_bytes(&OTHER_SALT);
+    write_key(&keys, STATE_KEY, &key_file(&lost, 1, "waiting"));
+    let (daemon, salt) = management_daemon(&directory, None, SaltOrigin::Missing);
+    let refusal = management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap_err();
+    assert!(refusal.contains("missing"), "{refusal}");
+    assert!(refusal.contains(STATE_KEY), "{refusal}");
+    assert!(salt.current().is_none());
+    assert_eq!(salt::stored_id(&directory.path("state")), None);
+}
+
+#[test]
+fn a_key_directory_that_cannot_be_read_keeps_the_salt_secret() {
+    let directory = Directory::new();
+    let keys = directory.subdirectory("state/keys");
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let id = salt_secret.id();
+    let (daemon, salt) = management_daemon(&directory, Some(salt_secret), SaltOrigin::Stored);
+    fs::set_permissions(&keys, fs::Permissions::from_mode(NO_ACCESS_MODE)).unwrap();
+    let readable = fs::read_dir(&keys).is_ok();
+    let refusal = management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]);
+    fs::set_permissions(&keys, fs::Permissions::from_mode(DIRECTORY_MODE)).unwrap();
+    if readable {
+        return;
+    }
+    let refusal = refusal.unwrap_err();
+    assert!(refusal.contains("keys"), "{refusal}");
+    assert_eq!(salt.current().unwrap().id(), id);
+}
+
+#[test]
+fn reloaded_stored_sk_keys_keep_their_constraints() {
+    let stored = || LoadedKey {
+        source: KeySource::State,
+        ..sk_key(TEST_APPLICATION)
+    };
+    let constraints = KeyConstraints {
+        confirm: true,
+        expires: None,
+    };
+    let mut store = KeyStore::default();
+    store.push(stored()).unwrap();
+    store
+        .add(LoadedKey {
+            source: KeySource::Runtime,
+            constraints,
+            ..sk_key(TEST_APPLICATION)
+        })
+        .unwrap();
+    assert_eq!(store.keys()[0].constraints, constraints);
+    let mut loaded = KeyStore::default();
+    loaded.push(stored()).unwrap();
+    store.reload(loaded).unwrap();
+    assert_eq!(store.keys().len(), 1);
+    assert_eq!(store.keys()[0].constraints, constraints);
+    assert_eq!(store.keys()[0].source, KeySource::State);
+}
