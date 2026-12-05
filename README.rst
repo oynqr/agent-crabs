@@ -377,14 +377,20 @@ use the lines with ``@revoked`` and the lines with hashed host names.
 
 The constraints also apply to the certificates of the key, and to the key
 and its certificates when you add them with ``ssh-add``. ``ssh-add`` cannot
-remove these constraints from a key. If you change the file, the agent uses
-the new constraints and keeps the constraints that you gave with
-``ssh-add``.
+remove these constraints from a key.
+
+The agent reads the file when the daemon starts. The agent also reads the
+file when a command changes the keys, for example ``agent-crabs certify``.
+Then the agent uses the new constraints and keeps the constraints that you
+gave with ``ssh-add``. If the configuration and ``ssh-add -h`` give
+destinations for the same key, the agent removes the key from its list. To
+use the key again, add it with ``ssh-add`` without ``-h``.
 
 If a line is not correct, the agent does not use the key of the line, and
 ``ssh-add`` cannot add this key. If a line does not start with a
-fingerprint, the agent does not use a key of the state directory or of the
-configuration, and ``ssh-add`` cannot add a key. The ``agent-crabs list``
+fingerprint, the agent does not use the keys of the state directory and of
+the configuration. Then ``ssh-add`` cannot add a key. The agent also removes
+the keys from ``ssh-add`` that the problem affects. The ``agent-crabs list``
 command shows the problem.
 
 Use with ssh-add

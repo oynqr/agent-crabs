@@ -94,6 +94,7 @@ pub struct KeyStore {
     identities: Identities,
     next_expiry: Option<Instant>,
     configured: Arc<Configured>,
+    removed: HashSet<Vec<u8>>,
 }
 
 impl KeyStore {
@@ -147,12 +148,17 @@ impl KeyStore {
 
     pub fn expire(&mut self, now: Instant) {
         if self.needs_expiry(now) {
+            let removed = &mut self.removed;
             self.entries.retain_mut(|entry| {
                 if !entry.key.constraints.has_expired(now) {
                     return true;
                 }
                 entry.hidden = true;
-                entry.key.source != KeySource::Runtime
+                if entry.key.source == KeySource::Runtime {
+                    return false;
+                }
+                removed.insert(entry.key.public_key.to_blob());
+                true
             });
             self.rebuild();
         }
@@ -203,6 +209,7 @@ impl KeyStore {
         self.visible = visible;
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
+        self.removed.remove(&blob);
         Ok(())
     }
 
@@ -218,6 +225,7 @@ impl KeyStore {
                     entry.hidden = true;
                 }
             }
+            self.removed.insert(blob.to_vec());
         }
         self.rebuild();
         true
@@ -228,44 +236,49 @@ impl KeyStore {
     }
 
     pub fn reload(&mut self, loaded: Self) -> Result<(), IdentityError> {
-        let hidden: Vec<Vec<u8>> = self
-            .entries
-            .iter()
-            .filter(|entry| entry.hidden && entry.key.source != KeySource::Runtime)
-            .map(|entry| entry.key.public_key.to_blob())
-            .collect();
-        let mut entries: Vec<Entry> = loaded
-            .entries
-            .into_iter()
-            .map(|entry| {
-                let blob = entry.key.public_key.to_blob();
-                let added = self
-                    .entries
-                    .iter()
-                    .find(|old| {
-                        old.key.source != KeySource::Runtime && old.key.public_key.to_blob() == blob
-                    })
-                    .map_or_else(KeyConstraints::default, |old| old.added.clone());
+        let configured = &loaded.configured;
+        let mut entries = Vec::with_capacity(loaded.entries.len());
+        for entry in loaded.entries {
+            let blob = entry.key.public_key.to_blob();
+            let added = self
+                .entries
+                .iter()
+                .find(|old| old.key.public_key.to_blob() == blob)
+                .map_or_else(KeyConstraints::default, |old| old.added.clone());
+            let fingerprint = entry.key.public_key.fingerprint();
+            let entry = if let Ok(constraints) = configured.for_added(&fingerprint, added.clone()) {
                 Entry {
-                    hidden: hidden.contains(&blob),
-                    key: with_added(entry.key, &added, &loaded.configured),
+                    hidden: self.removed.contains(&blob),
+                    key: with_constraints(entry.key, constraints),
                     added,
                 }
-            })
-            .collect();
+            } else {
+                self.removed.insert(blob);
+                Entry {
+                    hidden: true,
+                    key: with_constraints(
+                        entry.key,
+                        configured.merged(&fingerprint, KeyConstraints::default()),
+                    ),
+                    added: KeyConstraints::default(),
+                }
+            };
+            entries.push(entry);
+        }
         for entry in &self.entries {
             let blob = entry.key.public_key.to_blob();
-            if entry.key.source == KeySource::Runtime
-                && !entries
+            if entry.key.source != KeySource::Runtime
+                || entries
                     .iter()
                     .any(|kept| kept.key.public_key.to_blob() == blob)
-                && loaded
-                    .configured
-                    .constraints_for(&entry.key.public_key.fingerprint())
-                    .is_ok()
+            {
+                continue;
+            }
+            if let Ok(constraints) =
+                configured.for_added(&entry.key.public_key.fingerprint(), entry.added.clone())
             {
                 entries.push(Entry {
-                    key: with_added(Arc::clone(&entry.key), &entry.added, &loaded.configured),
+                    key: with_constraints(Arc::clone(&entry.key), constraints),
                     hidden: entry.hidden,
                     added: entry.added.clone(),
                 });
@@ -285,6 +298,7 @@ impl KeyStore {
             .retain(|entry| entry.key.source != KeySource::Runtime);
         for entry in &mut self.entries {
             entry.hidden = true;
+            self.removed.insert(entry.key.public_key.to_blob());
         }
         self.rebuild();
     }
@@ -341,12 +355,7 @@ fn untrusted_file_flags() -> i32 {
     .expect("the open flags fit")
 }
 
-fn with_added(
-    key: Arc<LoadedKey>,
-    added: &KeyConstraints,
-    configured: &Configured,
-) -> Arc<LoadedKey> {
-    let constraints = configured.merged(&key.public_key.fingerprint(), added.clone());
+fn with_constraints(key: Arc<LoadedKey>, constraints: KeyConstraints) -> Arc<LoadedKey> {
     if constraints == key.constraints {
         return key;
     }
@@ -633,6 +642,7 @@ pub fn load_with(
         next_expiry: next_expiry(&entries),
         entries,
         configured: Arc::new(configured),
+        removed: HashSet::new(),
     };
     (store, problems)
 }

@@ -3520,3 +3520,38 @@ fn declared_keys_take_certificates_from_the_credentials() {
         )]
     );
 }
+
+#[test]
+fn certify_and_uncertify_check_the_key_file() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let key = PublicKey::MlDsa44Ed25519(enrolling.original.public_key().clone());
+    let (_, line) = user_certificate_of(&key, "certified");
+    let certificate_file = keys::certificate_path(&enrolling.path);
+    let change_key_file = || {
+        write_key(
+            enrolling.path.parent().unwrap(),
+            enrolling.path.file_name().unwrap().to_str().unwrap(),
+            &key_file(&SaltSecret::from_bytes(&SALT), 1, "enrolled"),
+        );
+    };
+    let certify = || {
+        key_call(
+            &enrolling,
+            manage::CERTIFY_EXTENSION,
+            &manage::encode_text(&line),
+        )
+    };
+    let fingerprint = manage::encode_fingerprint(&enrolling.fingerprint);
+
+    change_key_file();
+    let refused = certify().unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert!(!certificate_file.exists());
+
+    certify().unwrap();
+    change_key_file();
+    let refused = key_call(&enrolling, manage::UNCERTIFY_EXTENSION, &fingerprint).unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert!(certificate_file.exists());
+}

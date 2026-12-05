@@ -10,6 +10,7 @@ use crate::key::PublicKey;
 use crate::openssh_key::{self, PrivateKey};
 
 const SK_KEY: &str = include_str!("../../../tests/data/openssh/sshkey-ed25519_sk1");
+const RSA_HOST_KEY: &str = include_str!("../../../tests/data/openssh/host-rsa.pub");
 
 struct Directory(PathBuf);
 
@@ -619,4 +620,210 @@ fn comments_and_odd_known_hosts_lines_are_handled_like_openssh() {
         known_host("@cert-authority a.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAQA="),
         Some(Err(_))
     ));
+}
+
+fn destinations_of_a_example(setup: &Setup) -> KeyConstraints {
+    let fingerprint = sk_fingerprint();
+    setup.rules(&format!("{fingerprint} destination a.example\n"));
+    let (store, _) = setup.load();
+    let constraints = store.keys()[0].constraints.clone();
+    setup.rules("");
+    constraints
+}
+
+fn reload(setup: &Setup, store: &mut keys::KeyStore) {
+    let (loaded, _) = setup.load();
+    store.reload(loaded).unwrap();
+}
+
+#[test]
+fn a_reload_does_not_mix_configured_and_ssh_add_destinations() {
+    let fingerprint = sk_fingerprint();
+    let (public_key, _) = sk_parts();
+    let destinations = destinations_of_a_example(&Setup::new(true));
+    let configured = format!("{fingerprint} destination a.example\n");
+
+    let runtime = Setup::new(false);
+    runtime.rules("");
+    let (mut store, _) = runtime.load();
+    store
+        .add(runtime_key(public_key.clone(), destinations.clone()))
+        .unwrap();
+    runtime.rules(&configured);
+    reload(&runtime, &mut store);
+    assert_eq!(store.keys().len(), 0);
+
+    let declared = Setup::new(true);
+    declared.rules("");
+    let (mut store, _) = declared.load();
+    store
+        .add(runtime_key(public_key.clone(), destinations))
+        .unwrap();
+    declared.rules(&configured);
+    reload(&declared, &mut store);
+    assert_eq!(store.keys().len(), 0);
+    reload(&declared, &mut store);
+    assert_eq!(store.keys().len(), 0);
+    store
+        .add(runtime_key(public_key, KeyConstraints::default()))
+        .unwrap();
+    assert!(store.keys()[0].constraints.destinations.is_some());
+    assert_eq!(store.keys()[0].source, KeySource::Declared);
+}
+
+#[test]
+fn a_certificate_file_keeps_the_ssh_add_constraints_of_the_certificate() {
+    let setup = Setup::new(true);
+    setup.rules("");
+    let (mut store, _) = setup.load();
+    let certificate = sk_certificate();
+    let expires = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    store
+        .add(runtime_key(
+            certificate.clone(),
+            KeyConstraints {
+                expires: Some(expires),
+                ..confirm()
+            },
+        ))
+        .unwrap();
+    fs::write(
+        setup.credentials.join("sk-0-cert.pub"),
+        certificate.to_openssh_line("certified"),
+    )
+    .unwrap();
+    reload(&setup, &mut store);
+    let (key, hidden) = store
+        .entries()
+        .find(|(key, _)| key.public_key == certificate)
+        .unwrap();
+    assert_eq!(key.source, KeySource::Declared);
+    assert!(!hidden);
+    assert!(key.constraints.confirm);
+    assert_eq!(key.constraints.expires, Some(expires));
+    assert_eq!(store.entries().count(), 2);
+}
+
+#[test]
+fn removed_keys_stay_removed_after_a_bad_configuration() {
+    let fingerprint = sk_fingerprint();
+    let (public_key, _) = sk_parts();
+    let blob = public_key.to_blob();
+    let bad = format!("{fingerprint} destination c.example\n");
+    let check = |remove: &dyn Fn(&mut keys::KeyStore)| {
+        let setup = Setup::new(true);
+        setup.rules("");
+        let (mut store, _) = setup.load();
+        assert_eq!(store.keys().len(), 1);
+        remove(&mut store);
+        assert_eq!(store.keys().len(), 0);
+        setup.rules(&bad);
+        reload(&setup, &mut store);
+        setup.rules("");
+        reload(&setup, &mut store);
+        assert_eq!(store.keys().len(), 0);
+        store
+            .add(runtime_key(public_key.clone(), KeyConstraints::default()))
+            .unwrap();
+        assert_eq!(store.keys().len(), 1);
+        reload(&setup, &mut store);
+        assert_eq!(store.keys().len(), 1);
+    };
+    check(&|store| assert!(store.remove(&blob)));
+    check(&keys::KeyStore::remove_all);
+    check(&|store| {
+        let now = std::time::Instant::now();
+        store
+            .add(runtime_key(
+                public_key.clone(),
+                KeyConstraints {
+                    expires: Some(now),
+                    ..KeyConstraints::default()
+                },
+            ))
+            .unwrap();
+        store.expire(now);
+    });
+}
+
+#[test]
+fn keys_from_ssh_add_follow_the_configuration() {
+    let fingerprint = sk_fingerprint();
+    let (public_key, _) = sk_parts();
+    let setup = Setup::new(false);
+    setup.rules(&format!("{fingerprint} confirm\n"));
+    let (mut store, _) = setup.load();
+    for _ in 0..2 {
+        store
+            .add(runtime_key(public_key.clone(), KeyConstraints::default()))
+            .unwrap();
+        assert!(store.keys()[0].constraints.confirm);
+    }
+
+    setup.rules("");
+    let (mut store, _) = setup.load();
+    store
+        .add(runtime_key(public_key.clone(), KeyConstraints::default()))
+        .unwrap();
+    assert!(!store.keys()[0].constraints.confirm);
+    setup.rules(&format!("{fingerprint} confirm\n"));
+    reload(&setup, &mut store);
+    assert!(store.keys()[0].constraints.confirm);
+
+    for bad in [
+        format!("{fingerprint} destination c.example\n"),
+        "not a fingerprint\n".to_owned(),
+    ] {
+        setup.rules("");
+        let (mut store, _) = setup.load();
+        store
+            .add(runtime_key(public_key.clone(), KeyConstraints::default()))
+            .unwrap();
+        setup.rules(&bad);
+        reload(&setup, &mut store);
+        assert_eq!(store.keys().len(), 0, "{bad}");
+    }
+}
+
+#[test]
+fn rsa_signature_labels_name_rsa_host_keys() {
+    let (_, encoded) = RSA_HOST_KEY.trim().split_once(' ').unwrap();
+    for label in ["ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"] {
+        let host = known_host(&format!("r.example {label} {encoded}"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*host.patterns, "r.example", "{label}");
+    }
+    assert!(matches!(
+        known_host(&format!("r.example ssh-ed25519 {encoded}")),
+        Some(Err(_))
+    ));
+}
+
+#[test]
+fn the_first_hop_of_a_rule_names_a_host() {
+    let directory = Directory::new();
+    let fingerprint = sk_fingerprint();
+    directory.write(
+        "known-hosts",
+        &format!(
+            "{}\n{}\n",
+            host_line("x.example", 1),
+            host_line("y.example", 2)
+        ),
+    );
+    directory.write(
+        CONSTRAINTS_NAME,
+        &format!("{fingerprint} destination x.example>y.example\n"),
+    );
+    let mut problems = Vec::new();
+    let configured = Configured::load(Some(&directory.0), &mut problems);
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(
+        configured
+            .constraints_for(&sk_parts().0.fingerprint())
+            .unwrap()
+            .destinations
+            .is_some()
+    );
 }
