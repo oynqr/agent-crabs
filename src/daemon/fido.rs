@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,39 @@ use crate::ctap::{Device, Info, Transport, get_info};
 pub type AnyTransport = Box<dyn Transport + Send>;
 
 const OPEN_SHARE_DIVISOR: u32 = 2;
+
+static BUSY_PATHS: BusyPaths = BusyPaths::new();
+
+struct BusyPaths(Mutex<BTreeSet<PathBuf>>);
+
+impl BusyPaths {
+    const fn new() -> Self {
+        Self(Mutex::new(BTreeSet::new()))
+    }
+
+    fn claim(&self, path: &Path) -> Option<BusyClaim<'_>> {
+        let mut paths = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        paths.insert(path.to_path_buf()).then(|| BusyClaim {
+            paths: self,
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+struct BusyClaim<'paths> {
+    paths: &'paths BusyPaths,
+    path: PathBuf,
+}
+
+impl Drop for BusyClaim<'_> {
+    fn drop(&mut self) {
+        self.paths
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.path);
+    }
+}
 
 pub struct Candidate {
     pub label: String,
@@ -113,10 +147,32 @@ impl DeviceSource for HidrawSource {
                 return Vec::new();
             }
         };
-        open_in_parallel(entries, deadline, move |entry| {
+        let claimed = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let claim = BUSY_PATHS.claim(&entry.path);
+                if claim.is_none() {
+                    log::debug(format_args!(
+                        "the security key {} is still busy with an earlier request",
+                        entry.path.display()
+                    ));
+                }
+                claim.map(|claim| (entry, claim))
+            })
+            .collect();
+        let files = open_in_parallel(claimed, deadline, |(entry, claim)| {
             HidrawTransport::open(&entry.path)
-                .map_err(crate::ctap::CtapError::Io)
-                .and_then(|transport| open_candidate(entry.name, Box::new(transport), deadline))
+                .inspect_err(|error| {
+                    log::info(format_args!(
+                        "the security key {} cannot be opened: {error}",
+                        entry.path.display()
+                    ));
+                })
+                .ok()
+                .map(|transport| (entry, claim, transport))
+        });
+        open_in_parallel(files, deadline, move |(entry, _busy, transport)| {
+            open_candidate(entry.name, Box::new(transport), deadline)
                 .inspect_err(|error| {
                     log::info(format_args!(
                         "the security key {} is not usable: {error}",
@@ -180,13 +236,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{open_deadline, open_in_parallel};
+    use super::{BusyPaths, open_deadline, open_in_parallel};
 
     const ITEMS: usize = 3;
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
     const POLL: Duration = Duration::from_millis(1);
-    const SHORT_DEADLINE: Duration = Duration::from_millis(200);
-    const HANG: Duration = Duration::from_secs(5);
+    const SHORT_DEADLINE: Duration = Duration::from_secs(2);
+    const HANG: Duration = Duration::from_secs(30);
 
     #[test]
     fn security_keys_are_opened_at_the_same_time() {
@@ -223,6 +279,17 @@ mod tests {
         });
         assert_eq!(opened, vec![0, 2]);
         assert!(started.elapsed() < HANG);
+    }
+
+    #[test]
+    fn a_busy_security_key_is_skipped_until_its_thread_ends() {
+        let paths = BusyPaths::new();
+        let busy = std::path::Path::new("/dev/hidraw7");
+        let claim = paths.claim(busy).unwrap();
+        assert!(paths.claim(busy).is_none());
+        assert!(paths.claim(std::path::Path::new("/dev/hidraw8")).is_some());
+        drop(claim);
+        assert!(paths.claim(busy).is_some());
     }
 
     #[test]

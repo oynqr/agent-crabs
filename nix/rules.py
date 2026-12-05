@@ -797,6 +797,7 @@ SLINT_NAMES = {
     "Timer",
     "quit_event_loop",
     "run_event_loop",
+    "set_xdg_app_id",
 }
 PATH_NAME = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 MACRO_CALL = re.compile(r"\s*!\s*[(\[{]")

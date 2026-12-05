@@ -119,10 +119,12 @@ impl TicketStore {
     }
 
     pub fn remove(&self, ticket: TicketSerial) -> Result<(), KeyringError> {
-        let unlinked = self.keyring.unlink_key(ticket.key());
-        match (ticket.key().invalidate(), unlinked) {
-            (Ok(()), _) | (_, Ok(())) => Ok(()),
-            (Err(error), Err(_)) => Err(error.into()),
+        match ticket.key().invalidate() {
+            Ok(()) => Ok(()),
+            Err(error) => self
+                .keyring
+                .unlink_key(ticket.key())
+                .map_err(|_| error.into()),
         }
     }
 

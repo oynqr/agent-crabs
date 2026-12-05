@@ -9,6 +9,13 @@ let
   touchTimeoutSeconds = 9;
   usbipPort = 3240;
 
+  touchWhenAsked = pkgs.writeShellScript "touch-when-asked" ''
+    until journalctl -q -u canokey-usbip.service --after-cursor="$1" --grep 'wait_for_user_presence.*: start' > /dev/null; do
+      sleep 0.2
+    done
+    systemctl kill -s INT canokey-usbip.service
+  '';
+
   canokeyWaitHook = pkgs.writeText "canokey-usbip-wait.c" ''
     void usbip_wait_hook(void) {
       if (wait_client_fd < 0) return;
@@ -149,11 +156,14 @@ in
     };
   };
   testScript = ''
+    import json
     import shlex
     import time
+    from datetime import timedelta
 
     ssh_options = "-n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
     maximum_failure_seconds = 15
+    journal_wait = timedelta(seconds=10)
     touch_timeout_seconds = ${toString touchTimeoutSeconds}
     parallel_signers = 16
 
@@ -189,6 +199,16 @@ in
 
     def detach_usbip():
         client.succeed("usbip detach -p 0")
+
+    def journal_cursor():
+        client.succeed("journalctl --sync")
+        return json.loads(client.succeed("journalctl -n 1 -o json"))["__CURSOR"]
+
+    def wait_for_journal(unit, pattern, cursor):
+        client.wait_until_succeeds(
+            f"journalctl --sync && journalctl -u {unit} --after-cursor={shlex.quote(cursor)} --grep {shlex.quote(pattern)}",
+            timeout=journal_wait,
+        )
 
     def sign(name):
         return in_terminal(f"echo {name} > /home/alice/{name} && ssh-keygen -Y sign -q -n git -f /home/alice/id.pub /home/alice/{name}")
@@ -300,20 +320,26 @@ in
         )
         attach_usbip()
         wait_for_devices(1)
+        cursor = journal_cursor()
         started = time.monotonic()
         client.fail(sign("untouched"))
         elapsed = time.monotonic() - started
         print(f"no touch: failed after {elapsed:.1f} seconds")
         assert touch_timeout_seconds - 1 <= elapsed < touch_timeout_seconds + maximum_failure_seconds, elapsed
 
-        client.succeed("journalctl -u canokey-usbip.service --grep 'Cancelled by host'")
-        client.succeed("journalctl -u agent-crabs-alice.service --grep 'refused to sign .*: the security key failed: the security key did not answer in time'")
+        wait_for_journal("canokey-usbip.service", "Cancelled by host", cursor)
+        wait_for_journal(
+            "agent-crabs-alice.service",
+            "refused to sign .*: the security key failed: the security key did not answer in time",
+            cursor,
+        )
         detach_usbip()
         wait_for_devices(0)
         client.succeed("systemctl restart canokey-usbip.service")
         attach_usbip()
         wait_for_devices(1)
-        client.succeed("systemd-run --on-active=2 systemctl kill -s INT canokey-usbip.service")
+        cursor = journal_cursor()
+        client.succeed(f"systemd-run --collect --unit=touch-when-asked ${touchWhenAsked} {shlex.quote(cursor)}")
         client.succeed(sign("touched"))
         alice(
             "ssh-keygen -Y verify -n git -f /home/alice/allowed_signers -I alice@client"
@@ -323,12 +349,13 @@ in
     with subtest("the agent fails fast without the security keys"):
         detach_usbip()
         wait_for_devices(0)
+        cursor = journal_cursor()
         started = time.monotonic()
         client.fail(in_terminal(f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/id.pub alice@server true"))
         elapsed = time.monotonic() - started
         print(f"failed after {elapsed:.1f} seconds")
         assert elapsed < maximum_failure_seconds, elapsed
-        client.succeed("journalctl -u agent-crabs-alice.service --grep 'no connected security key has this key'")
+        wait_for_journal("agent-crabs-alice.service", "no connected security key has this key", cursor)
   '';
 }).overrideTestDerivation
   (old: {

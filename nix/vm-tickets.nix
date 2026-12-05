@@ -160,7 +160,7 @@ in
         expect_counts(1, 1)
         client.wait_until_succeeds(
             "journalctl -u terminal-a.service --grep 'signed without a prompt for the program'",
-            timeout=journal_wait.seconds,
+            timeout=journal_wait,
         )
 
     with subtest("another terminal does not get the ticket"):
