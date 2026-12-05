@@ -56,6 +56,12 @@ let
       module = repository.nixosModules.default;
     };
 
+    vm-basic = import ./vm-basic.nix {
+      inherit pkgs jobserver;
+      inherit (project) package;
+      module = repository.nixosModules.default;
+    };
+
     vm-sandbox = import ./vm-sandbox.nix {
       inherit pkgs jobserver;
       inherit (project) package;
