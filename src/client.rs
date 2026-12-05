@@ -407,7 +407,7 @@ pub fn keygen(
 }
 
 pub fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
-    let mut buffer = Zeroizing::new(vec![0; MAXIMUM_PRIVATE_KEY_LENGTH]);
+    let mut buffer = Zeroizing::new(vec![0; MAXIMUM_PRIVATE_KEY_LENGTH + 1]);
     let mut filled = 0;
     loop {
         if filled == buffer.len() {

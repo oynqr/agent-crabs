@@ -240,3 +240,66 @@ fn a_pin_protected_key_asks_for_the_pin_to_exclude_its_credentials() {
         SignError::NoDevice.to_string()
     );
 }
+
+#[test]
+fn a_security_key_with_always_uv_can_be_added() {
+    let first = soft(Config::default());
+    let strict = with_pin(Config {
+        always_uv: true,
+        ..Config::default()
+    });
+    let old = setup(vec![first.clone()]);
+    let _old_broker = connect(&old.registry, silent());
+    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let both = setup(vec![first, strict.clone()]);
+    let _broker = connect(&both.registry, pin_responder());
+    let added = both.signer.add(&add_request(&key)).unwrap();
+    let flags = added.file.wraps()[1].credential.flags;
+    assert!(flags.uv_required());
+    let new_key = loaded(added.file);
+    let only = setup(vec![strict]);
+    let _only_broker = connect(&only.registry, pin_responder());
+    let blob = sign(&only.signer, &new_key).unwrap();
+    new_key.public_key.verify(MESSAGE, &blob).unwrap();
+}
+
+#[test]
+fn a_key_that_always_needs_the_pin_gets_no_weaker_security_key() {
+    let device = with_pin(Config::default());
+    let single = setup(vec![device]);
+    let _broker = connect(&single.registry, pin_responder());
+    let strict = single
+        .signer
+        .create(&request(1, true), seed())
+        .unwrap()
+        .file;
+    let plain = single
+        .signer
+        .create(&request(1, false), seed())
+        .unwrap()
+        .file;
+    assert!(wrap_verification(&strict, false));
+    assert!(!wrap_verification(&plain, false));
+    assert!(wrap_verification(&plain, true));
+}
+
+#[test]
+fn a_mixed_key_excludes_its_pin_protected_credential() {
+    let plain = soft(Config::default());
+    let protected = with_pin(Config::default());
+    let old = setup(vec![plain.clone()]);
+    let _old_broker = connect(&old.registry, silent());
+    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let both = setup(vec![plain, protected]);
+    let _broker = connect(&both.registry, pin_responder());
+    let mut strict = add_request(&key);
+    strict.user_verification = true;
+    let added = both.signer.add(&strict).unwrap();
+    assert!(added.file.wraps()[1].credential.flags.cred_protect_pin());
+    assert!(!added.file.wraps()[0].credential.flags.uv_required());
+    let mixed = loaded(added.file);
+    assert_eq!(
+        both.signer.add(&add_request(&mixed)).unwrap_err(),
+        SignError::Excluded.to_string()
+    );
+}

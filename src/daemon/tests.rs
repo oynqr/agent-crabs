@@ -2359,3 +2359,51 @@ fn enroll_does_not_change_the_key_file_when_the_agent_is_locked_meanwhile() {
     assert!(error.contains("locked"), "{error}");
     assert_eq!(read_key_file(&enrolling.path), enrolling.original);
 }
+
+#[test]
+fn enroll_loads_a_changed_key_file_before_a_touch() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let mut changed = enrolling.original.clone();
+    let dek = changed
+        .unwrap_dek(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+        .unwrap();
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let pending = changed.prepare_wrap(&salt_secret).unwrap();
+    changed
+        .add_wrap(
+            &dek,
+            Credential {
+                rp_id: RP_ID.into(),
+                credential_id: vec![9; 64].into(),
+                flags: WrapFlags::new(false, false),
+                aaguid: [3; 16],
+                label: "Restored Key".into(),
+            },
+            pending,
+            &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT),
+        )
+        .unwrap();
+    write_key(
+        enrolling.path.parent().unwrap(),
+        enrolling.path.file_name().unwrap().to_str().unwrap(),
+        &changed,
+    );
+    let error = management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(enrolling.signer.added.load(Ordering::SeqCst), 0);
+    management_call(
+        &enrolling.daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert_eq!(read_key_file(&enrolling.path).wraps().len(), 3);
+}

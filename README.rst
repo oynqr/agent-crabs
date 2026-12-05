@@ -152,14 +152,16 @@ Commands
 ``agent-crabs enroll <key>``
   Add a connected security key to a key of the agent. Give the fingerprint of
   the key. The list command shows it. First, touch a security key that the key
-  uses now. Then touch the new security key two times. If the configuration
+  uses now. If you connect more than one new security key, touch the security
+  key to add. Then touch the new security key two times. If the configuration
   declares the key, the agent writes the changed key file to the ``exports``
   directory in its state directory. Then replace the declared key file with
   that file.
 
   ``--user-verification``
     Ask for the PIN or the fingerprint at each use of the key with the new
-    security key.
+    security key. If each security key of the key asks for it, the new
+    security key also asks for it.
 
   ``--socket <path>``
     Use the agent socket at this path. The default is the value of

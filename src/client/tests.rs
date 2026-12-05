@@ -319,7 +319,9 @@ fn import_sends_the_private_key_and_asks_to_remove_the_file() {
 fn private_key_files_are_limited() {
     let key = read_private_key(&mut &b"KEY"[..]).unwrap();
     assert_eq!(&key[..], b"KEY");
-    let long = vec![b'a'; MAXIMUM_PRIVATE_KEY_LENGTH];
+    let full = vec![b'a'; MAXIMUM_PRIVATE_KEY_LENGTH];
+    assert_eq!(read_private_key(&mut &full[..]).unwrap().len(), full.len());
+    let long = vec![b'a'; MAXIMUM_PRIVATE_KEY_LENGTH + 1];
     assert!(read_private_key(&mut &long[..]).is_err());
 }
 

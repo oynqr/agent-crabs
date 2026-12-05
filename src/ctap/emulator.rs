@@ -637,6 +637,25 @@ impl Emulator {
         Ok((wants_hmac_secret, cred_protect, mc_input))
     }
 
+    fn excluded(&self, parameters: &Value, rp_id: &str, user_verified: bool) -> Result<bool, u8> {
+        let exclude_list = parameter(parameters, MAKE_CREDENTIAL_EXCLUDE_LIST)
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        if u64::try_from(exclude_list.len()).unwrap_or(u64::MAX)
+            > self.config.maximum_credentials_in_list
+        {
+            return Err(STATUS_LIMIT_EXCEEDED);
+        }
+        Ok(exclude_list
+            .iter()
+            .filter_map(|entry| entry.get_text_key("id").and_then(Value::as_bytes))
+            .any(|id| {
+                self.cred_protect_of(id, rp_id).is_some_and(|level| {
+                    u64::from(level) < CRED_PROTECT_UV_REQUIRED || user_verified
+                })
+            }))
+    }
+
     fn make_credential(&mut self, parameters: &Value) -> Reply {
         let client_data_hash =
             required_bytes(parameters, MAKE_CREDENTIAL_CLIENT_DATA_HASH)?.to_vec();
@@ -687,12 +706,7 @@ impl Emulator {
         if uv_needed && !user_verified {
             return Err(STATUS_PIN_REQUIRED);
         }
-        let excluded = parameter(parameters, MAKE_CREDENTIAL_EXCLUDE_LIST)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|entry| entry.get_text_key("id").and_then(Value::as_bytes))
-            .any(|id| self.cred_protect_of(id, &rp_id).is_some());
+        let excluded = self.excluded(parameters, &rp_id, user_verified)?;
         let (wants_hmac_secret, cred_protect, mc_input) =
             self.requested_extensions(parameter(parameters, MAKE_CREDENTIAL_EXTENSIONS))?;
         self.touch()?;

@@ -203,7 +203,7 @@ fn enroll_device(
 ) -> Result<(Credential, PendingWrap, HmacSecretOutput), SignError> {
     let uv_required = select::enrollment_uv_required(&candidate.info, user_verification);
     let plan = select::enrollment_plan(&candidate.info, user_verification || force_verification)?;
-    let verified = match plan {
+    let mut verified = match plan {
         UvPlan::Pin(protocol) => Some(interaction.verify_with_pin(
             candidate,
             protocol,
@@ -214,6 +214,9 @@ fn enroll_device(
         )?),
         UvPlan::Presence | UvPlan::BuiltIn => None,
     };
+    if !uv_required && let Some(verified) = verified.as_mut() {
+        verified.pin = Zeroizing::new(Vec::new());
+    }
     let creation = match (plan, &verified) {
         (UvPlan::Pin(_), Some(verified)) => Verification::Token(&verified.token),
         (UvPlan::BuiltIn, _) => Verification::BuiltIn,
@@ -426,6 +429,14 @@ fn exclude_ids<'a>(file: &'a KeyFile, info: &Info) -> Vec<&'a [u8]> {
     ids
 }
 
+fn wrap_verification(file: &KeyFile, requested: bool) -> bool {
+    requested
+        || file
+            .wraps()
+            .iter()
+            .all(|wrap| wrap.credential.flags.uv_required())
+}
+
 struct Addition {
     job: Job,
     user_verification: bool,
@@ -461,11 +472,25 @@ impl Addition {
                             "the security key {} was not searched: {error}",
                             candidate.label
                         ));
-                        None
+                        can_verify_user(&candidate).then_some(candidate)
                     }
                 }
             })
             .collect()
+    }
+
+    fn cannot_search(&self, candidate: &mut Candidate, file: &KeyFile) -> bool {
+        let ids = probe_ids(file);
+        !ids.is_empty()
+            && select::find_credential(
+                &mut candidate.device,
+                &candidate.info,
+                RP_ID,
+                &ids,
+                self.job.deadline,
+                &mut NoObserver,
+            )
+            .is_err()
     }
 
     fn run(mut self) -> Result<Added, SignError> {
@@ -495,17 +520,19 @@ impl Addition {
             return Err(SignError::NoNewDevice);
         }
         let mut candidate = self.job.choose(candidates)?;
-        let force = can_verify_user(&candidate)
-            && file
-                .wraps()
-                .iter()
-                .any(|wrap| wrap.credential.flags.cred_protect_pin());
+        let protected = file
+            .wraps()
+            .iter()
+            .any(|wrap| wrap.credential.flags.cred_protect_pin());
+        let force =
+            can_verify_user(&candidate) && (protected || self.cannot_search(&mut candidate, &file));
+        let user_verification = wrap_verification(&file, self.user_verification);
         let pending = file.prepare_wrap(&self.salt_secret)?;
         let (credential, pending, output) = {
             let exclude = exclude_ids(&file, &candidate.info);
             enroll_device(
                 &self.job,
-                self.user_verification,
+                user_verification,
                 force,
                 &mut candidate,
                 pending,

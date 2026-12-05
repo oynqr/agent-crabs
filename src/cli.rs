@@ -31,12 +31,13 @@ Commands:
                  these security keys.
   import <path>  Encrypt an ssh-mldsa44-ed25519 private key file of OpenSSH
                  in the agent. Each usable connected security key can
-                 decrypt the key. The file must not have a passphrase.
+                 decrypt the key. The file must not have a passphrase. With
+                 --allowed-signers, also give --comment.
   enroll <key>   Add a connected security key to a key of the agent. Give
                  the fingerprint of the key. The list command shows it.
   forget         Remove the tickets of this terminal from the agent.
-  list           Show the keys of the agent and the security keys that can
-                 decrypt each key.
+  list           Show the keys of the agent, their fingerprints and the
+                 security keys that can decrypt each key.
   status         Show the state of the agent.
   salt-secret    Export, import or make the salt secret. Only root can use
                  this command.
@@ -102,7 +103,9 @@ Options of the keygen and import commands:
 
 Options of the enroll command:
   --user-verification        Ask for the PIN or the fingerprint at each use
-                             of the key with the new security key.
+                             of the key with the new security key. If each
+                             security key of the key asks for it, the new
+                             security key also asks for it.
 
 Options of the forget command:
   --all                      Remove all tickets.

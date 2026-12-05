@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use super::enroll::{AddRequest, CreateRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
-use super::keys::{StoredKey, is_ignored, read_bounded};
+use super::keys::{LoadedKey, StoredKey, is_ignored, read_bounded};
 use super::lock::AgentLock;
 use super::log;
 use super::peer::Peer;
@@ -30,8 +30,11 @@ const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agen
 const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 private key";
 const ALREADY_KNOWN: &str = "the agent has this key already";
 const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";
-const KEY_CHANGED: &str = "the key file changed meanwhile; add the security key again";
+const KEY_CHANGED: &str =
+    "the key file changed; the agent loaded the keys again, so try the request again";
 const LOCKED_DURING_CREATION: &str =
+    "the agent was locked during the request; the key was not saved";
+const LOCKED_DURING_CHANGE: &str =
     "the agent was locked during the request; the key file was not changed";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
 const DECLARED_REFUSAL: &str =
@@ -129,6 +132,14 @@ fn used_devices_note(file: &KeyFile) -> String {
         labels.len(),
         labels.join(", ")
     )
+}
+
+fn unchanged(key: &LoadedKey, original: &KeyFile) -> bool {
+    read_bounded(&key.path)
+        .ok()
+        .and_then(|text| KeyFile::from_armored(&text).ok())
+        .as_ref()
+        == Some(original)
 }
 
 fn read_keys(keys: &RwLock<KeyStore>) -> RwLockReadGuard<'_, KeyStore> {
@@ -362,6 +373,10 @@ impl Management {
             .current()
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
+        if !unchanged(&key, original) {
+            self.reload(&mut self.store(), caller.keys, &id);
+            return Err(KEY_CHANGED.into());
+        }
         let added = caller.signer.add(&AddRequest {
             key: Arc::clone(&key),
             user_verification: request.user_verification,
@@ -374,9 +389,13 @@ impl Management {
             return Err(SALT_CHANGED.into());
         }
         if caller.lock.is_locked() {
-            return Err(LOCKED_DURING_CREATION.into());
+            return Err(LOCKED_DURING_CHANGE.into());
         }
-        let mut notes = vec![format!("the key now uses the security key {}", added.label)];
+        if !unchanged(&key, original) {
+            self.reload(&mut store, caller.keys, &id);
+            return Err(KEY_CHANGED.into());
+        }
+        let mut notes = Vec::new();
         let (directory, name) = if key.source == KeySource::Declared {
             let directory = self.state.join(EXPORTS_DIRECTORY);
             private_directory(&directory)?;
@@ -389,17 +408,13 @@ impl Management {
                 ));
             }
             notes.push(format!(
-                "the configuration declares this key; replace the declared key file with {}",
+                "the new key file uses the security key {}; the configuration declares this key, so replace the declared key file with {}",
+                added.label,
                 path.display()
             ));
             (directory, name)
         } else {
-            let current = read_bounded(&key.path)
-                .ok()
-                .and_then(|text| KeyFile::from_armored(&text).ok());
-            if current.as_ref() != Some(&**original) {
-                return Err(KEY_CHANGED.into());
-            }
+            notes.push(format!("the key now uses the security key {}", added.label));
             let directory = key.path.parent().ok_or(KEY_CHANGED)?.to_path_buf();
             let name = key
                 .path
