@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _};
@@ -6,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::configured::Configured;
 use super::manage::EXPORTS_DIRECTORY;
 use crate::agent::destination::Destination;
 use crate::agent::identities::IdentitiesBuilder;
@@ -80,6 +82,7 @@ pub struct KeyStore {
     visible: Vec<Arc<LoadedKey>>,
     identities: Identities,
     next_expiry: Option<Instant>,
+    configured: Arc<Configured>,
 }
 
 impl KeyStore {
@@ -171,7 +174,9 @@ impl KeyStore {
                         comment: kept.comment.clone(),
                         source: kept.source,
                         path: kept.path.clone(),
-                        constraints: key.constraints,
+                        constraints: self
+                            .configured
+                            .merged(&kept.public_key.fingerprint(), key.constraints),
                     },
                     _ => key,
                 };
@@ -228,7 +233,7 @@ impl KeyStore {
                 let blob = entry.key.public_key.to_blob();
                 Entry {
                     hidden: hidden.contains(&blob),
-                    key: self.with_constraints(entry.key, &blob),
+                    key: self.with_constraints(entry.key, &blob, &loaded.configured),
                 }
             })
             .collect();
@@ -250,16 +255,26 @@ impl KeyStore {
         self.visible = visible;
         self.identities = identities;
         self.next_expiry = next_expiry(&self.entries);
+        self.configured = loaded.configured;
         Ok(())
     }
 
-    fn with_constraints(&self, key: Arc<LoadedKey>, blob: &[u8]) -> Arc<LoadedKey> {
+    fn with_constraints(
+        &self,
+        key: Arc<LoadedKey>,
+        blob: &[u8],
+        configured: &Configured,
+    ) -> Arc<LoadedKey> {
         let StoredKey::Sk(stored) = &key.stored else {
             return key;
         };
+        let fingerprint = key.public_key.fingerprint();
+        let previously_configured = self
+            .configured
+            .merged(&fingerprint, KeyConstraints::default());
         let constrained = self.entries.iter().find(|entry| {
             entry.key.source != KeySource::Runtime
-                && entry.key.constraints != KeyConstraints::default()
+                && entry.key.constraints != previously_configured
                 && entry.key.public_key.to_blob() == blob
         });
         let Some(constrained) = constrained else {
@@ -271,7 +286,7 @@ impl KeyStore {
             comment: key.comment.clone(),
             source: key.source,
             path: key.path.clone(),
-            constraints: constrained.key.constraints.clone(),
+            constraints: configured.merged(&fingerprint, constrained.key.constraints.clone()),
         })
     }
 
@@ -337,6 +352,10 @@ fn untrusted_file_flags() -> i32 {
 }
 
 pub fn read_bounded(path: &Path) -> io::Result<String> {
+    read_bounded_to(path, MAXIMUM_KEY_FILE_LENGTH)
+}
+
+pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(untrusted_file_flags())
@@ -348,7 +367,7 @@ pub fn read_bounded(path: &Path) -> io::Result<String> {
             "the key is not a regular file",
         ));
     }
-    if metadata.len() > MAXIMUM_KEY_FILE_LENGTH {
+    if metadata.len() > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the key file is too large",
@@ -356,9 +375,8 @@ pub fn read_bounded(path: &Path) -> io::Result<String> {
     }
     let mut text =
         String::with_capacity(usize::try_from(metadata.len()).map_or(0, |length| length + 1));
-    file.take(MAXIMUM_KEY_FILE_LENGTH + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > MAXIMUM_KEY_FILE_LENGTH {
+    file.take(maximum + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the key file is too large",
@@ -367,7 +385,7 @@ pub fn read_bounded(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-fn sorted_entries(directory: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+pub fn sorted_entries(directory: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -433,7 +451,7 @@ fn certified(key: &LoadedKey) -> Option<Result<LoadedKey, String>> {
         comment: key.comment.clone(),
         source: key.source,
         path: key.path.clone(),
-        constraints: KeyConstraints::default(),
+        constraints: key.constraints.clone(),
     }))
 }
 
@@ -553,12 +571,20 @@ pub fn load_with(
     let mut problems = Vec::new();
     let mut entries = Vec::new();
     let mut identities = IdentitiesBuilder::default();
+    let configured = Configured::load(credentials, &mut problems);
+    let mut used = HashSet::new();
     for (path, source, is_sk) in candidates(credentials, state, &mut problems) {
         let loaded = if is_sk {
             sk_key(&path)
         } else {
             composite_key(&path, source, salt_secret_id)
         };
+        let loaded = loaded.and_then(|mut key| {
+            let fingerprint = key.public_key.fingerprint();
+            used.insert(fingerprint.to_string());
+            key.constraints = configured.constraints_for(&fingerprint)?;
+            Ok(key)
+        });
         let result = loaded.and_then(|key| {
             identities
                 .push(key.public_key.clone(), &key.comment)
@@ -593,11 +619,17 @@ pub fn load_with(
             Err(problem) => problems.push(format!("ignored {}: {problem}", path.display())),
         }
     }
+    problems.extend(configured.unused(&used).map(|fingerprint| {
+        format!(
+            "the configured constraints name the key {fingerprint}, but the agent has no such key"
+        )
+    }));
     let store = KeyStore {
         visible: entries.iter().map(|entry| Arc::clone(&entry.key)).collect(),
         identities: identities.finish(),
         next_expiry: next_expiry(&entries),
         entries,
+        configured: Arc::new(configured),
     };
     (store, problems)
 }

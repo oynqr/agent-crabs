@@ -1,4 +1,5 @@
 pub mod activation;
+pub mod configured;
 pub mod destination;
 pub mod enroll;
 pub mod fido;

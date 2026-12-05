@@ -26,9 +26,33 @@ pub fn is_match(text: &str, pattern: &str) -> bool {
     pattern[next..].iter().all(|&byte| byte == b'*')
 }
 
+const MAXIMUM_SUBPATTERN_LENGTH: usize = 1023;
+const NEGATION: char = '!';
+const LIST_SEPARATOR: char = ',';
+
+pub fn host_list_matches(host: &str, list: &str) -> bool {
+    let mut positive = false;
+    for subpattern in list.split(LIST_SEPARATOR) {
+        let (negated, subpattern) = match subpattern.strip_prefix(NEGATION) {
+            Some(rest) => (true, rest),
+            None => (false, subpattern),
+        };
+        if subpattern.len() > MAXIMUM_SUBPATTERN_LENGTH {
+            return false;
+        }
+        if is_match(host, &subpattern.to_ascii_lowercase()) {
+            if negated {
+                return false;
+            }
+            positive = true;
+        }
+    }
+    positive
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_match;
+    use super::{host_list_matches, is_match};
 
     #[test]
     fn patterns_match_like_openssh() {
@@ -56,5 +80,27 @@ mod tests {
         ] {
             assert!(!is_match(text, pattern), "{text} {pattern}");
         }
+    }
+
+    #[test]
+    fn host_lists_match_like_openssh() {
+        for (host, list, expected) in [
+            ("a.example", "a.example", true),
+            ("a.example", "b.example,a.example", true),
+            ("a.example", "*.example,!a.example", false),
+            ("a.example", "!a.example,*.example", false),
+            ("b.example", "*.example,!a.example", true),
+            ("a.example", "!b.example", false),
+            ("a.example", "A.EXAMPLE", true),
+            ("a.example", "[a.example]:22", false),
+            ("a.example", "", false),
+            ("a.example", "a.example,", true),
+        ] {
+            assert_eq!(host_list_matches(host, list), expected, "{host} {list}");
+        }
+        let long = "a".repeat(1024);
+        assert!(!host_list_matches(&long, &long));
+        let longest = "a".repeat(1023);
+        assert!(host_list_matches(&longest, &longest));
     }
 }

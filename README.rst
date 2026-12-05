@@ -259,6 +259,33 @@ Commands
 ``agent-crabs help``
   Show the help text.
 
+Constraints of keys
+-------------------
+
+The credentials directory of the daemon can contain the file
+``constraints``. Each line of this file gives one constraint to one key of
+the state directory or of the configuration. The line starts with the
+fingerprint of the key:
+
+``<key> confirm``
+  The agent asks you before each use of the key.
+
+``<key> destination <destination>``
+  The agent uses the key only for the user authentication to this
+  destination. Use the destination format of ``ssh-add -h``. You can give
+  more than one destination for a key.
+
+The agent finds the host keys of the destinations in the files of the
+credentials directory with a name that starts with ``known-hosts``. These
+files have the format of the ``known_hosts`` file of OpenSSH. The agent uses
+the lines with ``@cert-authority`` for host certificates. The agent does not
+use the lines with ``@revoked`` and the lines with hashed host names.
+
+If a line is not correct, the agent does not use the key of the line. If a
+line does not start with a fingerprint, the agent does not use a key of the
+state directory or of the configuration. The ``agent-crabs list`` command
+shows the problem. ``ssh-add`` cannot remove these constraints from a key.
+
 Use with ssh-add
 ----------------
 
