@@ -42,8 +42,10 @@ script can give the keyboard to a prompt window. In one step, the broker
 cannot write the script, and the check makes sure that the keys go to
 Konsole. The check compares each script that KWin loads with
 ``ACTIVATION_SCRIPT``. It also measures the brightness of the window in the
-light and the dark color scheme. The virtual machine has only the parts of
-Plasma that the check needs.
+light and the dark color scheme. Each step must end before the
+``ANSWER_TIMEOUT`` of ``tests/desktop.rs``. The virtual machine does not have
+the optional Plasma applications. The check holds one jobserver token for each
+processor of the virtual machine.
 
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
@@ -51,8 +53,11 @@ that start Cargo do not make a ``target`` directory.
 
 Each Nix derivation of the project uses the jobserver hook in
 ``nix/jobserver``. The hook uses ``/dev/steve`` if it is available. If it is
-not available, the build uses the usual number of jobs. The ``jobserver``
-check fails if a derivation does not use the hook. The hook itself and the
+not available, the build uses the usual number of jobs. A derivation can set
+``jobserverTokens`` to hold more than one token. The hook waits for the first
+token. It waits at most 60 seconds for each other token, and then it continues
+with the tokens that it has. The ``jobserver`` check fails if a derivation does
+not use the hook. The hook itself and the
 ninja package of the hook do not use the hook, because they supply it.
 
 Dependencies
@@ -102,13 +107,15 @@ is the only exception. The Rust lint does not find unsafe code that a macro
 of a dependency makes. Thus the check also limits the macros. Only
 ``src/dialog.rs`` can use ``slint``, and only the names in ``SLINT_NAMES``.
 A macro must have a name in ``MACRO_NAMES`` or a path in ``MACRO_PATHS``.
-An attribute must be in ``ATTRIBUTE_NAMES`` and a derive must be in
-``DERIVE_NAMES``. A ``use`` item can change a name only to ``_``. It can
-import all names only from ``crate``, ``self``, ``super`` or
-``lexopt::prelude``. It can import a name from ``MACRO_NAMES`` only from the
-standard library, but the two Criterion macros can come from ``criterion``.
-Raw identifiers, ``macro_rules``, ``extern``, ``include!`` and
-``include_modules!`` are not permitted.
+An attribute must be one name from ``ATTRIBUTE_NAMES``, without a path, and a
+derive must be in ``DERIVE_NAMES``. A ``use`` item can change a name only to
+``_``. It can import all names only from ``super`` or ``lexopt::prelude``. It
+cannot import a crate, and a module cannot have the name of a crate. A ``use``
+item can import a name from ``MACRO_NAMES`` only from the standard library,
+but the two Criterion macros can come from ``criterion``. Raw identifiers,
+``macro_rules``, ``extern``, ``include!`` and ``include_modules!`` are not
+permitted. The check reads a number with its suffix as one token, in the same
+way as the Rust compiler.
 
 The ``repository-rules`` check reads all files that Git knows. It finds files
 that must not be in a commit, the ``unsafe`` keyword, ``build.rs`` files,

@@ -44,27 +44,42 @@ _jobserverPreferNinja() {
 
 jobserverAcquirePhase() {
     [[ -n "${_jobserverNode-}" ]] || return 0
+    local wanted="${jobserverTokens:-1}"
+    local extraWait="${jobserverExtraTokenWait:-60}"
+    local token
+    [[ "$wanted" =~ ^[1-9][0-9]*$ ]] || wanted=1
     exec {_jobserverFd}<>"$_jobserverNode"
-    if ! IFS= read -r -d '' -n1 -u "$_jobserverFd" _jobserverToken; then
+    _jobserverTokens=()
+    if IFS= read -r -d '' -n1 -u "$_jobserverFd" token; then
+        _jobserverTokens+=("$token")
+    fi
+    while ((${#_jobserverTokens[@]} > 0 && ${#_jobserverTokens[@]} < wanted)); do
+        IFS= read -r -d '' -n1 -t "$extraWait" -u "$_jobserverFd" token || break
+        _jobserverTokens+=("$token")
+    done
+    if ((${#_jobserverTokens[@]} == 0)); then
         echo "jobserverHook: could not get a token, continuing without one"
         exec {_jobserverFd}>&-
-        unset _jobserverFd _jobserverToken
+        unset _jobserverFd _jobserverTokens
         return 0
     fi
-    echo "jobserverHook: holding one token for the builder"
+    echo "jobserverHook: holding ${#_jobserverTokens[@]} of $wanted tokens for the builder"
     exitHooks+=(_jobserverRelease)
     failureHooks+=(_jobserverRelease)
 }
 
 _jobserverRelease() {
     [[ -n "${_jobserverFd-}" ]] || return 0
-    if [[ -z "${_jobserverToken-}" ]]; then
-        printf '\0' >&"$_jobserverFd"
-    else
-        printf '%s' "$_jobserverToken" >&"$_jobserverFd"
-    fi
+    local token
+    for token in "${_jobserverTokens[@]}"; do
+        if [[ -z "$token" ]]; then
+            printf '\0' >&"$_jobserverFd"
+        else
+            printf '%s' "$token" >&"$_jobserverFd"
+        fi
+    done
     exec {_jobserverFd}>&-
-    unset _jobserverFd
+    unset _jobserverFd _jobserverTokens
 }
 
 jobserverSetup

@@ -10,6 +10,7 @@ let
   uid = 1000;
   runtime = "/run/user/${toString uid}";
   directory = "/tmp/agent-crabs-desktop";
+  cores = 4;
   session = "XDG_RUNTIME_DIR=${runtime} DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus";
 in
 (pkgs.testers.runNixOSTest {
@@ -78,7 +79,7 @@ in
     };
     virtualisation = {
       memorySize = 4096;
-      cores = 4;
+      inherit cores;
     };
   };
   testScript = ''
@@ -90,10 +91,12 @@ in
     directory = "${directory}"
     scripts = "${runtime}/agent-crabs-prompt"
     activation_source = "${../src/broker/kwin.rs}"
+    desktop_source = "${../tests/desktop.rs}"
     pin = "2468"
     open_timeout = 300
-    text_timeout = 180
     answer_timeout = 30
+    answer_margin = 15
+    script_timeout = 60
     light_minimum = 160
     dark_maximum = 96
     patch_width = 200
@@ -104,6 +107,21 @@ in
     focus_timeout = 10
     bytes_per_pixel = 3
     luma_weights = (0.299, 0.587, 0.114)
+
+    def rust_answer_timeout():
+        with open(desktop_source) as source:
+            found = re.search(r"const ANSWER_TIMEOUT: Duration = Duration::from_secs\((\d+)\);", source.read())
+        if found is None:
+            raise Exception("tests/desktop.rs has no ANSWER_TIMEOUT")
+        return int(found.group(1))
+
+    step_budget = rust_answer_timeout() - answer_margin
+
+    def remaining(deadline, limit):
+        left = min(limit, deadline - time.monotonic())
+        if left <= 0:
+            raise Exception("the step used all of the time of tests/desktop.rs")
+        return left
 
     def as_user(command):
         return f"su - ${user} -c '${session} {command}'"
@@ -177,11 +195,11 @@ in
         command = "busctl --user call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s agent-crabs"
         return as_user(command + ' | grep -qv "^a(sssida{sv}) 0$"')
 
-    def mark_focus(name):
+    def mark_focus(name, step_deadline=float("inf")):
         for _ in range(focus_attempts):
             machine.send_key("ctrl-u")
             machine.send_chars(f"touch {directory}/{name}\n")
-            deadline = time.monotonic() + focus_timeout
+            deadline = time.monotonic() + remaining(step_deadline, focus_timeout)
             while time.monotonic() < deadline:
                 if machine.execute(f"test -e {directory}/{name}")[0] == 0:
                     return
@@ -272,16 +290,17 @@ in
             machine.succeed(f"chmod 000 {scripts}")
         machine.succeed(f"touch {directory}/start-{number}")
         wait_for_line(f"open {number}", open_timeout)
+        step_deadline = time.monotonic() + step_budget
         if answer is None:
-            machine.wait_until_succeeds(window_managed(), timeout=timedelta(minutes=2))
+            machine.wait_until_succeeds(window_managed(), timeout=timedelta(seconds=remaining(step_deadline, open_timeout)))
             machine.succeed(f"test -z \"$(ls -A {scripts})\"")
-            mark_focus(f"control-{number}")
+            mark_focus(f"control-{number}", step_deadline)
             machine.succeed(f"chmod 700 {scripts}")
             machine.succeed(f"touch {directory}/close-{number}")
             wait_for_line(f"answered {number}", answer_timeout)
             return
-        wait_for_texts([program, heading], text_timeout)
-        machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(minutes=1))
+        wait_for_texts([program, heading], remaining(step_deadline, open_timeout))
+        machine.wait_until_succeeds(f"ls {scripts} | grep -q '[.]js$'", timeout=timedelta(seconds=remaining(step_deadline, script_timeout)))
         names = machine.succeed(f"ls {scripts}").split()
         loaded = [name.removesuffix(".js") for name in names if name.endswith(".js")]
         for plugin in loaded:
@@ -324,5 +343,6 @@ in
 }).overrideTestDerivation
   (old: {
     nativeBuildInputs = old.nativeBuildInputs ++ [ jobserver ];
+    jobserverTokens = toString cores;
     buildCommand = "jobserverAcquirePhase\n" + old.buildCommand;
   })

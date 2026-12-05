@@ -39,6 +39,8 @@ RUST_CHARACTER = re.compile(
 RUST_RAW_STRING = re.compile(r'(?:b|c)?r(#*)"')
 RUST_STRING_PREFIX = re.compile(r'(?:b|c)?"')
 RUST_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+RUST_NUMBER = re.compile(r"[0-9][0-9A-Za-z_]*(?:\.[0-9][0-9A-Za-z_]*)?")
+RUST_BRACES = "{}"
 
 
 class Problems:
@@ -53,8 +55,7 @@ def line_of(text, index):
     return text.count("\n", 0, index) + 1
 
 
-def rust_tokens(text):
-    index = 0
+def rust_lexemes(text, index=0):
     length = len(text)
     while index < length:
         if text.startswith("//", index):
@@ -78,17 +79,13 @@ def rust_tokens(text):
                     index += 1
             continue
         raw = RUST_RAW_STRING.match(text, index)
-        if raw and (
-            index == 0 or not (text[index - 1].isalnum() or text[index - 1] == "_")
-        ):
+        if raw:
             terminator = '"' + raw.group(1)
             end = text.find(terminator, raw.end())
             index = length if end < 0 else end + len(terminator)
             continue
         string = RUST_STRING_PREFIX.match(text, index)
-        if string and (
-            index == 0 or not (text[index - 1].isalnum() or text[index - 1] == "_")
-        ):
+        if string:
             index = string.end()
             while index < length and text[index] != '"':
                 index += 2 if text[index] == "\\" else 1
@@ -98,12 +95,24 @@ def rust_tokens(text):
         if character:
             index = character.end()
             continue
+        number = RUST_NUMBER.match(text, index)
+        if number:
+            index = number.end()
+            continue
         identifier = RUST_IDENTIFIER.match(text, index)
         if identifier:
             yield identifier.group(0), index
             index = identifier.end()
             continue
+        if text[index] in RUST_BRACES:
+            yield text[index], index
         index += 1
+
+
+def rust_tokens(text):
+    for token, index in rust_lexemes(text):
+        if token is None or token not in RUST_BRACES:
+            yield token, index
 
 
 SHELL_SEPARATORS = " \t\n;&|()`"
@@ -756,8 +765,7 @@ PATH_LOOKBEHIND = 200
 RAW_IDENTIFIER = "r#"
 USE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|::|[{}*,]")
 USE_RENAME = "_"
-GLOB_ROOTS = {"crate", "self", "super"}
-GLOB_PATHS = {"lexopt::prelude"}
+GLOB_PATHS = {"super", "lexopt::prelude"}
 STANDARD_ROOTS = {"std", "core", "alloc"}
 CRATE_MACROS = {"criterion": {"criterion_group", "criterion_main"}}
 ATTRIBUTE_NAMES = {
@@ -811,21 +819,25 @@ def library_root_problems(text):
 
 def block_end(text, opening):
     depth = 0
-    index = opening
-    while index < len(text):
-        character = text[index]
-        if character == '"':
-            index += 1
-            while index < len(text) and text[index] != '"':
-                index += 2 if text[index] == "\\" else 1
-        elif character == "{":
+    for token, index in rust_lexemes(text, opening):
+        if token == "{":
             depth += 1
-        elif character == "}":
+        elif token == "}":
             depth -= 1
             if depth == 0:
                 return index
-        index += 1
     return len(text)
+
+
+def skip_space(text, index):
+    while index < len(text) and text[index].isspace():
+        index += 1
+    return index
+
+
+def crate_names():
+    names = DEPENDENCIES | DEV_DEPENDENCIES
+    return {name.replace("-", "_") for name in names} | STANDARD_ROOTS | {"agent_crabs"}
 
 
 def skip_space_back(text, index):
@@ -849,8 +861,16 @@ def path_start(text, index):
         start = segment.start()
 
 
-def is_attribute(text, index):
+def attribute_root(text, index):
     before = skip_space_back(text, index)
+    rooted = text[max(0, before - len("::")) : before] == "::"
+    if rooted:
+        before = skip_space_back(text, before - len("::"))
+    return before, rooted
+
+
+def is_attribute(text, index):
+    before, _ = attribute_root(text, index)
     if before == 0 or text[before - 1] != "[":
         return False
     before = skip_space_back(text, before - 1)
@@ -904,15 +924,20 @@ def use_problems(text, index):
         root = path[0] if path else ""
         if rename is not None and rename != USE_RENAME:
             yield index, "use may rename an item only to _"
-        if leaf == "*" and root not in GLOB_ROOTS and "::".join(path) not in GLOB_PATHS:
+        if leaf == "*" and "::".join(path) not in GLOB_PATHS:
             yield index, "this glob import is not permitted"
+        imported = path[-2] if leaf == "self" and len(path) > 1 else leaf
+        if imported in crate_names():
+            yield index, "use may not import a whole crate"
         if leaf in MACRO_NAMES and not (
             root in STANDARD_ROOTS or leaf in CRATE_MACROS.get(root, ())
         ):
             yield index, f"{leaf} may be imported only from the standard library"
 
 
-def attribute_problems(text, token, end):
+def attribute_problems(text, token, end, rooted):
+    if rooted:
+        return [f"the attribute path ::{token} is not permitted"]
     if PATH_NAME.match(text, end):
         return [f"the attribute path {token} is not permitted"]
     if token not in ATTRIBUTE_NAMES:
@@ -950,8 +975,12 @@ def token_scope_problems(relative, text):
         if token == "use":
             yield from use_problems(text, index)
         if not markup[0] <= index < markup[1] and is_attribute(text, index):
-            for message in attribute_problems(text, token, end):
+            rooted = attribute_root(text, index)[1]
+            for message in attribute_problems(text, token, end, rooted):
                 yield index, message
+        name = RUST_IDENTIFIER.match(text, skip_space(text, end))
+        if token == "mod" and name and name.group(0) in crate_names():
+            yield index, "a module may not have the name of a crate"
         if token in BANNED_TOKENS:
             yield index, BANNED_TOKENS[token]
         if token == "slint" and index != scope_macro:
