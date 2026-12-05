@@ -395,3 +395,25 @@ fn the_list_numbers_the_security_keys() {
         "{text}"
     );
 }
+
+struct FullWriter;
+
+impl Write for FullWriter {
+    fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::StorageFull.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_export_write_removes_the_file() {
+    let path =
+        std::env::temp_dir().join(format!("agent-crabs-partial-export-{}", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let error = write_or_remove(&path, &mut FullWriter, b"text").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert!(!path.exists());
+}

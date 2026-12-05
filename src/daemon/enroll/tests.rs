@@ -368,3 +368,22 @@ fn a_key_that_always_needs_the_pin_skips_a_security_key_without_a_pin() {
         SignError::Excluded.to_string()
     );
 }
+
+#[test]
+fn a_security_key_without_a_pin_is_refused_before_a_touch() {
+    let first = soft(Config::default());
+    let old = setup(vec![first.clone()]);
+    let _old_broker = connect(&old.registry, silent());
+    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let plain = soft(Config::default());
+    let both = setup(vec![first, plain]);
+    let broker = connect(&both.registry, silent());
+    let mut strict = add_request(&key);
+    strict.user_verification = true;
+    assert_eq!(
+        both.signer.add(&strict).unwrap_err(),
+        SignError::NoVerifyingDevice.to_string()
+    );
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(count(&prompt_kinds(&broker), "Touch"), 0);
+}

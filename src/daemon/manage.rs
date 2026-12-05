@@ -37,9 +37,9 @@ const LOCKED_DURING_CREATION: &str =
     "the agent was locked during the request; the key was not saved";
 const LOCKED_DURING_CHANGE: &str =
     "the agent was locked during the request; the key file was not changed";
-const NO_SUCH_SECURITY_KEY: &str = "the key does not use a security key with this name or position";
+const NO_SUCH_SECURITY_KEY: &str = "the key does not use a security key with this name or number";
 const SAME_NAMES: &str =
-    "the key uses two security keys with this name; give the position from the list command";
+    "the key uses two security keys with this name; give the number from the list command";
 const LAST_SECURITY_KEY: &str =
     "the key uses only this security key; use the delete command to remove the key";
 const DELETE_OPERATION: &str = "delete the key";
@@ -205,11 +205,19 @@ fn has_key(path: &Path, key: &LoadedKey) -> bool {
         .is_some_and(|file| PublicKey::MlDsa44Ed25519(file.public_key().clone()) == key.public_key)
 }
 
-fn remove_synced(path: &Path) -> io::Result<bool> {
+fn remove_synced(path: &Path) -> Result<bool, String> {
     match fs::remove_file(path) {
-        Ok(()) => sync_parent(path).map(|()| true),
+        Ok(()) => sync_parent(path).map(|()| true).map_err(|error| {
+            format!(
+                "removed the file {}, but its directory cannot be written: {error}",
+                path.display()
+            )
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+        Err(error) => Err(format!(
+            "the file {} cannot be removed: {error}",
+            path.display()
+        )),
     }
 }
 
@@ -440,7 +448,7 @@ impl Management {
             .current()
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
-        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
+        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
         let added = caller.signer.add(&AddRequest {
             key: Arc::clone(&key),
@@ -456,7 +464,7 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
-        self.refuse_changed(&mut store, caller.keys, &key, &original, &id)?;
+        self.refuse_changed(&mut store, caller.keys, &key, &original, Some(&id))?;
         let mut notes = vec![if key.source == KeySource::Declared {
             format!("the new key file uses the security key {}", added.label)
         } else {
@@ -478,12 +486,12 @@ impl Management {
         keys: &RwLock<KeyStore>,
         key: &LoadedKey,
         original: &KeyFile,
-        id: &[u8; SALT_SECRET_ID_LENGTH],
+        id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
     ) -> Result<(), String> {
         if unchanged(key, original) {
             return Ok(());
         }
-        self.reload(store, keys, Some(id));
+        self.reload(store, keys, id);
         Err(KEY_CHANGED.into())
     }
 
@@ -529,7 +537,7 @@ impl Management {
             .current()
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         let id = secret.id();
-        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, &id)?;
+        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
         caller.signer.prove(ProveRequest {
             key: Arc::clone(&key),
@@ -546,7 +554,7 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
-        self.refuse_changed(&mut store, caller.keys, &key, &original, &id)?;
+        self.refuse_changed(&mut store, caller.keys, &key, &original, Some(&id))?;
         let mut notes = vec![if key.source == KeySource::Declared {
             format!("the new key file does not use the security key {label}")
         } else {
@@ -569,6 +577,8 @@ impl Management {
 
     pub fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
         let (key, original) = find_encrypted(caller.keys, fingerprint)?;
+        let id = self.salt.current().map(|secret| secret.id());
+        self.refuse_changed(&mut self.store(), caller.keys, &key, &original, id.as_ref())?;
         if key.source == KeySource::Declared && self.removable(&key).is_empty() {
             return Err(DECLARED_DELETE.into());
         }
@@ -579,7 +589,7 @@ impl Management {
                 .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
             caller.signer.prove(ProveRequest {
                 key: Arc::clone(&key),
-                file: original,
+                file: original.clone(),
                 operation: DELETE_OPERATION.into(),
                 salt_secret: secret,
                 peer: caller.peer,
@@ -590,6 +600,8 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
+        let id = self.salt.current().map(|secret| secret.id());
+        self.refuse_changed(&mut store, caller.keys, &key, &original, id.as_ref())?;
         let paths = self.removable(&key);
         if key.source == KeySource::Declared && paths.is_empty() {
             return Err(DECLARED_DELETE.into());
@@ -600,19 +612,16 @@ impl Management {
             match remove_synced(path) {
                 Ok(true) => notes.push(format!("removed the file {}", path.display())),
                 Ok(false) => {}
-                Err(error) => failures.push(format!(
-                    "the file {} cannot be removed: {error}",
-                    path.display()
-                )),
+                Err(failure) => failures.push(failure),
             }
         }
-        let id = self.salt.current().map(|secret| secret.id());
         self.reload(&mut store, caller.keys, id.as_ref());
         caller
             .signer
             .forget(Forget::Key(key.public_key.fingerprint()));
         if !failures.is_empty() {
-            return Err(failures.join("; "));
+            notes.extend(failures);
+            return Err(notes.join("; "));
         }
         if key.source == KeySource::Declared {
             notes.push(DECLARED_DELETE.into());
@@ -624,17 +633,15 @@ impl Management {
     }
 
     fn removable(&self, key: &LoadedKey) -> Vec<PathBuf> {
-        let name = keys::key_file_name(&key.public_key.fingerprint());
         let state_file = if key.source == KeySource::State {
-            Some(key.path.clone())
+            Some(key.path.clone()).filter(|path| path.symlink_metadata().is_ok())
         } else {
-            let copy = self.state.join(KEYS_DIRECTORY).join(&name);
-            has_key(&copy, key).then_some(copy)
+            let name = keys::key_file_name(&key.public_key.fingerprint());
+            Some(self.state.join(KEYS_DIRECTORY).join(name)).filter(|path| has_key(path, key))
         };
         state_file
             .into_iter()
-            .chain([self.state.join(EXPORTS_DIRECTORY).join(name)])
-            .filter(|path| path.symlink_metadata().is_ok())
+            .chain(Some(self.export_path(key)).filter(|path| has_key(path, key)))
             .collect()
     }
 

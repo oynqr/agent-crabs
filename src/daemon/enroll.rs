@@ -444,11 +444,12 @@ struct Addition {
 }
 
 impl Addition {
-    fn new_devices(&self, file: &KeyFile) -> Vec<Candidate> {
+    fn new_devices(&self, file: &KeyFile) -> (Vec<Candidate>, bool) {
         let interaction: &Interaction = &self.job;
         let deadline = interaction.soon(interaction.config.probe_timeout);
         let ids = probe_ids(file);
-        interaction
+        let mut holder_found = false;
+        let candidates = interaction
             .source
             .open(deadline)
             .into_iter()
@@ -466,7 +467,10 @@ impl Addition {
                     &mut NoObserver,
                 ) {
                     Ok(None) => Some(candidate),
-                    Ok(Some(_)) => None,
+                    Ok(Some(_)) => {
+                        holder_found = true;
+                        None
+                    }
                     Err(error) => {
                         log::info(format_args!(
                             "the security key {} was not searched: {error}",
@@ -476,7 +480,23 @@ impl Addition {
                     }
                 }
             })
-            .collect()
+            .collect();
+        (candidates, holder_found)
+    }
+
+    fn usable_new_devices(
+        &self,
+        file: &KeyFile,
+        user_verification: bool,
+    ) -> Result<(Vec<Candidate>, bool, bool), SignError> {
+        let (candidates, holder_found) = self.new_devices(file);
+        if candidates.is_empty() {
+            return Err(SignError::NoNewDevice);
+        }
+        let (candidates, unverified): (Vec<Candidate>, Vec<Candidate>) = candidates
+            .into_iter()
+            .partition(|candidate| !user_verification || can_verify_user(candidate));
+        Ok((candidates, !unverified.is_empty(), holder_found))
     }
 
     fn run(mut self) -> Result<Added, SignError> {
@@ -490,9 +510,12 @@ impl Addition {
         if file.wraps().len() >= MAXIMUM_WRAPS {
             return Err(SignError::KeyFile(KeyFileError::TooManyWraps));
         }
-        if self.new_devices(&file).is_empty() {
-            return Err(SignError::NoNewDevice);
+        let user_verification = wrap_verification(&file, self.user_verification);
+        let (candidates, _, holder_found) = self.usable_new_devices(&file, user_verification)?;
+        if candidates.is_empty() && holder_found {
+            return Err(SignError::NoVerifyingDevice);
         }
+        drop(candidates);
         self.job.set_operation(format!(
             "{ADD_OPERATION}: touch a security key that the key uses now"
         ));
@@ -501,16 +524,8 @@ impl Addition {
         drop(output);
         self.job
             .set_operation(format!("{ADD_OPERATION}: touch the new security key"));
-        let candidates = self.new_devices(&file);
-        if candidates.is_empty() {
-            return Err(SignError::NoNewDevice);
-        }
-        let user_verification = wrap_verification(&file, self.user_verification);
-        let (candidates, unverified): (Vec<Candidate>, Vec<Candidate>) = candidates
-            .into_iter()
-            .partition(|candidate| !user_verification || can_verify_user(candidate));
-        let skipped_unverified = !unverified.is_empty();
-        drop(unverified);
+        let (candidates, skipped_unverified, _) =
+            self.usable_new_devices(&file, user_verification)?;
         if candidates.is_empty() {
             return Err(SignError::NoVerifyingDevice);
         }

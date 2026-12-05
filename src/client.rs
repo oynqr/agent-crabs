@@ -568,12 +568,16 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
                 .create_new(true)
                 .mode(EXPORT_FILE_MODE)
                 .open(path)?;
-            file.write_all(text.as_bytes()).inspect_err(|_| {
-                drop(fs::remove_file(path));
-            })
+            write_or_remove(path, &mut file, text.as_bytes())
         }
         None => output.write_all(text.as_bytes()),
     }
+}
+
+fn write_or_remove(path: &Path, file: &mut impl Write, text: &[u8]) -> io::Result<()> {
+    file.write_all(text).inspect_err(|_| {
+        drop(fs::remove_file(path));
+    })
 }
 
 pub fn forget(options: &ForgetOptions) -> io::Result<()> {

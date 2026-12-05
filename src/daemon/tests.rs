@@ -1244,6 +1244,8 @@ const STATE_KEY: &str = "state.key";
 const EXPORTED_KEY: &str = "exported.key";
 const READ_ONLY_MODE: u32 = 0o400;
 const MODE_BITS: u32 = 0o777;
+const READ_ONLY_DIRECTORY_MODE: u32 = 0o500;
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 fn root_peer() -> Peer {
     Peer {
@@ -1809,10 +1811,15 @@ struct CreatingSigner {
     created: AtomicUsize,
     forgotten: Mutex<Vec<Forget>>,
     change_salt_in_proof: std::sync::atomic::AtomicBool,
+    probe_in_forget: Mutex<Option<PublicKey>>,
+    signed_wraps: Mutex<Vec<usize>>,
 }
 
 impl Signer for Arc<CreatingSigner> {
-    fn sign(&self, _request: &SignRequest<'_>) -> Option<Vec<u8>> {
+    fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>> {
+        if let StoredKey::Composite(file) = &request.key.stored {
+            self.signed_wraps.lock().unwrap().push(file.wraps().len());
+        }
         None
     }
 
@@ -1880,6 +1887,15 @@ impl Signer for Arc<CreatingSigner> {
 
     fn forget(&self, scope: Forget) -> usize {
         self.forgotten.lock().unwrap().push(scope);
+        let probe = self.probe_in_forget.lock().unwrap().take();
+        if let Some(key) = probe {
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            daemon.dispatch(&sign_message(&key, b"probe"), own_peer(), None);
+        }
         0
     }
 }
@@ -2474,7 +2490,7 @@ fn unenroll_finds_security_keys_by_position_when_names_are_the_same() {
         &unenroll_request(&enrolling.fingerprint, "Test Key"),
     )
     .unwrap_err();
-    assert!(same.contains("position"), "{same}");
+    assert!(same.contains("number"), "{same}");
     for unknown in ["3", "0", "Other"] {
         let error = management_call(
             &enrolling.daemon,
@@ -2483,7 +2499,7 @@ fn unenroll_finds_security_keys_by_position_when_names_are_the_same() {
             &unenroll_request(&enrolling.fingerprint, unknown),
         )
         .unwrap_err();
-        assert!(error.contains("name or position"), "{error}");
+        assert!(error.contains("name or number"), "{error}");
     }
     management_call(
         &enrolling.daemon,
@@ -2916,7 +2932,7 @@ fn unenroll_accepts_only_digits_as_a_number() {
         &unenroll_request(&enrolling.fingerprint, "+2"),
     )
     .unwrap_err();
-    assert!(refused.contains("name or position"), "{refused}");
+    assert!(refused.contains("name or number"), "{refused}");
     assert_eq!(read_key_file(&enrolling.path), enrolling.original);
 }
 
@@ -3016,4 +3032,121 @@ fn delete_of_a_declared_key_removes_its_copy_in_the_state() {
     .unwrap_err();
     assert!(refused.contains("configuration"), "{refused}");
     assert!(other_key.exists());
+}
+
+fn probe_in_forget(enrolling: &Enrolling) {
+    *enrolling.signer.probe_in_forget.lock().unwrap() = Some(PublicKey::MlDsa44Ed25519(
+        enrolling.original.public_key().clone(),
+    ));
+}
+
+#[test]
+fn tickets_are_forgotten_after_the_reload() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    probe_in_forget(&enrolling);
+    key_call(
+        &enrolling,
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap();
+    assert_eq!(*enrolling.signer.signed_wraps.lock().unwrap(), [1]);
+    probe_in_forget(&enrolling);
+    key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert_eq!(*enrolling.signer.signed_wraps.lock().unwrap(), [1]);
+}
+
+#[test]
+fn a_failed_removal_names_the_removed_files_and_still_reloads() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let exports = directory.subdirectory("state/exports");
+    let export = export_path(&directory, &enrolling);
+    fs::write(&export, enrolling.original.to_armored()).unwrap();
+    fs::set_permissions(
+        &exports,
+        fs::Permissions::from_mode(READ_ONLY_DIRECTORY_MODE),
+    )
+    .unwrap();
+    let refused = key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    fs::set_permissions(&exports, fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+    assert!(
+        refused.contains(&format!("removed the file {}", enrolling.path.display())),
+        "{refused}"
+    );
+    assert!(refused.contains("cannot be removed"), "{refused}");
+    assert!(!enrolling.path.exists());
+    assert!(export.exists());
+    assert_eq!(
+        *enrolling.signer.forgotten.lock().unwrap(),
+        [Forget::Key(enrolled_fingerprint(&enrolling))]
+    );
+    let list = manage::decode_list(&key_call(&enrolling, LIST_EXTENSION, &[]).unwrap()).unwrap();
+    assert_eq!(list.keys, Vec::new());
+}
+
+#[test]
+fn delete_checks_the_key_file_before_the_touch() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, false, SECOND_DEVICE);
+    write_key(
+        enrolling.path.parent().unwrap(),
+        enrolling.path.file_name().unwrap().to_str().unwrap(),
+        &key_file(&SaltSecret::from_bytes(&SALT), 1, "enrolled"),
+    );
+    let refused = key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+    assert!(enrolling.path.exists());
+    enrolling.signer.change_file.store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert_eq!(
+        fs::read_to_string(&enrolling.path).unwrap(),
+        CHANGED_KEY_TEXT
+    );
+}
+
+#[test]
+fn delete_keeps_an_exported_file_with_another_key() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    let export = export_path(&directory, &enrolling);
+    fs::write(
+        &export,
+        key_file(&SaltSecret::from_bytes(&SALT), 2, "other").to_armored(),
+    )
+    .unwrap();
+    key_call(
+        &enrolling,
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert!(!enrolling.path.exists());
+    assert!(export.exists());
 }

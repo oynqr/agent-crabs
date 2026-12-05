@@ -133,7 +133,7 @@ impl fmt::Display for SignError {
                 formatter.write_str("connect a usable security key that the key does not use yet")
             }
             Self::NoVerifyingDevice => formatter.write_str(
-                "each security key of the key asks for the PIN or the fingerprint; connect a new security key that has a PIN or a fingerprint sensor",
+                "the new security key must ask for the PIN or the fingerprint; connect a security key that has a PIN or a fingerprint sensor",
             ),
             Self::NotEncrypted => {
                 formatter.write_str("the key is not an encrypted key of the agent")
