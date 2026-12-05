@@ -553,6 +553,9 @@ impl Daemon {
         session: &Session,
     ) -> Option<Vec<u8>> {
         let generation = self.lock.generation();
+        if self.lock.is_locked() {
+            return None;
+        }
         let key = Arc::clone(self.store().find(key_blob)?);
         let purpose = SignPurpose::parse(data, key_blob);
         if let StoredKey::Sk(sk) = &key.stored

@@ -1,5 +1,6 @@
 use std::io::Read as _;
 use std::os::fd::AsFd as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -604,4 +605,54 @@ fn only_the_foreground_process_group_is_in_the_foreground() {
         Refusal::Background.to_string(),
         "the program is not in the foreground of its terminal"
     );
+}
+
+const BACKGROUND_TEST: &str = "daemon::ticket::tests::a_background_process_gets_no_ticket";
+const BACKGROUND_VARIABLE: &str = "AGENT_CRABS_TICKET_BACKGROUND";
+
+#[test]
+fn a_background_process_gets_no_ticket() {
+    if let Some(path) = std::env::var_os(BACKGROUND_VARIABLE) {
+        rustix::process::setsid().unwrap();
+        let _controlling = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let own = std::process::id();
+        assert!(ProcTerminals.terminal(own, own_pidfd().as_fd()).is_ok());
+        let mut background = Command::new(std::env::current_exe().unwrap())
+            .args([LEADER_TEST, "--exact", "--test-threads", "1"])
+            .env(LEADER_VARIABLE, "1")
+            .env_remove(BACKGROUND_VARIABLE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = background.id();
+        let pidfd = pidfd_open(
+            Pid::from_raw(i32::try_from(pid).unwrap()).unwrap(),
+            PidfdFlags::empty(),
+        )
+        .unwrap();
+        let refused = ProcTerminals.terminal(pid, pidfd.as_fd());
+        drop(background.stdin.take());
+        background.wait().unwrap();
+        assert!(matches!(refused, Err(Refusal::Background)));
+        return;
+    }
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let path = ptsname(&master, Vec::new()).unwrap().into_string().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([BACKGROUND_TEST, "--exact", "--test-threads", "1"])
+        .env(BACKGROUND_VARIABLE, path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains(CHILD_PASSED), "{stdout}");
 }

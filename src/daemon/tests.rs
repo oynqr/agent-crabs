@@ -1234,7 +1234,9 @@ fn lock_and_remove_forget_tickets() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RaceAction {
     Lock,
+    LockAndUnlock,
     Remove,
+    RemoveAll,
     Nothing,
 }
 
@@ -1247,19 +1249,26 @@ struct RacingSigner {
 impl Signer for Arc<RacingSigner> {
     fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>> {
         let daemon = self.daemon.get()?.upgrade()?;
-        let message = match self.action {
-            RaceAction::Lock => passphrase_message(LOCK, b"secret"),
+        let messages = match self.action {
+            RaceAction::Lock => vec![passphrase_message(LOCK, b"secret")],
+            RaceAction::LockAndUnlock => vec![
+                passphrase_message(LOCK, b"secret"),
+                passphrase_message(UNLOCK, b"secret"),
+            ],
             RaceAction::Remove => {
                 let mut remove = vec![REMOVE_IDENTITY];
                 remove.put_string(&request.key.public_key.to_blob());
-                remove
+                vec![remove]
             }
+            RaceAction::RemoveAll => vec![vec![REMOVE_ALL_IDENTITIES]],
             RaceAction::Nothing => return Some(FAKE_SIGNATURE.to_vec()),
         };
-        assert_eq!(
-            &daemon.dispatch(&message, own_peer(), None)[..],
-            SUCCESS_REPLY
-        );
+        for message in messages {
+            assert_eq!(
+                &daemon.dispatch(&message, own_peer(), None)[..],
+                SUCCESS_REPLY
+            );
+        }
         self.scopes.lock().unwrap().clear();
         Some(FAKE_SIGNATURE.to_vec())
     }
@@ -1295,7 +1304,9 @@ fn racing_scopes(action: RaceAction) -> Vec<Forget> {
 #[test]
 fn tickets_made_while_the_agent_locks_or_removes_the_key_are_forgotten() {
     assert_eq!(racing_scopes(RaceAction::Lock), [Forget::All]);
+    assert_eq!(racing_scopes(RaceAction::LockAndUnlock), [Forget::All]);
     let key = sk_key(TEST_APPLICATION).public_key.fingerprint();
     assert_eq!(racing_scopes(RaceAction::Remove), [Forget::Key(key)]);
+    assert_eq!(racing_scopes(RaceAction::RemoveAll), [Forget::Key(key)]);
     assert_eq!(racing_scopes(RaceAction::Nothing), []);
 }

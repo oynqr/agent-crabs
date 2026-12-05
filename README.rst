@@ -72,17 +72,21 @@ Commands
   that needs a confirmation. Each use of a ticket shows a notification. The
   agent keeps the decrypted key of a ticket in the kernel keyring of the
   daemon. When you lock the agent or remove the keys, the agent removes all
-  tickets. Each program that you start in that terminal can use the ticket.
-  Only a program in the foreground of the terminal can use a ticket. A ticket
-  is for all purposes that the ticket options permit, not only for the purpose
-  of the first request.
+  tickets. Each program that you start in the foreground of that terminal can
+  use the ticket. The agent refuses programs in the background, for example a
+  program that you start with ``&``. This stops background programs that send
+  requests by accident. It does not stop a program that wants to get the
+  ticket, because such a program can move to the foreground. A ticket is for
+  all purposes that the ticket options permit, not only for the purpose of the
+  first request.
 
   If a program in that terminal sends the agent socket to a different
   computer, for example ``ssh -R <path>:$SSH_AUTH_SOCK``, the agent cannot see
-  this. Then the other computer can use the ticket while the program runs. Do
-  not send the agent socket from a terminal that has a ticket. Use
-  ``--ticket-purpose userauth:<host key fingerprint>`` to limit the tickets to
-  known hosts.
+  this. Then the other computer can use the ticket while the program runs,
+  also for signatures with ``ssh-keygen -Y sign``. Do not send the agent
+  socket from a terminal that has a ticket. Use ``--ticket-purpose
+  userauth:<host key fingerprint>`` to limit the tickets to known hosts and to
+  user authentication.
 
 ``agent-crabs prompt``
   Show the requests of the agent to the user. Usually, a systemd user service
