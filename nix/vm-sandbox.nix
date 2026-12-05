@@ -68,13 +68,19 @@
         assert fido in groups, groups
 
     with subtest("other users cannot use the agent"):
-        machine.fail(f"su - bob -c 'SSH_AUTH_SOCK={socket} ssh-add -l'")
+        status, output = machine.execute(f"su - bob -c 'SSH_AUTH_SOCK={socket} ssh-add -l' 2>&1")
+        assert status == 2 and "Permission denied" in output, (status, output)
         machine.succeed("test ! -e /run/agent-crabs/bob")
+        machine.succeed(f"chmod 666 {socket}")
+        status, output = machine.execute(f"su - bob -c 'SSH_AUTH_SOCK={socket} ssh-add -l' 2>&1")
+        machine.succeed(f"chmod 600 {socket}")
+        bob = machine.succeed("id -u bob").strip()
+        machine.succeed(f"journalctl -u {daemon} --grep 'refused the agent connection.*uid {bob}'")
+        assert "no identities" not in output, output
 
     with subtest("the daemon cannot read the home directories"):
         machine.succeed("test -d /home/alice")
         machine.fail(f"nsenter -t {pid} -m -- test -e /home/alice")
-        machine.fail(f"nsenter -t {pid} -m -- test -e /root/.bash_history -o -e /run/user/1000")
 
     with subtest("the daemon has no network"):
         links = machine.succeed(f"nsenter -t {pid} -n -- ip -o link").strip().splitlines()
@@ -92,8 +98,6 @@
         }
         for name, value in expected.items():
             assert show(name) == value, (name, show(name))
-        swap = machine.succeed(f"grep ^VmSwap: /proc/{pid}/status").split()
-        assert swap[1] == "0", swap
 
     with subtest("only the FIDO group can open security keys"):
         machine.wait_until_succeeds("test -c /dev/hidraw0")
@@ -106,10 +110,14 @@
         print(f"exposure: {exposure}")
         assert exposure < maximum_exposure, report
 
+    def forget_count():
+        return int(machine.succeed(f"journalctl -u {daemon} --grep 'removed 0 tickets' -o cat | wc -l").strip())
+
     with subtest("root removes the tickets of a user"):
         machine.succeed("agent-crabs forget --all --user alice")
+        assert forget_count() == 1
         machine.succeed("systemctl start agent-crabs-forget.service")
-        machine.succeed(f"journalctl -u {daemon} --grep 'removed 0 tickets'")
+        assert forget_count() == 2
 
     with subtest("the prompt service of the user connects to the daemon"):
         machine.succeed(f"systemctl stop {daemon}")

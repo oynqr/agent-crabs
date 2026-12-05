@@ -24,6 +24,14 @@ pub enum SaltSource {
 }
 
 fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
+    read_secret_as(path, false)
+}
+
+fn read_declared_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
+    read_secret_as(path, true)
+}
+
+fn read_secret_as(path: &Path, text_permitted: bool) -> io::Result<Option<SaltSecret>> {
     match require_regular_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -35,6 +43,9 @@ fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
         Err(error) => return Err(error),
     };
     let metadata = file.metadata()?;
+    if text_permitted && metadata.is_file() && metadata.len() != SECRET_LENGTH as u64 {
+        return read_text_secret(path, &mut file);
+    }
     if !metadata.is_file() || metadata.len() != SECRET_LENGTH as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -55,13 +66,42 @@ fn read_secret(path: &Path) -> io::Result<Option<SaltSecret>> {
     Ok(Some(SaltSecret::from_bytes(&bytes)))
 }
 
+fn read_text_secret(path: &Path, file: &mut File) -> io::Result<Option<SaltSecret>> {
+    let mut text = Zeroizing::new([0; SALT_TEXT_CAPACITY]);
+    let mut length = 0;
+    loop {
+        let Some(free) = text.get_mut(length..).filter(|free| !free.is_empty()) else {
+            return Err(not_export_text(path));
+        };
+        match file.read(free)? {
+            0 => break,
+            read => length += read,
+        }
+    }
+    std::str::from_utf8(&text[..length])
+        .ok()
+        .and_then(from_text)
+        .map(Some)
+        .ok_or_else(|| not_export_text(path))
+}
+
+fn not_export_text(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "the salt secret {} must be the text that agent-crabs salt-secret export writes",
+            path.display()
+        ),
+    )
+}
+
 pub fn open(
     credentials: Option<&Path>,
     state: &Path,
     may_generate: bool,
 ) -> io::Result<Option<(SaltSecret, SaltSource)>> {
     if let Some(credentials) = credentials
-        && let Some(secret) = read_secret(&credentials.join(SALT_SECRET_NAME))?
+        && let Some(secret) = read_declared_secret(&credentials.join(SALT_SECRET_NAME))?
     {
         return Ok(Some((secret, SaltSource::Declared)));
     }

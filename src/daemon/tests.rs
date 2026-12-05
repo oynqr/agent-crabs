@@ -3555,3 +3555,29 @@ fn certify_and_uncertify_check_the_key_file() {
     assert!(refused.contains("changed"), "{refused}");
     assert!(certificate_file.exists());
 }
+
+#[test]
+fn a_declared_salt_secret_can_be_the_export_text() {
+    let directory = Directory::new();
+    let state = directory.subdirectory("state");
+    let credentials = directory.subdirectory("credentials");
+    let text = salt::to_text(&SaltSecret::from_bytes(&SALT));
+    for written in [format!("{}\n", text.as_str()), text.as_str().to_owned()] {
+        fs::write(credentials.join(SALT_SECRET_NAME), written).unwrap();
+        let (declared, source) = salt::load(Some(&credentials), &state, true).unwrap();
+        assert_eq!(source, SaltSource::Declared);
+        assert_eq!(declared.as_bytes(), &SALT);
+    }
+    for bad in [
+        "not base64\n".to_owned(),
+        "A".repeat(200),
+        format!("{}AAAA\n", text.as_str()),
+    ] {
+        fs::write(credentials.join(SALT_SECRET_NAME), &bad).unwrap();
+        let error = salt::load(Some(&credentials), &state, true).unwrap_err();
+        assert!(error.to_string().contains("salt-secret export"), "{error}");
+    }
+    fs::write(state.join(SALT_SECRET_NAME), format!("{}\n", text.as_str())).unwrap();
+    fs::remove_file(credentials.join(SALT_SECRET_NAME)).unwrap();
+    assert!(salt::load(Some(&credentials), &state, true).is_err());
+}

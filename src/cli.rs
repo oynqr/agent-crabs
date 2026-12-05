@@ -265,7 +265,7 @@ fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, le
             }
             Long("socket" | "user") => {
                 return Err(lexopt::Error::Custom(
-                    "give --socket or --user, not both".into(),
+                    "give one --socket option or one --user option".into(),
                 ));
             }
             Long("all") => options.all = true,

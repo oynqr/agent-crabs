@@ -7,6 +7,11 @@
 let
   inherit (pkgs) lib;
 
+  utils = import "${pkgs.path}/nixos/lib/utils.nix" {
+    inherit lib pkgs;
+    config = { };
+  };
+
   keyFile = pkgs.writeText "declared-key" "encrypted key";
   certificateFile = pkgs.writeText "declared-certificate" "certificate";
   skKeyFile = pkgs.writeText "declared-sk-key" "sk key";
@@ -115,10 +120,15 @@ let
       ok = !lib.any (lib.hasPrefix "constraints:") (bobService.serviceConfig.LoadCredential or [ ]);
     }
     {
-      description = "only bob waits for security keys with netlink";
-      ok =
-        !lib.elem "AF_NETLINK" aliceService.serviceConfig.RestrictAddressFamilies
-        && lib.elem "AF_NETLINK" bobService.serviceConfig.RestrictAddressFamilies;
+      description = "the daemons have no netlink";
+      ok = lib.all (service: service.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]) [
+        aliceService
+        bobService
+      ];
+    }
+    {
+      description = "a failed start does not stop the sockets";
+      ok = aliceService.startLimitIntervalSec == 0 && !(aliceService.serviceConfig ? Restart);
     }
     {
       description = "the forget service runs before sleep";
@@ -139,6 +149,17 @@ let
       users.users.a-very-long-user-name.isNormalUser = true;
       services.agent-crabs.users.a-very-long-user-name = { };
     } "at most 19 characters")
+    (expectFailure "a user name with a dot is refused" {
+      users.users."a.b".isNormalUser = true;
+      services.agent-crabs.users."a.b" = { };
+    } "only a-z")
+    (expectFailure "a user named forget is refused" {
+      users.users.forget.isNormalUser = true;
+      services.agent-crabs.users.forget = { };
+    } "cannot use this user")
+    (expectFailure "yubikey-agent is refused" {
+      services.yubikey-agent.enable = true;
+    } "replaces yubikey-agent")
     (expectFailure "tickets need a program" {
       services.agent-crabs.users.alice.ticketMinutes = 5;
     } "tickets need at least one program")
@@ -229,8 +250,9 @@ pkgs.runCommand "agent-crabs-module-evaluation"
     expect "$aliceServicePath" "RestrictAddressFamilies=AF_UNIX"
     expect "$aliceServicePath" "Sockets=agent-crabs-agent-alice.socket"
     expect "$aliceServicePath" "Sockets=agent-crabs-prompt-alice.socket"
-    expect "$aliceServicePath" ${lib.escapeShellArg "ExecStart=${lib.getExe package} ${
-      lib.escapeShellArgs [
+    expect "$aliceServicePath" ${lib.escapeShellArg "ExecStart=${
+      utils.escapeSystemdExecArgs [
+        (lib.getExe package)
         "daemon"
         "--touch-timeout"
         "30"
@@ -245,7 +267,11 @@ pkgs.runCommand "agent-crabs-module-evaluation"
       ]
     }"}
     expect "$bobServicePath" "RestrictAddressFamilies=AF_UNIX"
-    expect "$bobServicePath" "RestrictAddressFamilies=AF_NETLINK"
+    if grep -q AF_NETLINK "$bobServicePath"; then
+      echo "the daemon of bob has netlink" >&2
+      exit 1
+    fi
+    expect "$aliceServicePath" "StartLimitIntervalSec=0"
     expect "$promptServicePath" "ConditionPathExists=/run/agent-crabs/%u/prompt.sock"
     printf '%s' "$expectedConstraints" | cmp - "$constraintsPath"
     grep -q 'GROUP="agent-crabs-fido"' "$udevRules"

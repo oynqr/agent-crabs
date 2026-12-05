@@ -66,7 +66,7 @@ Options of ``services.agent-crabs.users.<user>``:
 
 ``keys``
   The declared post-quantum keys. ``file`` is an encrypted key file that
-  ``agent-crabs export`` writes. ``certificate`` is an optional OpenSSH user
+  ``agent-crabs export`` shows. ``certificate`` is an optional OpenSSH user
   certificate of the key.
 
 ``skKeys``
@@ -79,9 +79,10 @@ Options of ``services.agent-crabs.users.<user>``:
   The file must not be in the Nix store.
 
 ``saltSecretCredential``
-  A file with the salt secret that ``systemd-creds encrypt`` encrypted. Give
-  ``saltSecretFile`` or ``saltSecretCredential``, not both. Without the two
-  options, the daemon keeps the salt secret in its state directory.
+  A file with the salt secret that ``systemd-creds encrypt
+  --name=salt-secret`` encrypted. Give ``saltSecretFile`` or
+  ``saltSecretCredential``, not both. Without the two options, the daemon
+  keeps the salt secret in its state directory.
 
 ``constraints``
   The constraints of the keys (see `Constraints of keys`_). ``key`` is the
@@ -102,6 +103,11 @@ Options of ``services.agent-crabs.users.<user>``:
 ``touchTimeoutSeconds``, ``deviceWaitSeconds`` and ``logLevel``
   The options ``--touch-timeout``, ``--device-wait`` and ``--log-level`` of
   the daemon command.
+
+systemd gives the files of these options to the daemon. Each file must exist
+and must be smaller than 1 MiB. If systemd cannot read a file, the daemon does
+not start, and the agent refuses all requests. Make sure that the files exist
+before the first request, for example the files of a secret manager.
 
 Before the computer goes to sleep, the module removes all tickets.
 

@@ -3,6 +3,7 @@ flake:
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -10,7 +11,6 @@ let
     concatMap
     concatStringsSep
     escapeShellArg
-    escapeShellArgs
     imap0
     mapAttrs'
     mapAttrsToList
@@ -57,7 +57,7 @@ let
         description = "Ask the user before each use of the key.";
       };
       destinations = mkOption {
-        type = types.listOf types.str;
+        type = types.listOf (types.strMatching "[^[:space:]]+");
         default = [ ];
         example = [
           "host.example"
@@ -92,7 +92,8 @@ let
         type = types.nullOr types.str;
         default = null;
         description = ''
-          The path of a file with the salt secret. The file must not be in the
+          The path of a file with the salt secret: the text that
+          agent-crabs salt-secret export writes. The file must not be in the
           Nix store. Without this option and without saltSecretCredential,
           the agent keeps the salt secret in its state directory.
         '';
@@ -101,8 +102,9 @@ let
         type = types.nullOr types.str;
         default = null;
         description = ''
-          The path of a file with the salt secret that systemd-creds encrypt
-          encrypted. The file must not be in the Nix store.
+          The path of a file with the salt secret that
+          systemd-creds encrypt --name=salt-secret encrypted. The file must
+          not be in the Nix store.
         '';
       };
       constraints = mkOption {
@@ -125,13 +127,13 @@ let
         '';
       };
       ticketPrograms = mkOption {
-        type = types.listOf types.str;
+        type = types.listOf (types.strMatching "/.+");
         default = [ ];
         example = lib.literalExpression ''[ "''${pkgs.openssh}/bin/ssh" ]'';
         description = "Give tickets only to the connections of these programs.";
       };
       ticketPurposes = mkOption {
-        type = types.listOf types.str;
+        type = types.listOf (types.strMatching "(userauth|sshsig)(:.+)?");
         default = [ ];
         description = "Give tickets only for these purposes. The default is userauth and sshsig.";
       };
@@ -246,6 +248,7 @@ let
 
   daemonUnit = name: user: {
     description = "agent-crabs SSH agent of ${name}";
+    startLimitIntervalSec = 0;
     requires = [
       "${agentSocket name}.socket"
       "${promptSocket name}.socket"
@@ -255,12 +258,11 @@ let
       "${promptSocket name}.socket"
     ];
     serviceConfig = {
-      ExecStart = "${lib.getExe cfg.package} ${escapeShellArgs (daemonArguments user)}";
+      ExecStart = utils.escapeSystemdExecArgs ([ (lib.getExe cfg.package) ] ++ daemonArguments user);
       Sockets = [
         "${agentSocket name}.socket"
         "${promptSocket name}.socket"
       ];
-      Restart = "on-failure";
       DynamicUser = true;
       User = daemonService name;
       SupplementaryGroups = [ fidoGroup ];
@@ -289,7 +291,7 @@ let
       DeviceAllow = [ "char-hidraw rw" ];
       MemoryDenyWriteExecute = true;
       LockPersonality = true;
-      RestrictAddressFamilies = [ "AF_UNIX" ] ++ optional (user.deviceWaitSeconds > 0) "AF_NETLINK";
+      RestrictAddressFamilies = [ "AF_UNIX" ];
       RestrictNamespaces = true;
       RestrictRealtime = true;
       RestrictSUIDSGID = true;
@@ -317,6 +319,8 @@ let
   );
 
   forbiddenAgent = path: lib.attrByPath path false config;
+
+  forgetName = "forget";
 
   udevRules = pkgs.writeTextDir "lib/udev/rules.d/72-agent-crabs.rules" (
     ''
@@ -372,6 +376,15 @@ in
         message = "agent-crabs replaces the SSH agent of gcr; set services.gnome.gcr-ssh-agent.enable = false.";
       }
       {
+        assertion =
+          !(forbiddenAgent [
+            "services"
+            "yubikey-agent"
+            "enable"
+          ]);
+        message = "agent-crabs replaces yubikey-agent; set services.yubikey-agent.enable = false.";
+      }
+      {
         assertion = !config.programs.gnupg.agent.enableSSHSupport;
         message = "agent-crabs replaces the SSH agent of GnuPG; set programs.gnupg.agent.enableSSHSupport = false.";
       }
@@ -384,8 +397,12 @@ in
       {
         assertion =
           builtins.stringLength name <= maximumUserNameLength
-          && builtins.match "[a-z_][a-z0-9_.-]*" name != null;
-        message = "services.agent-crabs.users.${name}: the user name must have at most ${toString maximumUserNameLength} characters, and only a-z, 0-9, _, . and -.";
+          && builtins.match "[a-z_][a-z0-9_-]*" name != null;
+        message = "services.agent-crabs.users.${name}: the user name must have at most ${toString maximumUserNameLength} characters, and only a-z, 0-9, _ and -.";
+      }
+      {
+        assertion = name != forgetName;
+        message = "services.agent-crabs.users.${name}: the service agent-crabs-${forgetName} has this name; agent-crabs cannot use this user.";
       }
       {
         assertion = cfg.users.${name}.ticketMinutes == 0 || cfg.users.${name}.ticketPrograms != [ ];
@@ -430,7 +447,7 @@ in
       services = lib.mkMerge [
         (mapAttrs' (name: user: nameValuePair (daemonService name) (daemonUnit name user)) cfg.users)
         (mkIf (cfg.users != { }) {
-          agent-crabs-forget = {
+          "agent-crabs-${forgetName}" = {
             description = "Remove the tickets of agent-crabs before the system sleeps";
             before = [ "sleep.target" ];
             wantedBy = [ "sleep.target" ];
