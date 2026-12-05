@@ -103,7 +103,7 @@ fn read_private_key(
                 key_handle,
             })
         }
-        PublicKey::Ed25519(_) => Err(UNSUPPORTED),
+        PublicKey::Ed25519(_) | PublicKey::Certificate(_) => Err(UNSUPPORTED),
     }
 }
 

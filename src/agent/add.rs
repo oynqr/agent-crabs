@@ -1,6 +1,8 @@
 use super::destination::RESTRICT_DESTINATION_EXTENSION;
 use crate::composite;
-use crate::key::{ED25519_PUBLIC_KEY_LENGTH, SK_ED25519_ALGORITHM};
+use crate::key::{
+    ED25519_PUBLIC_KEY_LENGTH, SK_ED25519_ALGORITHM, SK_ED25519_CERTIFICATE_ALGORITHM,
+};
 use crate::wire::{FormatError, Reader, Result};
 
 pub const CONSTRAIN_LIFETIME: u8 = 1;
@@ -23,6 +25,7 @@ const UNKNOWN_EXTENSION: FormatError =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddedKey<'a> {
     SkEd25519 {
+        certificate: Option<&'a [u8]>,
         key: &'a [u8; ED25519_PUBLIC_KEY_LENGTH],
         application: &'a str,
         flags: u8,
@@ -84,6 +87,24 @@ impl<'a> Constraints<'a> {
     }
 }
 
+fn read_sk<'a>(reader: &mut Reader<'a>, certificate: Option<&'a [u8]>) -> Result<AddedKey<'a>> {
+    let key = reader.fixed_string()?;
+    let application = reader.str()?;
+    let flags = reader.u8()?;
+    let key_handle = reader.string()?;
+    if key_handle.len() > MAXIMUM_KEY_HANDLE_LENGTH {
+        return Err(KEY_HANDLE_TOO_LONG);
+    }
+    reader.string()?;
+    Ok(AddedKey::SkEd25519 {
+        certificate,
+        key,
+        application,
+        flags,
+        key_handle,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddIdentity<'a> {
     pub key: AddedKey<'a>,
@@ -95,21 +116,10 @@ impl<'a> AddIdentity<'a> {
     pub fn parse(reader: &mut Reader<'a>) -> Result<Self> {
         let algorithm = reader.str()?;
         let key = match algorithm {
-            SK_ED25519_ALGORITHM => {
-                let key = reader.fixed_string()?;
-                let application = reader.str()?;
-                let flags = reader.u8()?;
-                let key_handle = reader.string()?;
-                if key_handle.len() > MAXIMUM_KEY_HANDLE_LENGTH {
-                    return Err(KEY_HANDLE_TOO_LONG);
-                }
-                reader.string()?;
-                AddedKey::SkEd25519 {
-                    key,
-                    application,
-                    flags,
-                    key_handle,
-                }
+            SK_ED25519_ALGORITHM => read_sk(reader, None)?,
+            SK_ED25519_CERTIFICATE_ALGORITHM => {
+                let certificate = reader.string()?;
+                read_sk(reader, Some(certificate))?
             }
             composite::ALGORITHM => {
                 return Ok(Self {

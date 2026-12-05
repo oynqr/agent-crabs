@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 use crate::composite::{self, CompositePublicKey};
 use crate::key::{
     ED25519_ALGORITHM, ED25519_PUBLIC_KEY_LENGTH, Fingerprint, PublicKey, SK_ED25519_ALGORITHM,
-    SignatureError,
+    SK_ED25519_CERTIFICATE_ALGORITHM, SignatureError,
 };
 use crate::pattern;
 use crate::wire::{self, FormatError, Reader, Result};
@@ -25,6 +25,7 @@ pub const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
 pub const MINIMUM_RSA_BITS: usize = 1024;
 pub const MAXIMUM_RSA_BITS: usize = 16384;
 pub const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
+pub const SK_ECDSA_P256_CERTIFICATE_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com";
 pub const USER_CERTIFICATE: u32 = 1;
 pub const HOST_CERTIFICATE: u32 = 2;
 pub const MAXIMUM_PRINCIPALS: usize = 256;
@@ -54,6 +55,8 @@ const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type 
 const TOO_MANY_PRINCIPALS: FormatError = FormatError("the certificate has too many principals");
 const BAD_PRINCIPAL: FormatError = FormatError("a certificate principal is not valid");
 const BAD_KEY_ID: FormatError = FormatError("the certificate key identifier is not valid");
+const NOT_USER_CERTIFICATE: FormatError =
+    FormatError("the key is not a user certificate of a supported key type");
 const BAD_CERTIFICATE_SIGNATURE: FormatError =
     FormatError("the certificate signature is not valid");
 
@@ -73,6 +76,7 @@ enum Plain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Host,
+    User,
     Authority,
 }
 
@@ -185,7 +189,7 @@ fn read_curve<K>(
 
 fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Plain> {
     match algorithm {
-        SK_ED25519_ALGORITHM if role == Role::Authority => {
+        SK_ED25519_ALGORITHM if role != Role::Host => {
             let key: [u8; ED25519_PUBLIC_KEY_LENGTH] = *reader.fixed_string()?;
             Ok(Plain::Ssh(PublicKey::SkEd25519 {
                 key,
@@ -233,10 +237,12 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
 }
 
 pub fn certificate_base(algorithm: &str) -> Option<&str> {
-    if algorithm == COMPOSITE_CERTIFICATE_ALGORITHM {
-        return Some(composite::ALGORITHM);
+    match algorithm {
+        COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
+        SK_ED25519_CERTIFICATE_ALGORITHM => Some(SK_ED25519_ALGORITHM),
+        SK_ECDSA_P256_CERTIFICATE_ALGORITHM => Some(SK_ECDSA_P256_ALGORITHM),
+        _ => algorithm.strip_suffix(CERTIFICATE_SUFFIX),
     }
-    algorithm.strip_suffix(CERTIFICATE_SUFFIX)
 }
 
 fn fixed_number<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
@@ -396,12 +402,26 @@ impl Plain {
     }
 }
 
+pub fn parse_user_certificate(blob: &[u8]) -> Result<(PublicKey, Certificate)> {
+    let parsed = HostKey::parse_as(blob, Role::User)?;
+    match (parsed.key, parsed.certificate) {
+        (Plain::Ssh(key), Some(certificate)) if certificate.kind == USER_CERTIFICATE => {
+            Ok((key, certificate))
+        }
+        _ => Err(NOT_USER_CERTIFICATE),
+    }
+}
+
 impl HostKey {
     pub fn parse(blob: &[u8]) -> Result<Self> {
+        Self::parse_as(blob, Role::Host)
+    }
+
+    fn parse_as(blob: &[u8], role: Role) -> Result<Self> {
         let mut reader = Reader::new(blob);
         let algorithm = reader.str()?;
         let Some(base) = certificate_base(algorithm) else {
-            let key = read_plain(algorithm, &mut reader, Role::Host)?;
+            let key = read_plain(algorithm, &mut reader, role)?;
             reader.finish()?;
             return Ok(Self {
                 blob: blob.into(),
@@ -412,7 +432,7 @@ impl HostKey {
         };
         reader.string()?;
         let fields_start = consumed(blob, &reader);
-        let key = read_plain(base, &mut reader, Role::Host)?;
+        let key = read_plain(base, &mut reader, role)?;
         let fingerprint = plain_digest(base, &blob[fields_start..consumed(blob, &reader)]);
         read_u64(&mut reader)?;
         let certificate_type = reader.u32()?;

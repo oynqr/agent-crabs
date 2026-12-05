@@ -38,7 +38,7 @@ use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
 use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
-use crate::key::{Fingerprint, PublicKey};
+use crate::key::{Fingerprint, PublicKey, UserCertificate};
 use crate::manage::{
     self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
     LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
@@ -659,6 +659,7 @@ impl Daemon {
             false
         };
         let AddedKey::SkEd25519 {
+            certificate,
             key,
             application,
             flags,
@@ -691,9 +692,17 @@ impl Daemon {
             },
             None => None,
         };
-        let public_key = PublicKey::SkEd25519 {
+        let plain = PublicKey::SkEd25519 {
             key: *key,
             application: application.into(),
+        };
+        let public_key = match certificate.map(UserCertificate::parse) {
+            None => plain,
+            Some(Ok(certificate)) if *certificate.key() == plain => {
+                PublicKey::Certificate(Arc::new(certificate))
+            }
+            Some(Ok(_)) => return refuse("the certificate is not for this key"),
+            Some(Err(error)) => return refuse(&error.to_string()),
         };
         let fingerprint = public_key.fingerprint();
         let loaded = LoadedKey {

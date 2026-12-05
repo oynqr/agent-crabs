@@ -253,7 +253,10 @@ Use with ssh-add
 ``ssh-add <file>``
   Add a key for a security key (``sk-ssh-ed25519``) from an OpenSSH file. The
   agent keeps the key until the daemon stops. The agent does not add other
-  keys. It does not add a post-quantum key that is not encrypted.
+  keys. It does not add a post-quantum key that is not encrypted. If a user
+  certificate for the key is in the file ``<file>-cert.pub``, ``ssh-add`` also
+  adds the certificate. The agent shows the certificate as one more key and
+  signs with the same security key.
 
 ``ssh-add -t <seconds> <file>``
   Add a key for a security key for this number of seconds.

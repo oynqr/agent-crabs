@@ -5,9 +5,9 @@ use crate::agent::add::CONSTRAIN_EXTENSION;
 use crate::daemon::session::Session;
 use crate::hostkey::{HOST_CERTIFICATE, USER_CERTIFICATE};
 use crate::key::{ED25519_ALGORITHM, PublicKey, signature_blob};
+use crate::wire;
 use crate::wire::Writer as _;
 
-pub const ED25519_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
 pub const ALWAYS_VALID: (u64, u64) = (0, u64::MAX);
 pub const NOW: u64 = 1_800_000_000;
 pub const SESSION_A: &[u8] = &[0xa1; 32];
@@ -51,11 +51,26 @@ impl Default for CertificateFields<'_> {
     }
 }
 
+impl Host {
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey::Ed25519(self.signing.verifying_key().to_bytes())
+    }
+}
+
 pub fn certificate(host: &Host, authority: &Host, fields: &CertificateFields<'_>) -> Vec<u8> {
+    certificate_for(&host.public_key(), authority, fields)
+}
+
+pub fn certificate_for(
+    key: &PublicKey,
+    authority: &Host,
+    fields: &CertificateFields<'_>,
+) -> Vec<u8> {
+    let plain = key.to_blob();
     let mut certificate = Vec::new();
-    certificate.put_str(ED25519_CERTIFICATE_ALGORITHM);
+    certificate.put_str(key.certificate_algorithm());
     certificate.put_string(&NONCE);
-    certificate.put_string(host.signing.verifying_key().as_bytes());
+    certificate.extend_from_slice(&plain[wire::string_length(key.algorithm().len())..]);
     certificate.put_bytes(&SERIAL.to_be_bytes());
     certificate.put_u32(if fields.host {
         HOST_CERTIFICATE

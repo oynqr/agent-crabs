@@ -3234,3 +3234,83 @@ fn destination_constrained_keys_are_listed_and_used_only_for_their_hosts() {
     );
     assert_eq!(signer.purposes.lock().unwrap().len(), 1);
 }
+
+fn sk_certificate_message(
+    certificate: &[u8],
+    key: &PublicKey,
+    comment: &str,
+    constraints: &[u8],
+) -> Vec<u8> {
+    let PublicKey::SkEd25519 { key, application } = key else {
+        panic!("the test key is not an sk key");
+    };
+    let mut message = vec![ADD_ID_CONSTRAINED];
+    message.put_str(crate::key::SK_ED25519_CERTIFICATE_ALGORITHM);
+    message.put_string(certificate);
+    message.put_string(key);
+    message.put_str(application);
+    message.put_u8(1);
+    message.put_string(b"handle");
+    message.put_string(&[]);
+    message.put_str(comment);
+    message.extend_from_slice(constraints);
+    message
+}
+
+#[test]
+fn security_key_certificates_are_added_listed_used_and_removed() {
+    use crate::agent::destination::testing::{
+        CertificateFields, SESSION_A, certificate_for, constraint, destination, hop, host, origin,
+        session, userauth,
+    };
+    let (daemon, signer) = managed_daemon();
+    let key = sk_public_key(7);
+    let authority = host(9);
+    let user_fields = CertificateFields {
+        host: false,
+        ..CertificateFields::default()
+    };
+    let certificate = certificate_for(&key, &authority, &user_fields);
+    let certified = PublicKey::from_blob(&certificate).unwrap();
+    let wrong_key = sk_certificate_message(&certificate, &sk_public_key(8), "wrong", &[]);
+    assert_eq!(
+        &daemon.dispatch(&wrong_key, peer(), None)[..],
+        FAILURE_REPLY
+    );
+    let host_certificate = certificate_for(&key, &authority, &CertificateFields::default());
+    let host_type = sk_certificate_message(&host_certificate, &key, "host", &[]);
+    assert_eq!(
+        &daemon.dispatch(&host_type, peer(), None)[..],
+        FAILURE_REPLY
+    );
+    let added = sk_certificate_message(&certificate, &key, "certified", &[]);
+    assert_eq!(&daemon.dispatch(&added, peer(), None)[..], SUCCESS_REPLY);
+    assert!(listed(&daemon, peer()).contains(&"certified".to_owned()));
+    let reply = daemon.dispatch(&sign_message(&certified, b"data"), peer(), None);
+    assert_eq!(Reader::new(&reply[4..]).u8(), Ok(SIGN_RESPONSE));
+    assert_eq!(signer.purposes.lock().unwrap().len(), 1);
+    let mut remove = vec![REMOVE_IDENTITY];
+    remove.put_string(&certificate);
+    assert_eq!(&daemon.dispatch(&remove, peer(), None)[..], SUCCESS_REPLY);
+    assert!(!listed(&daemon, peer()).contains(&"certified".to_owned()));
+
+    let a = host(1);
+    let restricted = constraint(&[destination(
+        &origin(),
+        &hop("alice", "a.example", &[(&a.blob, false)]),
+    )]);
+    let constrained = sk_certificate_message(&certificate, &key, "constrained", &restricted);
+    assert_eq!(
+        &daemon.dispatch(&constrained, peer(), None)[..],
+        SUCCESS_REPLY
+    );
+    let mut at_a = session(&[(&a.blob, &a, SESSION_A, false)]);
+    let login = sign_message(&certified, &userauth(&certified, SESSION_A, "alice", None));
+    let reply = daemon.dispatch_on(&login, peer(), None, &mut at_a);
+    assert_eq!(Reader::new(&reply[4..]).u8(), Ok(SIGN_RESPONSE));
+    let other_user = sign_message(&certified, &userauth(&certified, SESSION_A, "bob", None));
+    assert_eq!(
+        &daemon.dispatch_on(&other_user, peer(), None, &mut at_a)[..],
+        FAILURE_REPLY
+    );
+}

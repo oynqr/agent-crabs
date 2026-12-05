@@ -394,3 +394,71 @@ fn ssh_add_manages_security_keys() {
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
 }
+
+const CERTIFICATE_ALGORITHM: &str = "sk-ssh-ed25519-cert-v01@openssh.com";
+
+fn ssh_keygen(arguments: &[&str]) {
+    let generated = Command::new("ssh-keygen")
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh-keygen must be in PATH");
+    assert!(generated.status.success(), "{generated:?}");
+}
+
+#[test]
+fn ssh_add_adds_security_key_certificates() {
+    let directory = Directory::new("certificate");
+    let state = directory.path("state");
+    fs::create_dir(&state).unwrap();
+    let _daemon = start(&directory, &state);
+    let socket = directory.path("agent.sock");
+    wait_for_socket(&socket);
+    let sk = private_file(&directory, "sk", SK_PRIVATE_KEY);
+    let sk = sk.to_str().unwrap();
+    let public = directory.path("sk.pub");
+    let derived = Command::new("ssh-keygen")
+        .args(["-y", "-f", sk])
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh-keygen must be in PATH");
+    assert!(derived.status.success(), "{derived:?}");
+    fs::write(&public, &derived.stdout).unwrap();
+    let authority = directory.path("ca");
+    let authority = authority.to_str().unwrap();
+    ssh_keygen(&["-q", "-t", "ed25519", "-N", "", "-f", authority]);
+    ssh_keygen(&[
+        "-q",
+        "-s",
+        authority,
+        "-I",
+        "test",
+        "-n",
+        "alice",
+        public.to_str().unwrap(),
+    ]);
+    let certificate = fs::read_to_string(directory.path("sk-cert.pub")).unwrap();
+
+    let added = ssh_add(&socket, &[sk]);
+    assert!(added.status.success(), "{added:?}");
+    assert!(
+        String::from_utf8_lossy(&added.stderr).contains("Certificate added"),
+        "{added:?}"
+    );
+    let listed = String::from_utf8(ssh_add(&socket, &["-L"]).stdout).unwrap();
+    let certificate_blob = certificate.split_whitespace().nth(1).unwrap();
+    assert!(
+        listed
+            .lines()
+            .any(|line| line.starts_with(CERTIFICATE_ALGORITHM)
+                && line.split_whitespace().nth(1) == Some(certificate_blob)),
+        "{listed}"
+    );
+    assert!(
+        listed.lines().any(|line| line.starts_with(SK_ALGORITHM)),
+        "{listed}"
+    );
+    let removed = ssh_add(&socket, &["-d", sk]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(ssh_add(&socket, &["-L"]).status.code(), Some(1));
+}
