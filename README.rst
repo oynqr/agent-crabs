@@ -70,18 +70,6 @@ on each server and to ``ssh_config`` on each computer that runs ``ssh``:
 
 Older versions of OpenSSH don't start with this line.
 
-Sign git commits
-----------------
-
-Configure git to sign commits with your key:
-
-.. code-block:: bash
-
-  git config --global gpg.format ssh
-  git config --global user.signingkey ~/.ssh/id_mldsa.pub
-  git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers
-  git config --global commit.gpgSign true
-
 Back up and recover
 -------------------
 
