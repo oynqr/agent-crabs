@@ -2332,7 +2332,21 @@ fn enrolling_daemon(directory: &Directory, declared: bool) -> Enrolling {
 }
 
 fn enrolling_daemon_with(directory: &Directory, declared: bool, original: KeyFile) -> Enrolling {
-    let salt_secret = SaltSecret::from_bytes(&SALT);
+    enrolling_daemon_salted(
+        directory,
+        declared,
+        original,
+        Some(SaltSecret::from_bytes(&SALT)),
+    )
+}
+
+fn enrolling_daemon_salted(
+    directory: &Directory,
+    declared: bool,
+    original: KeyFile,
+    salt_secret: Option<SaltSecret>,
+) -> Enrolling {
+    let salt_id = SaltSecret::from_bytes(&SALT).id();
     let state = directory.subdirectory("state");
     let credentials = directory.subdirectory("credentials");
     let public_key = PublicKey::MlDsa44Ed25519(original.public_key().clone());
@@ -2345,7 +2359,7 @@ fn enrolling_daemon_with(directory: &Directory, declared: bool, original: KeyFil
         write_key(&key_directory, &name, &original);
         key_directory.join(name)
     };
-    let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_secret.id()));
+    let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_id));
     let signer = Arc::new(CreatingSigner::default());
     let daemon = Daemon::new(
         current_uid(),
@@ -2356,7 +2370,7 @@ fn enrolling_daemon_with(directory: &Directory, declared: bool, original: KeyFil
     assert!(daemon.set_management(Management::new(
         state,
         Some(credentials),
-        Arc::new(SaltCell::new(Some(salt_secret))),
+        Arc::new(SaltCell::new(salt_secret)),
         SaltOrigin::Stored,
         problems,
     )));
@@ -3034,6 +3048,38 @@ fn export_needs_a_proof() {
     .unwrap_err();
     assert_eq!(refused, REFUSED_PROOF);
     assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1]);
+}
+
+#[test]
+fn export_needs_the_salt_secret() {
+    let directory = Directory::new();
+    let original = key_file(&SaltSecret::from_bytes(&SALT), 1, "enrolled");
+    let enrolling = enrolling_daemon_salted(&directory, false, original, None);
+    let refused = key_call(
+        &enrolling,
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert_eq!(refused, keys::MISSING_SALT_SECRET);
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn export_stops_when_the_agent_is_locked_during_the_proof() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.lock_agent.store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &enrolling,
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
 }
 
 #[test]

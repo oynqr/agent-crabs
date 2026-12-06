@@ -601,10 +601,11 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
             format!("the file {} exists", path.display()),
         ));
     }
-    let payload = call(
+    let payload = call_waiting(
         options.socket.as_deref(),
         EXPORT_EXTENSION,
         &manage::encode_fingerprint(&options.key),
+        KEYGEN_REPLY_TIMEOUT,
     )?;
     let text = manage::decode_text(&payload)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.0))?;

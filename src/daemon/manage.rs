@@ -760,6 +760,9 @@ impl Management {
                 .current()
                 .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
             prove(caller, &key, file.clone(), EXPORT_OPERATION.into(), secret)?;
+            if caller.lock.is_locked() {
+                return Err(LOCKED_DURING_CHANGE.into());
+            }
         }
         Ok(file.to_armored())
     }
