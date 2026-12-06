@@ -9,13 +9,14 @@ use super::dbus::Bus;
 use super::sanitize::clean;
 use super::tty::quoted;
 use super::{PromptState, Writer, describe, tty};
+use crate::cli::MAXIMUM_WAIT_SECONDS;
 use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
-use crate::requester::is_alive;
+use crate::requester::{Requester, is_alive};
 
 pub const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
-pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
 const NAME: &str = "agent-crabs";
 pub const TICKET_SUMMARY: &str = "Key signed without a prompt";
+pub const DEVICE_MISSING_SUMMARY: &str = "Security key not connected";
 pub const PIN_IN_WINDOW: &str =
     "agent-crabs: To enter the PIN, use the prompt window instead of this terminal.";
 pub const WINDOW_FAILED: &str = "agent-crabs: The prompt window didn't open.";
@@ -88,8 +89,21 @@ pub fn decide(
     Presentation::Unavailable
 }
 
+pub const DEVICE_WAIT_LIMIT: Duration = Duration::from_secs(MAXIMUM_WAIT_SECONDS);
+
+pub const fn input_timeout(kind: &PromptKind, usual: Duration) -> Duration {
+    if matches!(kind, PromptKind::NoDevice { .. }) {
+        DEVICE_WAIT_LIMIT
+    } else {
+        usual
+    }
+}
+
 const fn needs_input(kind: &PromptKind) -> bool {
-    matches!(kind, PromptKind::Pin { .. } | PromptKind::Confirm)
+    matches!(
+        kind,
+        PromptKind::Pin { .. } | PromptKind::Confirm | PromptKind::NoDevice { .. }
+    )
 }
 
 pub fn escape_markup(text: &str) -> String {
@@ -122,7 +136,6 @@ pub struct Presenter {
     pub window: Arc<dyn Window>,
     pub notifier: Arc<dyn Notifier>,
     pub writer: Arc<Writer>,
-    pub notice_timeout: Duration,
     terminals: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pending: Mutex<HashMap<String, PendingLines>>,
 }
@@ -148,7 +161,6 @@ impl Presenter {
             window,
             notifier,
             writer,
-            notice_timeout: NOTICE_TIMEOUT,
             terminals: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
         }
@@ -214,13 +226,7 @@ impl Presenter {
 
     pub fn present(&self, prompt: &Prompt, pidfd: Option<&OwnedFd>, state: &PromptState) {
         let id = prompt.id;
-        let started = Instant::now();
-        let stopped = || {
-            state.is_closed(id)
-                || state.detached_since(id).is_some_and(|detached| {
-                    Instant::now() >= detached.max(started) + self.notice_timeout
-                })
-        };
+        let stopped = || state.is_closed(id);
         if stopped() {
             return;
         }
@@ -323,10 +329,14 @@ impl Presenter {
             return None;
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
-            let refused = format!(
-                "{request}\n{NAME}: This terminal can't accept input because {}.",
-                refusal.reason()
-            );
+            let refused = if matches!(prompt.kind, PromptKind::NoDevice { .. }) {
+                format!("{NAME}: {}", device_missing_text(prompt))
+            } else {
+                format!(
+                    "{request}\n{NAME}: This terminal can't accept input because {}.",
+                    refusal.reason()
+                )
+            };
             if window_available {
                 drop(guard);
                 let announced = Cell::new(false);
@@ -345,19 +355,26 @@ impl Presenter {
             let _ = tty::write_line(&terminal, &refused);
             return Some(Answer::Unavailable);
         }
-        if tty::write_text(&terminal, &format!("{request}\n{instruction}")).is_err() {
-            return Some(Answer::Unavailable);
+        let deadline = Instant::now() + input_timeout(&prompt.kind, INPUT_TIMEOUT);
+        if matches!(prompt.kind, PromptKind::NoDevice { .. }) {
+            let waiting = format!("{request}\n{instruction} {}", tty::STOP_WAITING);
+            return Some(
+                match tty::wait_for_enter(&terminal, &waiting, stopped, deadline) {
+                    Ok(()) => Answer::Cancelled,
+                    Err(_) => Answer::Unavailable,
+                },
+            );
         }
-        let deadline = Instant::now() + INPUT_TIMEOUT;
+        let shown = format!("{request}\n{instruction}");
         Some(if matches!(prompt.kind, PromptKind::Confirm) {
-            match tty::read_confirmation(&terminal, stopped, deadline) {
+            match tty::read_confirmation(&terminal, &shown, stopped, deadline) {
                 Ok(Some(true)) => Answer::Approved,
                 Ok(Some(false)) => Answer::Denied,
                 Ok(None) => Answer::Cancelled,
                 Err(_) => Answer::Unavailable,
             }
         } else {
-            match tty::read_pin(&terminal, stopped, deadline) {
+            match tty::read_pin(&terminal, &shown, stopped, deadline) {
                 Ok(Some(pin)) => Answer::Pin(pin),
                 Ok(None) => Answer::Cancelled,
                 Err(_) => Answer::Unavailable,
@@ -366,11 +383,21 @@ impl Presenter {
     }
 
     pub fn ticket_used(&self, ticket: &TicketUse) {
-        let body = ticket_text(ticket);
-        if self.notifier.notify(TICKET_SUMMARY, &escape_markup(&body)) {
+        self.announce(TICKET_SUMMARY, &ticket_text(ticket), &ticket.requester);
+    }
+
+    pub fn device_missing(&self, prompt: &Prompt) {
+        self.announce(
+            DEVICE_MISSING_SUMMARY,
+            &device_missing_text(prompt),
+            &prompt.requester,
+        );
+    }
+
+    fn announce(&self, summary: &str, body: &str, requester: &Requester) {
+        if self.notifier.notify(summary, &escape_markup(body)) {
             return;
         }
-        let requester = &ticket.requester;
         let Some(path) = &requester.tty else {
             return;
         };
@@ -383,6 +410,29 @@ impl Presenter {
             self.tell_terminal_when_free(terminal, path, format!("{NAME}: {body}"));
         }
     }
+}
+
+pub fn device_missing_text(prompt: &Prompt) -> String {
+    let labels = match &prompt.kind {
+        PromptKind::NoDevice { labels } => labels.as_slice(),
+        _ => &[],
+    };
+    let connect = if labels.is_empty() {
+        "Connect a security key that can decrypt the key and try again.".to_owned()
+    } else {
+        let labels: Vec<String> = labels.iter().map(|label| quoted(label)).collect();
+        format!(
+            "Connect one of these security keys and try again: {}.",
+            labels.join(", ")
+        )
+    };
+    format!(
+        "The program {} (process {}) asked to use the key {} for {}, but no security key that can decrypt the key is connected. {connect}",
+        quoted(&prompt.requester.comm),
+        prompt.requester.pid,
+        quoted(&prompt.key.comment),
+        tty::purpose_text(&prompt.purpose),
+    )
 }
 
 pub fn ticket_text(ticket: &TicketUse) -> String {

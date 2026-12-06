@@ -140,13 +140,20 @@ The prompts are:
   terminal and the request isn't forwarded. Otherwise, use the window.
 
 ``Connect one of these security keys: ...``
-  No security key that can decrypt the key is connected.
+  No security key that can decrypt the key is connected. The request continues
+  when you connect one. To stop waiting, click **Cancel** in the window or
+  press Enter in the terminal. SSH can then try another authentication method,
+  such as a password. The request fails after ``deviceWaitSeconds``.
 
 ``Do you approve this use of the key?``
   The key has ``confirm``.
 
 ``Key signed without a prompt``
   A program used a ticket.
+
+``Security key not connected``
+  ``deviceWaitSeconds`` is ``0`` and no security key that can decrypt the key
+  is connected, so the agent rejected the request.
 
 Tickets
 -------
@@ -355,9 +362,10 @@ files and constraints that the agent can't use.
 No prompt appears.
   Run ``systemctl --user status agent-crabs-prompt.service``.
 
-A request fails immediately.
-  No security key that can decrypt the key is connected. Connect one, or set
-  ``deviceWaitSeconds`` to wait for it.
+A request fails without a prompt.
+  No security key that can decrypt the key is connected, and the agent can't
+  wait for one: ``deviceWaitSeconds`` is ``0``, no prompt can appear, or the
+  terminal can't accept input. Connect a security key and try again.
 
 The agent doesn't start, or it rejects all requests.
   Read the log: ``journalctl -u agent-crabs-<user>.service``. A file that an
@@ -462,7 +470,8 @@ The options of ``users.<user>`` are:
 
 ``deviceWaitSeconds``
   The number of seconds to wait for a security key to connect. The range is
-  ``0`` to ``3600``. The default is ``0``.
+  ``0`` to ``3600``. The default is ``60``. If the value is ``0``, the agent
+  rejects the request without waiting and shows a notification.
 
 ``logLevel``
   The minimum level of the messages that the agent logs: ``error``,

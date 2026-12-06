@@ -142,10 +142,7 @@ impl Connection {
         let descriptor = descriptor
             .map(|descriptor| descriptor.try_clone_to_owned())
             .transpose()?;
-        let counted = !matches!(
-            message,
-            DaemonMessage::Close { .. } | DaemonMessage::Detach { .. }
-        );
+        let counted = !matches!(message, DaemonMessage::Close { .. });
         if counted
             && self
                 .queued
@@ -231,15 +228,6 @@ impl PendingPrompt {
 
     pub const fn id(&self) -> u32 {
         self.id
-    }
-
-    pub fn detach(mut self) {
-        if !self.finished
-            && let Some(connection) = &self.connection
-        {
-            let _ = connection.send(&DaemonMessage::Detach { id: self.id }, None);
-        }
-        self.finished = true;
     }
 
     fn finish(&mut self, message: Result<BrokerMessage, ()>) -> Answer {
@@ -454,6 +442,12 @@ impl BrokerRegistry {
         match result {
             Some(Ok(BrokerMessage::Description(description))) => Some(description),
             _ => None,
+        }
+    }
+
+    pub fn device_missing(&self, prompt: Prompt) {
+        if let Some(connection) = self.connection() {
+            let _ = connection.send(&DaemonMessage::DeviceMissing(Box::new(prompt)), None);
         }
     }
 

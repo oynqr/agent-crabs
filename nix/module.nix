@@ -151,7 +151,7 @@ let
       };
       deviceWaitSeconds = mkOption {
         type = types.ints.between 0 3600;
-        default = 0;
+        default = 60;
         description = "The number of seconds to wait for a security key to connect.";
       };
       logLevel = mkOption {

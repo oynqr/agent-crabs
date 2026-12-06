@@ -400,7 +400,7 @@ struct Daemon {
         long,
         value_name = "seconds",
         value_parser = seconds(),
-        help = "Wait this number of seconds for a security key."
+        help = "Wait this number of seconds for a security key to connect."
     )]
     device_wait: Option<u64>,
     #[arg(long, value_name = "minutes", value_parser = minutes(), help = "Keep a ticket for this number of minutes.")]

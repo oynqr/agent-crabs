@@ -9,7 +9,7 @@ pub mod window;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -68,7 +68,6 @@ pub fn user_socket(user: &str, name: &str) -> Option<PathBuf> {
 struct Ids {
     waiting: HashSet<u32>,
     closed: HashSet<u32>,
-    detached: HashMap<u32, Instant>,
 }
 
 #[derive(Default)]
@@ -93,17 +92,6 @@ impl PromptState {
         }
     }
 
-    fn detach(&self, id: u32) {
-        let mut ids = self.ids();
-        if ids.waiting.contains(&id) {
-            ids.detached.entry(id).or_insert_with(Instant::now);
-        }
-    }
-
-    pub fn detached_since(&self, id: u32) -> Option<Instant> {
-        self.ids().detached.get(&id).copied()
-    }
-
     pub fn is_closed(&self, id: u32) -> bool {
         self.disconnected.load(Ordering::Acquire) || self.ids().closed.contains(&id)
     }
@@ -116,7 +104,6 @@ impl PromptState {
         let mut ids = self.ids();
         ids.waiting.remove(&id);
         ids.closed.remove(&id);
-        ids.detached.remove(&id);
     }
 
     fn disconnect(&self) {
@@ -150,9 +137,17 @@ fn present_all(work: &Receiver<QueuedPrompt>, presenter: &Presenter, state: &Pro
     }
 }
 
-fn announce_all(tickets: &Receiver<Box<TicketUse>>, presenter: &Presenter) {
-    for ticket in tickets {
-        presenter.ticket_used(&ticket);
+enum Notice {
+    TicketUsed(Box<TicketUse>),
+    DeviceMissing(Box<Prompt>),
+}
+
+fn announce_all(notices: &Receiver<Notice>, presenter: &Presenter) {
+    for notice in notices {
+        match notice {
+            Notice::TicketUsed(ticket) => presenter.ticket_used(&ticket),
+            Notice::DeviceMissing(prompt) => presenter.device_missing(&prompt),
+        }
     }
 }
 
@@ -183,15 +178,15 @@ pub fn serve(
     let state = Arc::new(PromptState::default());
     let presenter = Arc::new(Presenter::new(window, notifier, Arc::clone(&writer)));
     let (queue, work) = mpsc::channel();
-    let (notices, tickets) = mpsc::channel();
+    let (notices, received_notices) = mpsc::channel();
     let presentation_state = Arc::clone(&state);
     let presentation_presenter = Arc::clone(&presenter);
     let presentation = thread::Builder::new()
         .name("presentation".into())
         .spawn(move || present_all(&work, &presentation_presenter, &presentation_state))?;
     let announcer = thread::Builder::new()
-        .name("ticket-notices".into())
-        .spawn(move || announce_all(&tickets, &presenter))?;
+        .name("notices".into())
+        .spawn(move || announce_all(&received_notices, &presenter))?;
     let result = read_messages(&mut reader, &writer, &state, &queue, &notices);
     state.disconnect();
     drop(queue);
@@ -212,7 +207,7 @@ fn read_messages(
     writer: &Writer,
     state: &PromptState,
     queue: &Sender<QueuedPrompt>,
-    notices: &Sender<Box<TicketUse>>,
+    notices: &Sender<Notice>,
 ) -> io::Result<()> {
     while let Some(ReceivedFrame {
         payload,
@@ -246,9 +241,13 @@ fn read_messages(
                 }
             }
             DaemonMessage::Close { id } => state.close(id),
-            DaemonMessage::Detach { id } => state.detach(id),
             DaemonMessage::TicketUsed(ticket) => {
-                if notices.send(ticket).is_err() {
+                if notices.send(Notice::TicketUsed(ticket)).is_err() {
+                    return Err(io::Error::other("the notice thread stopped"));
+                }
+            }
+            DaemonMessage::DeviceMissing(prompt) => {
+                if notices.send(Notice::DeviceMissing(prompt)).is_err() {
                     return Err(io::Error::other("the notice thread stopped"));
                 }
             }

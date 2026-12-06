@@ -120,6 +120,18 @@ let
     catch wait result
     exit [lindex $result 3]
   '';
+
+  stopWaiting = pkgs.writeScript "stop-waiting" ''
+    #!${pkgs.expect}/bin/expect -f
+    set timeout 60
+    spawn su - alice -c "script -qec '[lindex $argv 0]' /dev/null"
+    expect {
+      "To stop waiting, press Enter." { send "\r"; exp_continue }
+      eof
+    }
+    catch wait result
+    exit [lindex $result 3]
+  '';
 in
 (pkgs.testers.runNixOSTest {
   name = "agent-crabs-vm-basic";
@@ -436,16 +448,19 @@ in
             " -s /home/alice/touched.sig < /home/alice/touched"
         )
 
-    with subtest("the agent fails fast without the security keys"):
+    with subtest("the user can stop waiting for the security keys"):
         detach_usbip()
         wait_for_devices(0)
         cursor = journal_cursor()
         started = time.monotonic()
-        client.fail(in_terminal(f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/id.pub alice@server true"))
+        command = f"ssh {ssh_options} -o IdentitiesOnly=yes -i /home/alice/id.pub alice@server true"
+        status, output = client.execute(f"${stopWaiting} {shlex.quote(command)}")
         elapsed = time.monotonic() - started
-        print(f"failed after {elapsed:.1f} seconds")
+        print(f"stopped after {elapsed:.1f} seconds")
+        assert status != 0, output
+        assert "Connect one of these security keys" in output, output
         assert elapsed < maximum_failure_seconds, elapsed
-        wait_for_journal("agent-crabs-alice.service", "None of the connected security keys can decrypt this key", cursor)
+        wait_for_journal("agent-crabs-alice.service", "The user canceled the request", cursor)
   '';
 }).overrideTestDerivation
   (old: {

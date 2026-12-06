@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use super::dbus::{Bus, Environment, has_display};
 use super::kwin::Activator;
-use super::present::Window;
+use super::present::{Window, input_timeout};
 use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest};
 
@@ -284,7 +284,7 @@ impl Window for ChildWindow {
             return Answer::Unavailable;
         };
         let mut child = Reaper(child);
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + input_timeout(&prompt.kind, self.timeout);
         let request = WindowRequest {
             id: prompt.id,
             kind: prompt.kind.clone(),

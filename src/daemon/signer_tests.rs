@@ -161,6 +161,10 @@ pub(super) struct Setup {
 }
 
 pub(super) fn setup(devices: Vec<SharedSoft>) -> Setup {
+    setup_waiting(devices, Duration::ZERO)
+}
+
+fn setup_waiting(devices: Vec<SharedSoft>, device_wait: Duration) -> Setup {
     let registry = BrokerRegistry::new();
     let signer = FidoSigner::new(
         FidoManager::start().unwrap(),
@@ -170,7 +174,7 @@ pub(super) fn setup(devices: Vec<SharedSoft>) -> Setup {
         SignerConfig {
             touch_timeout: TIMEOUT,
             pin_timeout: TIMEOUT,
-            device_wait: Duration::ZERO,
+            device_wait,
             probe_timeout: TIMEOUT,
         },
     );
@@ -311,10 +315,15 @@ fn a_missing_security_key_fails_fast_with_a_notice() {
     let start = Instant::now();
     assert!(sign(&setup.signer, &key).is_none());
     assert!(start.elapsed() < Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(100));
-    let kinds = prompt_kinds(&broker);
-    assert_eq!(kinds.len(), 1, "{kinds:?}");
-    assert!(kinds[0].contains("Soft Key"), "{kinds:?}");
+    let received = wait_for_messages(&broker, 1);
+    assert_eq!(received.len(), 1, "{received:?}");
+    let DaemonMessage::DeviceMissing(notice) = &received[0] else {
+        panic!("{received:?}");
+    };
+    assert!(
+        format!("{:?}", notice.kind).contains("Soft Key"),
+        "{received:?}"
+    );
 }
 
 #[test]
@@ -886,25 +895,72 @@ fn every_prompt_carries_the_pidfd_of_the_requester() {
     }
 }
 
-#[test]
-fn a_missing_security_key_leaves_its_notice_detached() {
+const SHORT_DEVICE_WAIT: Duration = Duration::from_millis(600);
+const PROMPT_ANSWER_LIMIT: Duration = Duration::from_secs(2);
+
+fn missing_key() -> Arc<LoadedKey> {
     let enrolled = soft(Config::default());
     let salt_secret = SaltSecret::from_bytes(&SALT);
-    let key = loaded(key_file(&enrolled, &salt_secret, false));
-    let setup = setup(vec![soft(Config::default())]);
-    let broker = connect(&setup.registry, silent());
-    assert!(sign(&setup.signer, &key).is_none());
+    loaded(key_file(&enrolled, &salt_secret, false))
+}
+
+const MESSAGE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const LATE_MESSAGE_WAIT: Duration = Duration::from_millis(100);
+
+fn wait_for_messages(broker: &ScriptedBroker, count: usize) -> Vec<DaemonMessage> {
     let deadline = Instant::now() + TIMEOUT;
-    while broker.received().len() < 2 {
+    while broker.received().len() < count {
         assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(MESSAGE_POLL_INTERVAL);
     }
-    std::thread::sleep(Duration::from_millis(100));
-    let received = broker.received();
-    let DaemonMessage::Prompt(notice) = &received[0] else {
+    std::thread::sleep(LATE_MESSAGE_WAIT);
+    broker.received()
+}
+
+#[test]
+fn the_missing_security_key_window_closes_when_the_wait_ends() {
+    let key = missing_key();
+    let setup = setup_waiting(vec![soft(Config::default())], SHORT_DEVICE_WAIT);
+    let broker = connect(&setup.registry, silent());
+    let start = Instant::now();
+    assert!(sign(&setup.signer, &key).is_none());
+    assert!(start.elapsed() >= SHORT_DEVICE_WAIT);
+    let received = wait_for_messages(&broker, 2);
+    let DaemonMessage::Prompt(window) = &received[0] else {
         panic!("{received:?}");
     };
-    assert_eq!(received[1..], [DaemonMessage::Detach { id: notice.id }]);
+    assert!(matches!(window.kind, PromptKind::NoDevice { .. }));
+    assert_eq!(received[1..], [DaemonMessage::Close { id: window.id }]);
+}
+
+#[test]
+fn an_answer_to_the_missing_security_key_window_ends_the_wait() {
+    for answer in [Answer::Cancelled, Answer::Denied, Answer::Unavailable] {
+        let key = missing_key();
+        let setup = setup_waiting(vec![soft(Config::default())], TIMEOUT);
+        let given = answer.clone();
+        let responder: Responder = Box::new(move |received: &Received| match &received.message {
+            DaemonMessage::Prompt(prompt) => vec![BrokerMessage::Answer {
+                id: prompt.id,
+                answer: given.clone(),
+            }],
+            _ => Vec::new(),
+        });
+        let broker = connect(&setup.registry, responder);
+        let start = Instant::now();
+        assert!(sign(&setup.signer, &key).is_none());
+        assert!(start.elapsed() < PROMPT_ANSWER_LIMIT, "{answer:?}");
+        assert!(prompt_kinds(&broker)[0].starts_with("NoDevice"));
+    }
+}
+
+#[test]
+fn a_missing_security_key_without_a_prompt_service_fails_without_waiting() {
+    let key = missing_key();
+    let setup = setup_waiting(vec![soft(Config::default())], TIMEOUT);
+    let start = Instant::now();
+    assert!(sign(&setup.signer, &key).is_none());
+    assert!(start.elapsed() < PROMPT_ANSWER_LIMIT);
 }
 
 const TICKET_PROGRAM: &str = "/run/current-system/sw/bin/ssh";

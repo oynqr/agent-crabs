@@ -94,7 +94,9 @@ fn daemon_messages() -> Vec<DaemonMessage> {
             })
         })),
         DaemonMessage::Close { id: 9 },
-        DaemonMessage::Detach { id: 11 },
+        DaemonMessage::DeviceMissing(Box::new(prompt(PromptKind::NoDevice {
+            labels: vec!["YubiKey".into()],
+        }))),
         DaemonMessage::Describe { id: 10 },
         DaemonMessage::TicketUsed(Box::new(TicketUse {
             key: key(),
@@ -412,17 +414,19 @@ fn an_unanswered_prompt_is_closed_at_the_deadline() {
 }
 
 #[test]
-fn a_detached_prompt_is_announced_and_not_closed() {
+fn a_missing_device_notice_expects_no_answer() {
     let registry = BrokerRegistry::new();
-    let scripted = connect(&registry, silent());
-    let pending = registry.open_prompt(prompt(PromptKind::NoDevice { labels: Vec::new() }));
-    let id = pending.id();
-    pending.detach();
-    wait_until(|| scripted.received().len() == 2);
+    let scripted = connect(&registry, answering(Answer::Cancelled));
+    let missing = prompt(PromptKind::NoDevice { labels: Vec::new() });
+    registry.device_missing(missing.clone());
+    wait_until(|| !scripted.received().is_empty());
     std::thread::sleep(SHORT);
     let received = scripted.received();
-    assert_eq!(received.len(), 2, "{received:?}");
-    assert_eq!(received[1], DaemonMessage::Detach { id });
+    assert_eq!(
+        received,
+        [DaemonMessage::DeviceMissing(Box::new(missing))],
+        "{received:?}"
+    );
 }
 
 #[test]

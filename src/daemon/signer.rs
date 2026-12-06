@@ -46,6 +46,7 @@ pub const MAXIMUM_PIN_ATTEMPTS: usize = 3;
 const WAIT_SLICE: Duration = Duration::from_millis(250);
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const REPROBE_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_DEVICE_WAIT: Duration = Duration::from_secs(60);
 
 struct SetOnDrop<'flag>(&'flag AtomicBool);
 
@@ -68,7 +69,7 @@ impl Default for SignerConfig {
         Self {
             touch_timeout: Duration::from_secs(30),
             pin_timeout: Duration::from_secs(120),
-            device_wait: Duration::ZERO,
+            device_wait: DEFAULT_DEVICE_WAIT,
             probe_timeout: Duration::from_secs(5),
         }
     }
@@ -352,14 +353,14 @@ impl Interaction {
                     return Ok(found);
                 }
             }
-            if self.config.device_wait.is_zero() || Instant::now() >= wait_deadline {
-                let notice = match waiting.take() {
-                    Some(pending) => pending,
-                    None => self.show(PromptKind::NoDevice {
+            if self.config.device_wait.is_zero() {
+                self.registry
+                    .device_missing(self.prompt(PromptKind::NoDevice {
                         labels: labels.to_vec(),
-                    }),
-                };
-                notice.detach();
+                    }));
+                return Err(SignError::NoDevice);
+            }
+            if Instant::now() >= wait_deadline {
                 return Err(SignError::NoDevice);
             }
             let pending = waiting.get_or_insert_with(|| {
@@ -367,11 +368,13 @@ impl Interaction {
                     labels: labels.to_vec(),
                 })
             });
-            if pending
-                .try_answer()
-                .is_some_and(|answer| answer != Answer::Approved)
-            {
-                return Err(SignError::Declined);
+            if pending.id() == 0 {
+                return Err(SignError::NoDevice);
+            }
+            match pending.try_answer() {
+                None | Some(Answer::Approved) => {}
+                Some(Answer::Unavailable) => return Err(SignError::NoDevice),
+                Some(_) => return Err(SignError::Declined),
             }
             if self.client_gone() {
                 return Err(SignError::Declined);

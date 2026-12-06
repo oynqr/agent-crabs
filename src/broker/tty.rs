@@ -25,6 +25,8 @@ const END_OF_TEXT: u8 = 0x04;
 const BACKSPACE: u8 = 0x08;
 const KILL_LINE: u8 = 0x15;
 const ESCAPE: u8 = 0x1b;
+pub const STOP_WAITING: &str = "To stop waiting, press Enter.";
+const NO_INPUT: usize = 0;
 const CONTROL_SEQUENCE: u8 = b'[';
 const SINGLE_SHIFT: u8 = b'O';
 const SEQUENCE_FINAL_FIRST: u8 = 0x40;
@@ -178,7 +180,17 @@ pub fn quoted(text: &str) -> String {
 }
 
 pub fn read_secret(
+    terminal: &File,
+    maximum_length: usize,
+    stopped: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    read_secret_after(terminal, "", maximum_length, stopped, deadline)
+}
+
+fn read_secret_after(
     mut terminal: &File,
+    shown: &str,
     maximum_length: usize,
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
@@ -192,6 +204,7 @@ pub fn read_secret(
     quiet.special_codes[SpecialCodeIndex::VTIME] = 0;
     tcsetattr(terminal, OptionalActions::Flush, &quiet)?;
     let _restore = Restore { terminal, original };
+    write_text(terminal, shown)?;
     let mut secret = Zeroizing::new(Vec::with_capacity(maximum_length));
     let mut chunk = Zeroizing::new([0; READ_CHUNK]);
     let mut escape = Escape::None;
@@ -261,20 +274,33 @@ pub fn read_secret(
 
 pub fn read_pin(
     terminal: &File,
+    shown: &str,
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
 ) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let pin = read_secret(terminal, MAXIMUM_PIN_LENGTH, stopped, deadline);
+    let pin = read_secret_after(terminal, shown, MAXIMUM_PIN_LENGTH, stopped, deadline);
     write_line(terminal, "")?;
     pin
 }
 
+pub fn wait_for_enter(
+    terminal: &File,
+    shown: &str,
+    stopped: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> io::Result<()> {
+    let read = read_secret_after(terminal, shown, NO_INPUT, stopped, deadline);
+    write_line(terminal, "")?;
+    read.map(drop)
+}
+
 pub fn read_confirmation(
     terminal: &File,
+    shown: &str,
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
 ) -> io::Result<Option<bool>> {
-    let answer = read_secret(terminal, MAXIMUM_CONFIRM_LENGTH, stopped, deadline)?;
+    let answer = read_secret_after(terminal, shown, MAXIMUM_CONFIRM_LENGTH, stopped, deadline)?;
     write_line(terminal, "")?;
     Ok(answer.map(|answer| {
         let answer = String::from_utf8_lossy(&answer).trim().to_ascii_lowercase();

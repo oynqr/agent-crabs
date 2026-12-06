@@ -22,8 +22,8 @@ use zeroize::Zeroizing;
 use super::dbus::{Environment, filter_environment, has_display};
 use super::describe::{describe, environment_has_display, pidfd_pid};
 use super::present::{
-    NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter, TICKET_SUMMARY,
-    WINDOW_FAILED, Window, decide, escape_markup,
+    DEVICE_MISSING_SUMMARY, NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter,
+    TICKET_SUMMARY, WINDOW_FAILED, Window, decide, escape_markup,
 };
 use super::sanitize::{MAXIMUM_SHOWN_LENGTH, REPLACEMENT, clean, clean_to};
 use super::window::{ChildWindow, EnvironmentSource, RecentEnvironment};
@@ -964,25 +964,67 @@ fn a_pin_is_typed_in_the_terminal_of_a_foreground_requester() {
     assert!(text.contains("isn't waiting for a full line"), "{text}");
 }
 
+#[derive(Default)]
+struct RecordingNotifier {
+    notices: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl Notifier for RecordingNotifier {
+    fn notify(&self, summary: &str, body: &str) -> bool {
+        self.notices
+            .lock()
+            .unwrap()
+            .push((summary.to_owned(), body.to_owned()));
+        true
+    }
+}
+
 #[test]
-fn a_detached_notice_in_a_window_ends_without_an_answer() {
+fn a_missing_security_key_is_a_notification_and_not_a_window() {
     let window = Arc::new(CountingWindow {
         shown: std::sync::atomic::AtomicUsize::new(0),
     });
-    let (mut shown, mut peer) =
-        presenter(Arc::clone(&window) as Arc<dyn Window>, Arc::new(NoNotifier));
-    shown.notice_timeout = SHORT;
-    let state = super::PromptState::default();
-    let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
-    state.queued(prompt.id);
-    state.detach(prompt.id);
-    let start = Instant::now();
-    shown.present(&prompt, None, &state);
-    assert!(start.elapsed() < LONG);
-    assert_eq!(window.shown.load(Ordering::SeqCst), 1);
-    peer.set_nonblocking(true).unwrap();
-    let mut buffer = [0; 16];
-    assert!(peer.read(&mut buffer).is_err());
+    let notifier = Arc::new(RecordingNotifier::default());
+    let (daemon, broker) = UnixStream::pair().unwrap();
+    let broker_window = Arc::clone(&window) as Arc<dyn Window>;
+    let broker_notifier = Arc::clone(&notifier) as Arc<dyn Notifier>;
+    thread::spawn(move || serve(broker, broker_window, broker_notifier));
+    let registry = BrokerRegistry::new();
+    registry.register(daemon, soon(LONG)).unwrap();
+    registry.device_missing(test_prompt(
+        PromptKind::NoDevice {
+            labels: vec!["blue".into(), "red".into()],
+        },
+        None,
+        false,
+    ));
+    wait_until(|| notifier.notices.lock().unwrap().len() == 1);
+    let (summary, body) = notifier.notices.lock().unwrap()[0].clone();
+    assert_eq!(summary, DEVICE_MISSING_SUMMARY);
+    assert!(body.starts_with("The program \"ssh\u{fffd}\""), "{body}");
+    assert!(body.contains("the key \"alice@laptop\""), "{body}");
+    assert!(body.ends_with("try again: \"blue\", \"red\"."), "{body}");
+    thread::sleep(SHORT);
+    assert_eq!(window.shown.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_missing_security_key_falls_back_to_a_terminal_line() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let (fallback, _peer) = presenter(Arc::new(NoWindow), Arc::new(NoNotifier));
+    fallback.device_missing(&held_prompt(
+        PromptKind::NoDevice { labels: Vec::new() },
+        &pty,
+        &holder,
+        false,
+    ));
+    let text = read_available(&mut pty.master, |text| text.contains("try again."));
+    assert!(text.contains("agent-crabs: The program \"ssh"), "{text}");
+    assert!(
+        text.contains("Connect a security key that can decrypt the key and try again."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -990,9 +1032,7 @@ fn a_notice_that_the_agent_still_waits_for_stays_open() {
     let window = Arc::new(CountingWindow {
         shown: std::sync::atomic::AtomicUsize::new(0),
     });
-    let (mut shown, _peer) =
-        presenter(Arc::clone(&window) as Arc<dyn Window>, Arc::new(NoNotifier));
-    shown.notice_timeout = SHORT;
+    let (shown, _peer) = presenter(Arc::clone(&window) as Arc<dyn Window>, Arc::new(NoNotifier));
     let state = super::PromptState::default();
     let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
     state.queued(prompt.id);
@@ -1150,9 +1190,83 @@ fn the_window_child_reports_when_the_window_is_visible() {
 }
 
 #[test]
+fn a_failed_window_for_a_missing_security_key_is_unavailable() {
+    let (shown, mut peer) = presenter(
+        Arc::new(FailingWindow { opens: false }),
+        Arc::new(NoNotifier),
+    );
+    let state = super::PromptState::default();
+    let prompt = test_prompt(PromptKind::NoDevice { labels: Vec::new() }, None, false);
+    shown.present(&prompt, None, &state);
+    let frame = read_frame(&mut peer).unwrap().unwrap();
+    assert_eq!(
+        BrokerMessage::decode(&frame).unwrap(),
+        BrokerMessage::Answer {
+            id: prompt.id,
+            answer: Answer::Unavailable,
+        }
+    );
+}
+
+#[test]
+fn enter_stops_the_wait_for_a_security_key_in_a_terminal() {
+    let mut pty = pty();
+    let holder = foreground_holder(&pty);
+    let stat_deadline = soon(LONG);
+    while crate::requester::ProcessStat::read(holder.pid())
+        .map_or(0, |stat| stat.terminal_process_group)
+        <= 0
+    {
+        assert!(Instant::now() < stat_deadline);
+        thread::sleep(TYPING_DELAY);
+    }
+    let (registry, _thread) = connected(Arc::new(NoWindow));
+    let pending = registry.open_prompt_for(
+        held_prompt(
+            PromptKind::NoDevice {
+                labels: vec!["blue".into()],
+            },
+            &pty,
+            &holder,
+            false,
+        ),
+        Some(holder.pidfd.as_fd()),
+    );
+    let text = read_available(&mut pty.master, |text| text.contains(tty::STOP_WAITING));
+    assert!(
+        text.contains("Connect one of these security keys: \"blue\"."),
+        "{text}"
+    );
+    pty.master.write_all(b"\r").unwrap();
+    assert_eq!(pending.wait(soon(LONG)), Answer::Cancelled);
+}
+
+#[test]
+fn a_terminal_that_refuses_input_reports_the_missing_security_key() {
+    let mut pty = pty();
+    let holder = holder(&pty);
+    let (registry, _thread) = connected(Arc::new(NoWindow));
+    let pending = registry.open_prompt_for(
+        held_prompt(
+            PromptKind::NoDevice { labels: Vec::new() },
+            &pty,
+            &holder,
+            true,
+        ),
+        Some(holder.pidfd.as_fd()),
+    );
+    assert_eq!(pending.wait(soon(LONG)), Answer::Unavailable);
+    let text = read_available(&mut pty.master, |text| text.contains("try again."));
+    assert!(
+        text.contains("but no security key that can decrypt the key is connected"),
+        "{text}"
+    );
+    assert!(!text.contains(tty::STOP_WAITING), "{text}");
+}
+
+#[test]
 fn a_failed_window_does_not_decline_a_request_without_input() {
     for (kind, answered) in [
-        (PromptKind::NoDevice { labels: Vec::new() }, false),
         (PromptKind::Touch, false),
         (PromptKind::Pin { retries: None }, true),
     ] {

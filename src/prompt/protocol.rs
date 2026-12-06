@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
@@ -20,7 +20,7 @@ const DAEMON_PROMPT: u8 = 2;
 const DAEMON_CLOSE: u8 = 3;
 const DAEMON_DESCRIBE: u8 = 4;
 const DAEMON_TICKET_USED: u8 = 5;
-const DAEMON_DETACH: u8 = 6;
+const DAEMON_DEVICE_MISSING: u8 = 6;
 const BROKER_HELLO: u8 = 16;
 const BROKER_DESCRIPTION: u8 = 17;
 const BROKER_ANSWER: u8 = 18;
@@ -135,9 +135,9 @@ pub enum DaemonMessage {
     Hello { version: u32 },
     Prompt(Box<Prompt>),
     Close { id: u32 },
-    Detach { id: u32 },
     Describe { id: u32 },
     TicketUsed(Box<TicketUse>),
+    DeviceMissing(Box<Prompt>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,10 +491,6 @@ impl DaemonMessage {
                 output.put_u8(DAEMON_CLOSE);
                 output.put_u32(*id);
             }
-            Self::Detach { id } => {
-                output.put_u8(DAEMON_DETACH);
-                output.put_u32(*id);
-            }
             Self::Describe { id } => {
                 output.put_u8(DAEMON_DESCRIBE);
                 output.put_u32(*id);
@@ -504,6 +500,14 @@ impl DaemonMessage {
                 put_key(&mut output, &ticket.key);
                 put_requester(&mut output, &ticket.requester);
                 put_purpose(&mut output, &ticket.purpose);
+            }
+            Self::DeviceMissing(prompt) => {
+                output.put_u8(DAEMON_DEVICE_MISSING);
+                put_kind(&mut output, &prompt.kind);
+                put_key(&mut output, &prompt.key);
+                put_requester(&mut output, &prompt.requester);
+                put_purpose(&mut output, &prompt.purpose);
+                put_texts(&mut output, &prompt.forwarded_via);
             }
         }
         output
@@ -524,12 +528,19 @@ impl DaemonMessage {
                 forwarded_via: texts(&mut reader)?,
             })),
             DAEMON_CLOSE => Self::Close { id: reader.u32()? },
-            DAEMON_DETACH => Self::Detach { id: reader.u32()? },
             DAEMON_DESCRIBE => Self::Describe { id: reader.u32()? },
             DAEMON_TICKET_USED => Self::TicketUsed(Box::new(TicketUse {
                 key: key(&mut reader)?,
                 requester: requester(&mut reader)?,
                 purpose: purpose(&mut reader)?,
+            })),
+            DAEMON_DEVICE_MISSING => Self::DeviceMissing(Box::new(Prompt {
+                id: 0,
+                kind: kind(&mut reader)?,
+                key: key(&mut reader)?,
+                requester: requester(&mut reader)?,
+                purpose: purpose(&mut reader)?,
+                forwarded_via: texts(&mut reader)?,
             })),
             _ => return Err(UNKNOWN_MESSAGE),
         };
