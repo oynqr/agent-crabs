@@ -6,6 +6,8 @@ use ml_dsa::{EncodedVerifyingKey, MlDsa44, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
+pub mod mldsa87_p384;
+
 pub const ALGORITHM: &str = "ssh-mldsa44-ed25519";
 pub const LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
@@ -34,6 +36,7 @@ pub enum CompositeError {
     Signing,
     InvalidSignature,
     InvalidPublicKey,
+    InvalidPrivateKey,
 }
 
 impl fmt::Display for CompositeError {
@@ -43,22 +46,27 @@ impl fmt::Display for CompositeError {
             Self::Signing => "the ML-DSA signature operation failed",
             Self::InvalidSignature => "the signature is not valid",
             Self::InvalidPublicKey => "the public key is not valid",
+            Self::InvalidPrivateKey => "the private key is not valid",
         })
     }
 }
 
 impl std::error::Error for CompositeError {}
 
-pub fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
-    let mut representative = [0; REPRESENTATIVE_LENGTH];
+fn representative<const N: usize>(label: &[u8], message: &[u8]) -> [u8; N] {
+    let mut representative = [0; N];
     let (prefix, rest) = representative.split_at_mut(PREFIX.len());
     prefix.copy_from_slice(PREFIX);
-    let (label, rest) = rest.split_at_mut(LABEL.len());
-    label.copy_from_slice(LABEL);
+    let (label_part, rest) = rest.split_at_mut(label.len());
+    label_part.copy_from_slice(label);
     let (context_length, hash) = rest.split_at_mut(1);
     context_length[0] = EMPTY_CONTEXT_LENGTH;
     hash.copy_from_slice(&Sha512::digest(message));
     representative
+}
+
+pub fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
+    representative(LABEL, message)
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]

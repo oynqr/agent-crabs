@@ -12,7 +12,7 @@ use crate::key::{
     SK_ED25519_CERTIFICATE_ALGORITHM, SignatureError,
 };
 use crate::pattern;
-use crate::wire::{self, FormatError, Reader, Result};
+use crate::wire::{self, FormatError, Reader, Result, fixed_number, unsigned_number};
 
 pub const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
 pub const ECDSA_P384_ALGORITHM: &str = "ecdsa-sha2-nistp384";
@@ -38,7 +38,6 @@ pub const MAXIMUM_PRINCIPALS: usize = 256;
 const P256_FIELD_LENGTH: usize = 32;
 const P384_FIELD_LENGTH: usize = 48;
 const P521_FIELD_LENGTH: usize = 66;
-const NEGATIVE_SIGN_BIT: u8 = 0x80;
 const U64_LENGTH: usize = 8;
 const BITS_PER_BYTE: usize = 8;
 const MAXIMUM_RSA_SIGNATURE_LENGTH: usize = MAXIMUM_RSA_BITS / BITS_PER_BYTE;
@@ -53,8 +52,6 @@ const UNKNOWN_TYPE: FormatError = FormatError("the host key type is not supporte
 const WRONG_CURVE: FormatError = FormatError("the curve name does not agree with the key type");
 const BAD_POINT: FormatError = FormatError("the host key is not a valid curve point");
 const BAD_RSA_KEY: FormatError = FormatError("the RSA host key is not valid");
-const NEGATIVE_NUMBER: FormatError = FormatError("a number is negative");
-const NUMBER_TOO_LARGE: FormatError = FormatError("a number is too large");
 const NESTED_CERTIFICATE: FormatError = FormatError("a certificate authority is a certificate");
 const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type is not known");
 const TOO_MANY_PRINCIPALS: FormatError = FormatError("the certificate has too many principals");
@@ -158,20 +155,6 @@ pub fn plain_fingerprint(blob: &[u8]) -> Fingerprint {
     )
 }
 
-fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
-    if bytes
-        .first()
-        .is_some_and(|first| first & NEGATIVE_SIGN_BIT != 0)
-    {
-        return Err(NEGATIVE_NUMBER);
-    }
-    let start = bytes
-        .iter()
-        .position(|byte| *byte != 0)
-        .unwrap_or(bytes.len());
-    Ok(&bytes[start..])
-}
-
 fn read_u64(reader: &mut Reader<'_>) -> Result<u64> {
     Ok(u64::from_be_bytes(*reader.array::<U64_LENGTH>()?))
 }
@@ -253,16 +236,6 @@ pub fn certificate_base(algorithm: &str) -> Option<&str> {
         RSA_CERTIFICATE_ALGORITHM => Some(RSA_ALGORITHM),
         _ => None,
     }
-}
-
-fn fixed_number<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
-    let digits = unsigned_number(bytes)?;
-    if digits.len() > N {
-        return Err(NUMBER_TOO_LARGE);
-    }
-    let mut fixed = [0; N];
-    fixed[N - digits.len()..].copy_from_slice(digits);
-    Ok(fixed)
 }
 
 fn ecdsa_scalars<const N: usize>(signature: &[u8]) -> Result<Vec<u8>> {
@@ -522,7 +495,7 @@ mod tests {
     use super::*;
     use crate::composite::CompositeSeed;
     use crate::key::signature_blob;
-    use crate::wire::Writer as _;
+    use crate::wire::{NEGATIVE_NUMBER, NEGATIVE_SIGN_BIT, Writer as _};
 
     const SESSION_ID: &[u8] = &[0x42; 32];
     const RSA_TEST_BITS: usize = 2048;

@@ -18,6 +18,34 @@ const TRAILING_DATA: FormatError = FormatError("the data has unexpected bytes at
 const WRONG_LENGTH: FormatError = FormatError("a string has the wrong length");
 const NOT_UTF8: FormatError = FormatError("a string is not valid UTF-8");
 const NUL_IN_TEXT: FormatError = FormatError("a string contains a NUL character");
+pub const NEGATIVE_NUMBER: FormatError = FormatError("a number is negative");
+pub const NUMBER_TOO_LARGE: FormatError = FormatError("a number is too large");
+
+pub const NEGATIVE_SIGN_BIT: u8 = 0x80;
+
+pub fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
+    if bytes
+        .first()
+        .is_some_and(|first| first & NEGATIVE_SIGN_BIT != 0)
+    {
+        return Err(NEGATIVE_NUMBER);
+    }
+    let start = bytes
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(bytes.len());
+    Ok(&bytes[start..])
+}
+
+pub fn fixed_number<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+    let digits = unsigned_number(bytes)?;
+    if digits.len() > N {
+        return Err(NUMBER_TOO_LARGE);
+    }
+    let mut fixed = [0; N];
+    fixed[N - digits.len()..].copy_from_slice(digits);
+    Ok(fixed)
+}
 
 #[derive(Clone)]
 pub struct Reader<'a> {
@@ -105,6 +133,23 @@ pub trait Writer {
     fn put_str(&mut self, value: &str) {
         self.put_string(value.as_bytes());
     }
+
+    fn put_mpint(&mut self, unsigned: &[u8]) {
+        let start = unsigned
+            .iter()
+            .position(|byte| *byte != 0)
+            .unwrap_or(unsigned.len());
+        let digits = &unsigned[start..];
+        let sign_byte = digits
+            .first()
+            .is_some_and(|first| first & NEGATIVE_SIGN_BIT != 0);
+        let length = digits.len() + usize::from(sign_byte);
+        self.put_u32(u32::try_from(length).expect("an SSH number is shorter than 4 GiB"));
+        if sign_byte {
+            self.put_u8(0);
+        }
+        self.put_bytes(digits);
+    }
 }
 
 impl Writer for Vec<u8> {
@@ -134,6 +179,24 @@ pub const fn string_length(content_length: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_use_the_shortest_positive_encoding() {
+        let mut data = Vec::new();
+        data.put_mpint(&[0, 0, 0x7f, 1]);
+        data.put_mpint(&[0, 0x80]);
+        data.put_mpint(&[0, 0]);
+        assert_eq!(data, [0, 0, 0, 2, 0x7f, 1, 0, 0, 0, 2, 0, 0x80, 0, 0, 0, 0]);
+        let mut reader = Reader::new(&data);
+        assert_eq!(
+            fixed_number::<4>(reader.string().unwrap()),
+            Ok([0, 0, 0x7f, 1])
+        );
+        assert_eq!(fixed_number::<1>(reader.string().unwrap()), Ok([0x80]));
+        assert_eq!(fixed_number::<2>(reader.string().unwrap()), Ok([0, 0]));
+        assert_eq!(fixed_number::<1>(&[1, 0]), Err(NUMBER_TOO_LARGE));
+        assert_eq!(unsigned_number(&[0x80]), Err(NEGATIVE_NUMBER));
+    }
 
     #[test]
     fn reads_what_the_writer_writes() {
