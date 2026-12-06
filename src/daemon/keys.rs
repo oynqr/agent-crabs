@@ -493,7 +493,7 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
             path: path.to_owned(),
             constraints: KeyConstraints::default(),
         }),
-        PrivateKey::MlDsa44Ed25519(_) => Err(
+        PrivateKey::MlDsa44Ed25519(_) | PrivateKey::MlDsa87P384(_) => Err(
             "the file has a plaintext private key; use \"agent-crabs import\" to encrypt it".into(),
         ),
     }
@@ -645,4 +645,20 @@ pub fn load_with(
         removed: HashSet::new(),
     };
     (store, problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_composite_key_files_are_refused() {
+        for name in ["sshkey-mldsa44_ed25519_1", "sshkey-mldsa87_p384_1"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/openssh")
+                .join(name);
+            let error = sk_key(&path).err().unwrap();
+            assert!(error.contains("agent-crabs import"), "{name}: {error}");
+        }
+    }
 }

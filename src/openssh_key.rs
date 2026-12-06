@@ -1,4 +1,5 @@
 use crate::armor;
+use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 use crate::composite::{self, CompositeSeed};
 use crate::key::{self, PublicKey};
 use crate::wire::{FormatError, Reader};
@@ -17,10 +18,12 @@ const PUBLIC_MISMATCH: FormatError =
     FormatError("the public key does not agree with the private key");
 const BAD_PADDING: FormatError = FormatError("the private key padding is not correct");
 const UNSUPPORTED: FormatError = FormatError("this private key type is not supported");
+const BAD_PRIVATE_KEY: FormatError = FormatError("the private key is not valid");
 
 #[derive(Debug)]
 pub enum PrivateKey {
     MlDsa44Ed25519(CompositeSeed),
+    MlDsa87P384(Mldsa87P384Secret),
     SkEd25519 {
         application: Box<str>,
         flags: u8,
@@ -87,6 +90,18 @@ fn read_private_key(
                 return Err(PUBLIC_MISMATCH);
             }
             Ok(PrivateKey::MlDsa44Ed25519(seed))
+        }
+        PublicKey::MlDsa87P384(expected) => {
+            let public = reader.fixed_string::<{ mldsa87_p384::PUBLIC_KEY_LENGTH }>()?;
+            if public != expected.as_bytes() {
+                return Err(PUBLIC_MISMATCH);
+            }
+            let secret =
+                Mldsa87P384Secret::from_openssh(reader.string()?).map_err(|_| BAD_PRIVATE_KEY)?;
+            if secret.public_key() != *expected {
+                return Err(PUBLIC_MISMATCH);
+            }
+            Ok(PrivateKey::MlDsa87P384(secret))
         }
         PublicKey::SkEd25519 { key, application } => {
             let private_public = reader.fixed_string::<{ key::ED25519_PUBLIC_KEY_LENGTH }>()?;
@@ -193,6 +208,48 @@ mod tests {
             panic!("the key is not a composite key");
         };
         assert_eq!(parsed.as_bytes(), seed.as_bytes());
+    }
+
+    fn mldsa87_p384_fields(
+        public_key: &mldsa87_p384::Mldsa87P384PublicKey,
+        secret: &Mldsa87P384Secret,
+    ) -> Vec<u8> {
+        let (seed, scalar) = secret
+            .as_bytes()
+            .split_at(mldsa87_p384::MLDSA87_SEED_LENGTH);
+        let mut private = seed.to_vec();
+        private.put_mpint(scalar);
+        let mut fields = Vec::new();
+        fields.put_string(public_key.as_bytes());
+        fields.put_string(&private);
+        fields
+    }
+
+    #[test]
+    fn mldsa87_p384_key_is_parsed() {
+        let secret = Mldsa87P384Secret::generate().unwrap();
+        let public_key = PublicKey::MlDsa87P384(secret.public_key());
+        let text = Builder::default().build(
+            &public_key,
+            &mldsa87_p384_fields(&secret.public_key(), &secret),
+            "user@host",
+        );
+        let file = parse(&text).unwrap();
+        assert_eq!(file.public_key, public_key);
+        assert_eq!(file.comment, "user@host");
+        let PrivateKey::MlDsa87P384(parsed) = file.private_key else {
+            panic!("the key is not an ML-DSA-87 and P-384 key");
+        };
+        assert_eq!(parsed.as_bytes(), secret.as_bytes());
+    }
+
+    #[test]
+    fn mldsa87_p384_key_of_another_public_key_is_refused() {
+        let secret = Mldsa87P384Secret::generate().unwrap();
+        let other_key = Mldsa87P384Secret::generate().unwrap().public_key();
+        let fields = mldsa87_p384_fields(&other_key, &secret);
+        let text = Builder::default().build(&PublicKey::MlDsa87P384(other_key), &fields, "");
+        assert_eq!(parse(&text).err(), Some(PUBLIC_MISMATCH));
     }
 
     #[test]

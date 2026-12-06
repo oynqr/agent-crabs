@@ -1,5 +1,6 @@
 use super::destination::RESTRICT_DESTINATION_EXTENSION;
-use crate::composite;
+use crate::composite::{self, mldsa87_p384};
+use crate::hostkey::{COMPOSITE_CERTIFICATE_ALGORITHM, MLDSA87_P384_CERTIFICATE_ALGORITHM};
 use crate::key::{
     ED25519_PUBLIC_KEY_LENGTH, SK_ED25519_ALGORITHM, SK_ED25519_CERTIFICATE_ALGORITHM,
 };
@@ -121,7 +122,10 @@ impl<'a> AddIdentity<'a> {
                 let certificate = reader.string()?;
                 read_sk(reader, Some(certificate))?
             }
-            composite::ALGORITHM => {
+            composite::ALGORITHM
+            | mldsa87_p384::ALGORITHM
+            | COMPOSITE_CERTIFICATE_ALGORITHM
+            | MLDSA87_P384_CERTIFICATE_ALGORITHM => {
                 return Ok(Self {
                     key: AddedKey::PlaintextComposite,
                     comment: &[],
@@ -143,5 +147,33 @@ impl<'a> AddIdentity<'a> {
             comment,
             constraints,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::Writer as _;
+
+    #[test]
+    fn plaintext_composite_keys_and_certificates_are_recognized() {
+        for algorithm in [
+            composite::ALGORITHM,
+            mldsa87_p384::ALGORITHM,
+            COMPOSITE_CERTIFICATE_ALGORITHM,
+            MLDSA87_P384_CERTIFICATE_ALGORITHM,
+        ] {
+            let mut body = Vec::new();
+            body.put_str(algorithm);
+            body.put_string(&[0; 32]);
+            let added = AddIdentity::parse(&mut Reader::new(&body)).unwrap();
+            assert_eq!(added.key, AddedKey::PlaintextComposite, "{algorithm}");
+        }
+        let mut body = Vec::new();
+        body.put_str("ssh-ed25519");
+        assert_eq!(
+            AddIdentity::parse(&mut Reader::new(&body)).unwrap().key,
+            AddedKey::Unsupported("ssh-ed25519")
+        );
     }
 }

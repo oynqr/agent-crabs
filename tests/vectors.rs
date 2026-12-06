@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use agent_crabs::armor;
+use agent_crabs::composite::mldsa87_p384;
 use agent_crabs::composite::{CompositePublicKey, CompositeSeed};
-use agent_crabs::key::PublicKey;
+use agent_crabs::hostkey::HostKey;
+use agent_crabs::key::{PublicKey, signature_blob};
 use agent_crabs::keyfile::{HmacSecretOutput, KeyFile, SaltSecret, WrapFlags};
 use agent_crabs::openssh_key::{self, PrivateKey};
 use agent_crabs::sshsig::Signature;
-use agent_crabs::wire::Writer as _;
+use agent_crabs::wire::{Reader, Writer as _};
 use base64ct::{Base64, Encoding as _};
 
 const KEY_LABEL: &str = "OPENSSH PRIVATE KEY";
@@ -23,6 +26,17 @@ const COMPOSITE_PUBLIC: &str = include_str!("data/openssh/sshkey-mldsa44_ed25519
 const SK_SIGNATURE: &str = include_str!("data/openssh/sshsig-ed25519_sk.sig");
 const COMPOSITE_SIGNATURE: &str = include_str!("data/openssh/sshsig-mldsa44-ed25519.sig");
 const KEY_FILE_VECTOR: &str = include_str!("data/keyfile/vector-1");
+const MLDSA87_KEY: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1");
+const MLDSA87_PUBLIC: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1.pub");
+const MLDSA87_CERTIFICATE: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1-cert.pub");
+const MLDSA87_CERTIFICATE_FINGERPRINT: &str =
+    include_str!("data/openssh/sshkey-mldsa87_p384_1-cert.fp");
+const MLDSA87_SIGNATURE: &str = include_str!("data/openssh/sshsig-mldsa87-p384.sig");
+const MLDSA87_CERTIFICATE_VALID_TIME: u64 = 1_000_000_000;
+const MLDSA87_SAMPLE_STRIDE: usize = 61;
+const MLDSA87_MAXIMUM_HINTS: usize = 75;
+const MLDSA87_ROWS: usize = 8;
+const MLDSA87_HINT_LENGTH: usize = MLDSA87_MAXIMUM_HINTS + MLDSA87_ROWS;
 const VECTOR_SALT_SECRET_ID: &str = "7611dc7411d57395116c5d663853ee74";
 const VECTOR_HMAC_SECRET_SALT: &str =
     "b4e403a844ec63bd58cbd26a1d4497502ae07a5639f53cae4a0d709e7f656ef3";
@@ -100,6 +114,9 @@ fn check_key_file(private: &str, public_line: &str, fingerprint: Option<&str>) {
     match file.private_key {
         PrivateKey::MlDsa44Ed25519(seed) => {
             assert_eq!(PublicKey::MlDsa44Ed25519(seed.public_key()), public_key);
+        }
+        PrivateKey::MlDsa87P384(secret) => {
+            assert_eq!(PublicKey::MlDsa87P384(secret.public_key()), public_key);
         }
         PrivateKey::SkEd25519 {
             application,
@@ -182,6 +199,128 @@ fn changed_signatures_do_not_verify() {
             if let Ok(signature) = Signature::parse(&changed) {
                 assert!(signature.verify(SIGNED_DATA, namespace()).is_err());
             }
+        }
+    }
+}
+
+#[test]
+fn mldsa87_p384_signatures_verify() {
+    check_signature(
+        MLDSA87_SIGNATURE,
+        include_str!("data/openssh/sshsig-mldsa87-p384.pub"),
+    );
+}
+
+#[test]
+fn mldsa87_p384_key_files_parse() {
+    check_key_file(
+        MLDSA87_KEY,
+        MLDSA87_PUBLIC,
+        Some(include_str!("data/openssh/sshkey-mldsa87_p384_1.fp")),
+    );
+    check_key_file(
+        include_str!("data/openssh/sshkey-mldsa87_p384_2"),
+        include_str!("data/openssh/sshkey-mldsa87_p384_2.pub"),
+        Some(include_str!("data/openssh/sshkey-mldsa87_p384_2.fp")),
+    );
+    check_key_file(
+        include_str!("data/openssh/sshsig-mldsa87-p384"),
+        include_str!("data/openssh/sshsig-mldsa87-p384.pub"),
+        None,
+    );
+}
+
+#[test]
+fn mldsa87_p384_host_certificate_is_verified() {
+    let mut fields = MLDSA87_CERTIFICATE.split_whitespace();
+    assert_eq!(fields.next(), Some("ssh-mldsa87-p384-cert"));
+    let blob = Base64::decode_vec(fields.next().unwrap()).unwrap();
+    let host_key = HostKey::parse(&blob).unwrap();
+    assert_eq!(
+        host_key.fingerprint(),
+        public_key(MLDSA87_PUBLIC).fingerprint()
+    );
+    assert!(MLDSA87_CERTIFICATE_FINGERPRINT.contains(&host_key.fingerprint().to_string()));
+    let certificate = host_key.certificate().unwrap();
+    assert!(certificate.permits_host(&blob, "host1", MLDSA87_CERTIFICATE_VALID_TIME));
+    assert!(certificate.permits_host(&blob, "host2", MLDSA87_CERTIFICATE_VALID_TIME));
+    assert!(!certificate.permits_host(&blob, "host3", MLDSA87_CERTIFICATE_VALID_TIME));
+
+    let PrivateKey::MlDsa87P384(secret) = openssh_key::parse(MLDSA87_KEY).unwrap().private_key
+    else {
+        panic!("the vector is not an ML-DSA-87 and P-384 key");
+    };
+    let signature = signature_blob(mldsa87_p384::ALGORITHM, &secret.sign(b"session").unwrap());
+    host_key.verify(b"session", &signature).unwrap();
+    assert!(host_key.verify(b"other session", &signature).is_err());
+}
+
+fn position(body: &[u8], part: &[u8]) -> usize {
+    body.windows(part.len())
+        .position(|window| window == part)
+        .unwrap()
+}
+
+fn mldsa87_p384_large_parts(body: &[u8]) -> [Range<usize>; 2] {
+    let signature = Signature::parse(body).unwrap();
+    let PublicKey::MlDsa87P384(key) = &signature.public_key else {
+        panic!("the vector is not an ML-DSA-87 and P-384 signature");
+    };
+    let mldsa87_key = &key.as_bytes()[..mldsa87_p384::MLDSA87_PUBLIC_KEY_LENGTH];
+    let mut blob = Reader::new(&signature.signature_blob);
+    blob.str().unwrap();
+    let mldsa87_signature =
+        &blob.string().unwrap()[..mldsa87_p384::MLDSA87_SIGNATURE_LENGTH - MLDSA87_HINT_LENGTH];
+    let key_start = position(body, mldsa87_key);
+    let signature_start = position(body, mldsa87_signature);
+    [
+        key_start..key_start + mldsa87_key.len(),
+        signature_start..signature_start + mldsa87_signature.len(),
+    ]
+}
+
+fn sampled_mutations(body: &[u8]) -> Vec<Vec<u8>> {
+    let large_parts = mldsa87_p384_large_parts(body);
+    let sampled = |index: usize| {
+        index.is_multiple_of(MLDSA87_SAMPLE_STRIDE)
+            || !large_parts.iter().any(|part| part.contains(&index))
+    };
+    let mut all: Vec<Vec<u8>> = (0..body.len())
+        .filter(|length| sampled(*length))
+        .map(|length| body[..length].to_vec())
+        .collect();
+    for index in (0..body.len()).filter(|index| sampled(*index)) {
+        for value in [0x00, 0x7f, 0x80, 0xff] {
+            if body[index] != value {
+                let mut changed = body.to_vec();
+                changed[index] = value;
+                all.push(changed);
+            }
+        }
+    }
+    let mut longer = body.to_vec();
+    longer.push(0);
+    all.push(longer);
+    all
+}
+
+#[test]
+fn changed_mldsa87_p384_key_files_keep_their_public_key_or_fail() {
+    let expected = public_key(MLDSA87_PUBLIC);
+    let body = armor::decode(MLDSA87_KEY, KEY_LABEL).unwrap();
+    for changed in mutations(&body) {
+        if let Ok(file) = openssh_key::parse(&armor::encode(&changed, KEY_LABEL)) {
+            assert_eq!(file.public_key, expected);
+        }
+    }
+}
+
+#[test]
+fn changed_mldsa87_p384_signatures_do_not_verify() {
+    let body = armor::decode(MLDSA87_SIGNATURE, SIGNATURE_LABEL).unwrap();
+    for changed in sampled_mutations(&body) {
+        if let Ok(signature) = Signature::parse(&changed) {
+            assert!(signature.verify(SIGNED_DATA, namespace()).is_err());
         }
     }
 }

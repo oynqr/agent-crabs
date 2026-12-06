@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use sha2::{Digest as _, Sha256, Sha512};
 
+use crate::composite::mldsa87_p384::{self, Mldsa87P384PublicKey};
 use crate::composite::{self, CompositePublicKey};
 use crate::key::{
     ED25519_ALGORITHM, ED25519_PUBLIC_KEY_LENGTH, Fingerprint, PublicKey, SK_ED25519_ALGORITHM,
@@ -27,6 +28,7 @@ pub const ECDSA_P384_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp384-cert-v01
 pub const ECDSA_P521_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp521-cert-v01@openssh.com";
 pub const RSA_CERTIFICATE_ALGORITHM: &str = "ssh-rsa-cert-v01@openssh.com";
 pub const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
+pub const MLDSA87_P384_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa87-p384-cert";
 pub const MINIMUM_RSA_BITS: usize = 1024;
 pub const MAXIMUM_RSA_BITS: usize = 16384;
 pub const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
@@ -197,6 +199,9 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
         composite::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa44Ed25519(
             CompositePublicKey::from_bytes(reader.fixed_string()?),
         ))),
+        mldsa87_p384::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa87P384(
+            Mldsa87P384PublicKey::read(reader)?,
+        ))),
         ECDSA_P256_ALGORITHM => read_curve(reader, "nistp256", P256_FIELD_LENGTH, |point| {
             p256::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()
         })
@@ -227,6 +232,7 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
 pub fn certificate_base(algorithm: &str) -> Option<&str> {
     match algorithm {
         COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
+        MLDSA87_P384_CERTIFICATE_ALGORITHM => Some(mldsa87_p384::ALGORITHM),
         SK_ED25519_CERTIFICATE_ALGORITHM => Some(SK_ED25519_ALGORITHM),
         SK_ECDSA_P256_CERTIFICATE_ALGORITHM => Some(SK_ECDSA_P256_ALGORITHM),
         ED25519_HOST_CERTIFICATE_ALGORITHM => Some(ED25519_ALGORITHM),
@@ -494,6 +500,7 @@ mod tests {
 
     use super::*;
     use crate::composite::CompositeSeed;
+    use crate::composite::mldsa87_p384::Mldsa87P384Secret;
     use crate::key::signature_blob;
     use crate::wire::{NEGATIVE_NUMBER, NEGATIVE_SIGN_BIT, Writer as _};
 
@@ -550,6 +557,34 @@ mod tests {
                 signature_blob(composite::ALGORITHM, &signing_key.sign(data).unwrap()[..])
             }),
         }
+    }
+
+    fn mldsa87_p384_key() -> TestKey {
+        let secret = Mldsa87P384Secret::from_bytes(&[5; mldsa87_p384::SECRET_LENGTH]).unwrap();
+        TestKey {
+            blob: PublicKey::MlDsa87P384(secret.public_key()).to_blob(),
+            sign: Box::new(move |data| {
+                signature_blob(mldsa87_p384::ALGORITHM, &secret.sign(data).unwrap())
+            }),
+        }
+    }
+
+    #[test]
+    fn mldsa87_p384_host_keys_and_certificates_are_verified() {
+        let host = mldsa87_p384_key();
+        check(&host);
+        let authority = ed25519_key(2);
+        let blob = certificate(MLDSA87_P384_CERTIFICATE_ALGORITHM, &host.blob, &authority);
+        let certified = HostKey::parse(&blob).unwrap();
+        let signature = (host.sign)(SESSION_ID);
+        assert_eq!(certified.verify(SESSION_ID, &signature), Ok(()));
+        assert!(certified.verify(b"other session", &signature).is_err());
+        let expected = Fingerprint(Sha256::digest(&host.blob).into());
+        assert_eq!(certified.fingerprint(), expected);
+        assert_eq!(plain_fingerprint(&blob), expected);
+
+        let wrong_name = certificate(COMPOSITE_CERTIFICATE_ALGORITHM, &host.blob, &authority);
+        assert!(HostKey::parse(&wrong_name).is_err());
     }
 
     fn curve_blob(algorithm: &str, curve: &str, point: &[u8]) -> Vec<u8> {

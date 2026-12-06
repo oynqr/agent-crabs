@@ -5,8 +5,9 @@ use std::sync::Arc;
 use base64ct::{Base64, Base64Unpadded, Encoding as _};
 use sha2::{Digest, Sha256};
 
+use crate::composite::mldsa87_p384::{self, Mldsa87P384PublicKey};
 use crate::composite::{self, CompositeError, CompositePublicKey};
-use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM};
+use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM, MLDSA87_P384_CERTIFICATE_ALGORITHM};
 use crate::wire::{self, FormatError, Reader, Writer};
 
 pub const ED25519_ALGORITHM: &str = "ssh-ed25519";
@@ -93,6 +94,7 @@ impl Hash for UserCertificate {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PublicKey {
     MlDsa44Ed25519(CompositePublicKey),
+    MlDsa87P384(Mldsa87P384PublicKey),
     SkEd25519 {
         key: [u8; ED25519_PUBLIC_KEY_LENGTH],
         application: Box<str>,
@@ -105,6 +107,7 @@ impl PublicKey {
     pub fn algorithm(&self) -> &'static str {
         match self {
             Self::MlDsa44Ed25519(_) => composite::ALGORITHM,
+            Self::MlDsa87P384(_) => mldsa87_p384::ALGORITHM,
             Self::SkEd25519 { .. } => SK_ED25519_ALGORITHM,
             Self::Ed25519(_) => ED25519_ALGORITHM,
             Self::Certificate(certificate) => certificate.key.certificate_algorithm(),
@@ -114,6 +117,7 @@ impl PublicKey {
     pub fn certificate_algorithm(&self) -> &'static str {
         match self {
             Self::MlDsa44Ed25519(_) => COMPOSITE_CERTIFICATE_ALGORITHM,
+            Self::MlDsa87P384(_) => MLDSA87_P384_CERTIFICATE_ALGORITHM,
             Self::SkEd25519 { .. } => SK_ED25519_CERTIFICATE_ALGORITHM,
             Self::Ed25519(_) => ED25519_CERTIFICATE_ALGORITHM,
             Self::Certificate(certificate) => certificate.key.certificate_algorithm(),
@@ -132,6 +136,7 @@ impl PublicKey {
             composite::ALGORITHM => Ok(Self::MlDsa44Ed25519(CompositePublicKey::from_bytes(
                 reader.fixed_string()?,
             ))),
+            mldsa87_p384::ALGORITHM => Mldsa87P384PublicKey::read(reader).map(Self::MlDsa87P384),
             SK_ED25519_ALGORITHM => Ok(Self::SkEd25519 {
                 key: *reader.fixed_string()?,
                 application: reader.str()?.into(),
@@ -161,6 +166,9 @@ impl PublicKey {
             Self::MlDsa44Ed25519(_) => {
                 name_length + wire::string_length(composite::PUBLIC_KEY_LENGTH)
             }
+            Self::MlDsa87P384(_) => {
+                name_length + wire::string_length(mldsa87_p384::PUBLIC_KEY_LENGTH)
+            }
             Self::SkEd25519 { application, .. } => {
                 name_length
                     + wire::string_length(ED25519_PUBLIC_KEY_LENGTH)
@@ -174,6 +182,10 @@ impl PublicKey {
     pub fn write_blob(&self, output: &mut Vec<u8>) {
         match self {
             Self::MlDsa44Ed25519(key) => {
+                output.put_str(self.algorithm());
+                output.put_string(key.as_bytes());
+            }
+            Self::MlDsa87P384(key) => {
                 output.put_str(self.algorithm());
                 output.put_string(key.as_bytes());
             }
@@ -252,6 +264,12 @@ impl PublicKey {
             Self::MlDsa44Ed25519(key) => {
                 let mut reader = self.signature_reader(signature_blob)?;
                 let signature = reader.fixed_string::<{ composite::SIGNATURE_LENGTH }>()?;
+                reader.finish()?;
+                Ok(key.verify(data, signature)?)
+            }
+            Self::MlDsa87P384(key) => {
+                let mut reader = self.signature_reader(signature_blob)?;
+                let signature = reader.string()?;
                 reader.finish()?;
                 Ok(key.verify(data, signature)?)
             }
@@ -488,6 +506,44 @@ mod tests {
             PublicKey::from_blob(&certificate_for(&sk, &authority, &user_fields)).unwrap();
         assert_eq!(sk_certificate.algorithm(), SK_ED25519_CERTIFICATE_ALGORITHM);
         assert_eq!(sk_certificate.plain(), &sk);
+    }
+
+    #[test]
+    fn mldsa87_p384_user_certificates_act_as_their_keys() {
+        use crate::agent::destination::testing::{CertificateFields, certificate_named, host};
+        use crate::composite::mldsa87_p384::Mldsa87P384Secret;
+        let authority = host(9);
+        let user_fields = CertificateFields {
+            host: false,
+            ..CertificateFields::default()
+        };
+        let secret = Mldsa87P384Secret::from_bytes(&[3; mldsa87_p384::SECRET_LENGTH]).unwrap();
+        let key = PublicKey::MlDsa87P384(secret.public_key());
+        let blob = certificate_named(
+            MLDSA87_P384_CERTIFICATE_ALGORITHM,
+            &key,
+            &authority,
+            &user_fields,
+        );
+        let certified = PublicKey::from_blob(&blob).unwrap();
+        assert_eq!(certified.algorithm(), MLDSA87_P384_CERTIFICATE_ALGORITHM);
+        assert_eq!(certified.plain(), &key);
+        assert_eq!(certified.fingerprint(), key.fingerprint());
+        assert_eq!(certified.blob_length(), blob.len());
+        assert_eq!(certified.to_blob(), blob);
+        let signature = signature_blob(mldsa87_p384::ALGORITHM, &secret.sign(b"data").unwrap());
+        assert_eq!(certified.verify(b"data", &signature), Ok(()));
+        assert_eq!(
+            certified.verify(b"other", &signature),
+            Err(SignatureError::Invalid)
+        );
+        for alias in [
+            COMPOSITE_CERTIFICATE_ALGORITHM,
+            "ssh-mldsa87-p384-cert-v01@openssh.com",
+        ] {
+            let wrong = certificate_named(alias, &key, &authority, &user_fields);
+            assert!(PublicKey::from_blob(&wrong).is_err(), "{alias}");
+        }
     }
 
     #[test]

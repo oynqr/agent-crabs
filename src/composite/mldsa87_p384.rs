@@ -6,7 +6,7 @@ use p384::ecdsa::signature::{Signer as _, Verifier as _};
 use zeroize::Zeroize;
 
 use super::{CompositeError, PREFIX, SHA512_LENGTH, representative};
-use crate::wire::{self, Reader, Writer as _};
+use crate::wire::{self, FormatError, Reader, Writer as _};
 
 pub const ALGORITHM: &str = "ssh-mldsa87-p384";
 pub const LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";
@@ -27,6 +27,8 @@ pub const MAXIMUM_SIGNATURE_LENGTH: usize =
     MLDSA87_SIGNATURE_LENGTH + 2 * wire::string_length(SIGN_BYTE_LENGTH + P384_SCALAR_LENGTH);
 
 const UNCOMPRESSED_POINT: u8 = 4;
+const INVALID_PUBLIC_KEY: FormatError =
+    FormatError("the ML-DSA-87 and P-384 public key is not valid");
 const HALF_ORDER_LENGTH: usize = P384_SCALAR_LENGTH / 2;
 const P384_ORDER_MINUS_ONE: [u8; P384_SCALAR_LENGTH] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -53,6 +55,10 @@ fn invalid_signature<E>(_: E) -> CompositeError {
     CompositeError::InvalidSignature
 }
 
+fn invalid_private_key<E>(_: E) -> CompositeError {
+    CompositeError::InvalidPrivateKey
+}
+
 fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
     representative(LABEL, message)
 }
@@ -65,6 +71,10 @@ impl Mldsa87P384PublicKey {
         let key = Self(Arc::new(*bytes));
         key.p384()?;
         Ok(key)
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> wire::Result<Self> {
+        Self::from_bytes(reader.fixed_string()?).map_err(|_| INVALID_PUBLIC_KEY)
     }
 
     pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_LENGTH] {
@@ -83,10 +93,6 @@ impl Mldsa87P384PublicKey {
             .fixed_string::<P384_POINT_LENGTH>()
             .map_err(|_| CompositeError::InvalidPublicKey)?;
         if point[0] != UNCOMPRESSED_POINT {
-            return Err(CompositeError::InvalidPublicKey);
-        }
-        let (x, y) = point[POINT_TAG_LENGTH..].split_at(P384_SCALAR_LENGTH);
-        if all_zero(&x[..HALF_ORDER_LENGTH]) || all_zero(&y[..HALF_ORDER_LENGTH]) {
             return Err(CompositeError::InvalidPublicKey);
         }
         p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
@@ -142,6 +148,26 @@ impl Mldsa87P384Secret {
     pub fn from_bytes(bytes: &[u8; SECRET_LENGTH]) -> Result<Self, CompositeError> {
         let mut secret = Self(Box::new([0; SECRET_LENGTH]));
         secret.0.copy_from_slice(bytes);
+        secret.check_scalar()?;
+        Ok(secret)
+    }
+
+    pub fn from_openssh(private: &[u8]) -> Result<Self, CompositeError> {
+        let mut reader = Reader::new(private);
+        let seed = reader
+            .array::<MLDSA87_SEED_LENGTH>()
+            .map_err(invalid_private_key)?;
+        let digits = reader
+            .string()
+            .and_then(wire::unsigned_number)
+            .map_err(invalid_private_key)?;
+        reader.finish().map_err(invalid_private_key)?;
+        let padding = P384_SCALAR_LENGTH
+            .checked_sub(digits.len())
+            .ok_or(CompositeError::InvalidPrivateKey)?;
+        let mut secret = Self(Box::new([0; SECRET_LENGTH]));
+        secret.0[..MLDSA87_SEED_LENGTH].copy_from_slice(seed);
+        secret.0[MLDSA87_SEED_LENGTH + padding..].copy_from_slice(digits);
         secret.check_scalar()?;
         Ok(secret)
     }
@@ -480,6 +506,80 @@ mod tests {
             }
         }
         panic!("the signatures did not have both scalar forms");
+    }
+
+    fn openssh_private_part(seed: &[u8], scalar: &[u8]) -> Vec<u8> {
+        let mut private = seed.to_vec();
+        private.put_mpint(scalar);
+        private
+    }
+
+    #[test]
+    fn openssh_private_parts_are_read() {
+        let expected = kat_value("keySk");
+        let (seed, scalar) = expected.split_at(MLDSA87_SEED_LENGTH);
+        let secret = Mldsa87P384Secret::from_openssh(&openssh_private_part(seed, scalar)).unwrap();
+        assert_eq!(&secret.as_bytes()[..], &expected[..]);
+
+        let mut short_scalar = [0; P384_SCALAR_LENGTH];
+        short_scalar[HALF_ORDER_LENGTH..].fill(0x11);
+        short_scalar[HALF_ORDER_LENGTH - 1] = 1;
+        let secret =
+            Mldsa87P384Secret::from_openssh(&openssh_private_part(seed, &short_scalar)).unwrap();
+        assert_eq!(&secret.as_bytes()[MLDSA87_SEED_LENGTH..], &short_scalar[..]);
+    }
+
+    #[test]
+    fn invalid_openssh_private_parts_are_refused() {
+        let expected = kat_value("keySk");
+        let (seed, scalar) = expected.split_at(MLDSA87_SEED_LENGTH);
+        let valid = openssh_private_part(seed, scalar);
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        let mut negative = seed.to_vec();
+        negative.put_string(&[wire::NEGATIVE_SIGN_BIT]);
+        let mut too_long = seed.to_vec();
+        too_long.put_string(&[1; P384_SCALAR_LENGTH + 1]);
+        let mut zero = seed.to_vec();
+        zero.put_mpint(&[]);
+        let mut largest = seed.to_vec();
+        largest.put_mpint(&P384_ORDER_MINUS_ONE);
+        let cases = [
+            &valid[..MLDSA87_SEED_LENGTH - 1],
+            &valid[..valid.len() - 1],
+            &trailing,
+            &negative,
+            &too_long,
+            &zero,
+            &largest,
+        ];
+        for case in cases {
+            assert_eq!(
+                Mldsa87P384Secret::from_openssh(case).err(),
+                Some(CompositeError::InvalidPrivateKey)
+            );
+        }
+    }
+
+    #[test]
+    fn public_keys_are_read_from_ssh_strings() {
+        let public = kat_value("keyPk");
+        let mut data = Vec::new();
+        data.put_string(&public);
+        let mut reader = Reader::new(&data);
+        let key = Mldsa87P384PublicKey::read(&mut reader).unwrap();
+        assert_eq!(&key.as_bytes()[..], &public[..]);
+        reader.finish().unwrap();
+
+        let mut changed = public.clone();
+        changed[MLDSA87_PUBLIC_KEY_LENGTH + wire::string_length(0)] = COMPRESSED_POINT;
+        let mut data = Vec::new();
+        data.put_string(&changed);
+        assert_eq!(
+            Mldsa87P384PublicKey::read(&mut Reader::new(&data)).err(),
+            Some(INVALID_PUBLIC_KEY)
+        );
+        assert!(Mldsa87P384PublicKey::read(&mut Reader::new(&data[..data.len() - 1])).is_err());
     }
 
     #[test]
