@@ -11,15 +11,17 @@ use zeroize::Zeroizing;
 
 use agent_crabs::agent::SignPurpose;
 use agent_crabs::composite::CompositeSeed;
-use agent_crabs::daemon::keys::{KeyConstraints, KeySource, LoadedKey, StoredKey};
+use agent_crabs::composite::mldsa87_p384::{self, Mldsa87P384Secret};
+use agent_crabs::daemon::keys::{KeyConstraints, KeySource, LoadedKey, StoredAlgorithm, StoredKey};
 use agent_crabs::daemon::session::Session;
 use agent_crabs::daemon::ticket::{
-    ProcTerminals, Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose, TicketRequest,
-    Tickets,
+    Prepared, ProcTerminals, Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose,
+    TicketRequest, Tickets,
 };
-use agent_crabs::key::PublicKey;
 use agent_crabs::keyfile::{
-    Credential, HmacSecretOutput, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
+    AlgorithmSecret, CompositeAlgorithm, Credential, HmacSecretOutput, KeyFileOf,
+    Mldsa44Ed25519Algorithm, Mldsa87P384Algorithm, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret,
+    WrapFlags,
 };
 use agent_crabs::keyring::{SEED_LENGTH, TicketStore};
 use agent_crabs::prompt::protocol::Description;
@@ -35,6 +37,7 @@ const SEED: [u8; SEED_LENGTH] = [0x66; SEED_LENGTH];
 const TICKETS_FOR_MEMORY: usize = 100;
 const KIB: usize = 1024;
 const HASH: [u8; 64] = [0; 64];
+const MLDSA87_P384_SECRET: [u8; mldsa87_p384::SECRET_LENGTH] = [0x66; mldsa87_p384::SECRET_LENGTH];
 
 struct FixedTerminal {
     tty: u32,
@@ -70,6 +73,15 @@ fn own_pidfd() -> OwnedFd {
 }
 
 fn composite_key() -> LoadedKey {
+    loaded_key(&CompositeSeed::from_bytes(&SEED), |file| {
+        StoredKey::Composite(Box::new(file))
+    })
+}
+
+fn loaded_key<S: AlgorithmSecret>(
+    secret: &S,
+    stored: impl FnOnce(KeyFileOf<S::Algorithm>) -> StoredKey,
+) -> LoadedKey {
     let salt_secret = SaltSecret::from_bytes(&[0x55; SECRET_LENGTH]);
     let new = NewKeyFile::new(&salt_secret).unwrap();
     let pending = new.prepare_wrap(&salt_secret).unwrap();
@@ -82,16 +94,12 @@ fn composite_key() -> LoadedKey {
     };
     let output = HmacSecretOutput::from_bytes(&[7; SECRET_LENGTH]);
     let file = new
-        .finish(
-            &CompositeSeed::from_bytes(&SEED),
-            "bench@tickets",
-            vec![(credential, pending, output)],
-        )
+        .finish(secret, "bench@tickets", vec![(credential, pending, output)])
         .unwrap();
     LoadedKey {
-        public_key: PublicKey::MlDsa44Ed25519(file.public_key().clone()),
+        public_key: file.ssh_public_key(),
         comment: file.comment().to_owned(),
-        stored: StoredKey::Composite(Box::new(file)),
+        stored: stored(file),
         source: KeySource::State,
         path: PathBuf::new(),
         constraints: KeyConstraints::default(),
@@ -205,5 +213,82 @@ fn tickets(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, tickets);
+fn sign_from_ticket<K: StoredAlgorithm>(
+    key: &LoadedKey,
+    tickets: &Tickets,
+    prepared: &Prepared,
+    signed_data: &[u8],
+) -> Box<[u8]> {
+    let file = K::stored_file(&key.stored).unwrap();
+    let mut secret = Zeroizing::new(K::empty_secret());
+    assert!(tickets.take_secret(prepared, AsMut::<[u8]>::as_mut(&mut *secret)));
+    let signing_key = file.signing_key_from_seed(&secret).unwrap();
+    drop(secret);
+    K::sign(&signing_key, signed_data).unwrap()
+}
+
+fn signatures_from_tickets(criterion: &mut Criterion) {
+    let tickets = start(TicketStore::open().unwrap(), TTY);
+    let signed = SignedData {
+        namespace: "git",
+        hash_algorithm: HashAlgorithm::Sha512,
+        hash: &HASH,
+    };
+    let signed_data = signed.encode();
+    let purpose = SignPurpose::Signature(signed);
+    let session = Session::default();
+    let pidfd = own_pidfd();
+    let mldsa87_secret = Mldsa87P384Secret::from_bytes(&MLDSA87_P384_SECRET).unwrap();
+    let keys = [
+        composite_key(),
+        loaded_key(&mldsa87_secret, |file| {
+            StoredKey::Mldsa87P384(Box::new(file))
+        }),
+    ];
+    let prepared: Vec<Prepared> = keys
+        .iter()
+        .map(|key| {
+            let request = TicketRequest {
+                key,
+                fingerprint: key.public_key.fingerprint(),
+                purpose: &purpose,
+                session: &session,
+                pid: std::process::id(),
+                pidfd: pidfd.as_fd(),
+            };
+            tickets.prepare(&request, || Some(description())).unwrap()
+        })
+        .collect();
+    let mldsa44_secret = CompositeSeed::from_bytes(&SEED);
+    assert!(tickets.grant_secret(&prepared[0], mldsa44_secret.secret_bytes()));
+    assert!(tickets.grant_secret(&prepared[1], mldsa87_secret.secret_bytes()));
+    let mut secret = Zeroizing::new(Mldsa87P384Algorithm::empty_secret());
+    criterion.bench_function("take mldsa87-p384", |bencher| {
+        bencher.iter(|| black_box(tickets.take_secret(black_box(&prepared[1]), &mut *secret)));
+    });
+    assert!(tickets.take_secret(&prepared[1], &mut *secret));
+    assert_eq!(&*secret, mldsa87_secret.as_bytes());
+    criterion.bench_function("sign from a ticket mldsa44-ed25519", |bencher| {
+        bencher.iter(|| {
+            black_box(sign_from_ticket::<Mldsa44Ed25519Algorithm>(
+                &keys[0],
+                &tickets,
+                &prepared[0],
+                &signed_data,
+            ))
+        });
+    });
+    criterion.bench_function("sign from a ticket mldsa87-p384", |bencher| {
+        bencher.iter(|| {
+            black_box(sign_from_ticket::<Mldsa87P384Algorithm>(
+                &keys[1],
+                &tickets,
+                &prepared[1],
+                &signed_data,
+            ))
+        });
+    });
+}
+
+criterion_group!(benches, tickets, signatures_from_tickets);
 criterion_main!(benches);

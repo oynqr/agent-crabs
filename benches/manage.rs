@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use agent_crabs::agent::message::EXTENSION;
 use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 
 use agent_crabs::daemon::keys::{self, KeyStore};
 use agent_crabs::daemon::manage::Management;
@@ -15,7 +16,8 @@ use agent_crabs::daemon::salt::SaltCell;
 use agent_crabs::daemon::server::{Daemon, UnavailableSigner};
 use agent_crabs::key::PublicKey;
 use agent_crabs::keyfile::{
-    Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
+    AlgorithmSecret, Credential, HmacSecretOutput, KeyFileOf, NewKeyFile, RP_ID, SECRET_LENGTH,
+    SaltSecret, WrapFlags,
 };
 use agent_crabs::manage::{
     EXPORT_EXTENSION, LIST_EXTENSION, STATUS_EXTENSION, SaltOrigin, encode_fingerprint,
@@ -28,13 +30,17 @@ const KEYS: usize = 32;
 const WRAPS: usize = 2;
 const SALT: [u8; SECRET_LENGTH] = [0x11; SECRET_LENGTH];
 const KIB: usize = 1024;
-const STORES_FOR_MEMORY: usize = 16;
+const STORES_FOR_MEMORY: usize = 128;
 
 fn output(wrap: usize) -> HmacSecretOutput {
     HmacSecretOutput::from_bytes(&[u8::try_from(wrap + 1).unwrap(); SECRET_LENGTH])
 }
 
-fn key_file(salt_secret: &SaltSecret, number: usize) -> KeyFile {
+fn key_file<S: AlgorithmSecret>(
+    salt_secret: &SaltSecret,
+    number: usize,
+    secret: &S,
+) -> KeyFileOf<S::Algorithm> {
     let new = NewKeyFile::new(salt_secret).unwrap();
     let wraps = (0..WRAPS)
         .map(|wrap| {
@@ -52,8 +58,16 @@ fn key_file(salt_secret: &SaltSecret, number: usize) -> KeyFile {
             )
         })
         .collect();
-    let seed = CompositeSeed::from_bytes(&[u8::try_from(number).unwrap(); 64]);
-    new.finish(&seed, &format!("user{number}@example.org"), wraps)
+    new.finish(secret, &format!("user{number}@example.org"), wraps)
+        .unwrap()
+}
+
+fn mldsa44_secret(number: usize) -> CompositeSeed {
+    CompositeSeed::from_bytes(&[u8::try_from(number).unwrap(); 64])
+}
+
+fn mldsa87_secret(number: usize) -> Mldsa87P384Secret {
+    Mldsa87P384Secret::from_bytes(&[u8::try_from(number + 1).unwrap(); mldsa87_p384::SECRET_LENGTH])
         .unwrap()
 }
 
@@ -66,21 +80,30 @@ impl Drop for State {
 }
 
 fn state(salt_secret: &SaltSecret) -> (State, Vec<String>) {
-    let root =
-        std::env::temp_dir().join(format!("agent-crabs-manage-bench-{}", std::process::id()));
+    write_state("agent-crabs-manage-bench", |number| {
+        let file = key_file(salt_secret, number, &mldsa44_secret(number));
+        (file.ssh_public_key(), file.to_armored())
+    })
+}
+
+fn mldsa87_state(salt_secret: &SaltSecret) -> State {
+    write_state("agent-crabs-manage-bench-mldsa87", |number| {
+        let file = key_file(salt_secret, number, &mldsa87_secret(number));
+        (file.ssh_public_key(), file.to_armored())
+    })
+    .0
+}
+
+fn write_state(name: &str, file: impl Fn(usize) -> (PublicKey, String)) -> (State, Vec<String>) {
+    let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let directory = root.join("keys");
     fs::create_dir_all(&directory).unwrap();
     let fingerprints = (0..KEYS)
         .map(|number| {
-            let file = key_file(salt_secret, number);
-            let public_key = PublicKey::MlDsa44Ed25519(file.public_key().clone());
+            let (public_key, armored) = file(number);
             let fingerprint = public_key.fingerprint();
-            fs::write(
-                directory.join(keys::key_file_name(&fingerprint)),
-                file.to_armored(),
-            )
-            .unwrap();
+            fs::write(directory.join(keys::key_file_name(&fingerprint)), armored).unwrap();
             fingerprint.to_string()
         })
         .collect();
@@ -111,23 +134,34 @@ fn resident() -> usize {
         * KIB
 }
 
-fn report_memory(state: &Path, salt_secret: &SaltSecret) {
+fn report_memory(state: &Path, salt_secret: &SaltSecret, key_type: &str) -> Vec<KeyStore> {
     let before = resident();
     let stores: Vec<KeyStore> = (0..STORES_FOR_MEMORY)
         .map(|_| load(state, salt_secret))
         .collect();
     let after = resident();
     println!(
-        "{KEYS} keys with {WRAPS} security keys: {} bytes of resident memory per key",
+        "{KEYS} {key_type} keys with {WRAPS} security keys: {} bytes of resident memory per key",
         after.saturating_sub(before) / (STORES_FOR_MEMORY * KEYS)
     );
-    drop(black_box(stores));
+    stores
+}
+
+fn report_memory_of_both(salt_secret: &SaltSecret, mldsa44: &Path, mldsa87: &Path) {
+    drop(black_box((
+        load(mldsa44, salt_secret),
+        load(mldsa87, salt_secret),
+    )));
+    let mldsa44_stores = report_memory(mldsa44, salt_secret, "mldsa44-ed25519");
+    let mldsa87_stores = report_memory(mldsa87, salt_secret, "mldsa87-p384");
+    drop(black_box((mldsa44_stores, mldsa87_stores)));
 }
 
 fn management(criterion: &mut Criterion) {
     let salt_secret = SaltSecret::from_bytes(&SALT);
     let (state, fingerprints) = state(&salt_secret);
-    report_memory(&state.0, &salt_secret);
+    let mldsa87 = mldsa87_state(&salt_secret);
+    report_memory_of_both(&salt_secret, &state.0, &mldsa87.0);
     let uid = rustix::process::getuid().as_raw();
     let daemon = Daemon::new(
         uid,
@@ -167,13 +201,31 @@ fn management(criterion: &mut Criterion) {
     });
     criterion.bench_function("new key file with 2 checked wraps", |bencher| {
         bencher.iter(|| {
-            let file = key_file(&salt_secret, 7);
+            let file = key_file(&salt_secret, 7, &mldsa44_secret(7));
             for wrap in 0..WRAPS {
                 file.check_wrap(wrap, &output(wrap)).unwrap();
             }
             file
         });
     });
+    criterion.bench_function(
+        &format!("load of {KEYS} mldsa87-p384 key files"),
+        |bencher| {
+            bencher.iter(|| black_box(load(&mldsa87.0, &salt_secret)));
+        },
+    );
+    criterion.bench_function(
+        "new mldsa87-p384 key file with 2 checked wraps",
+        |bencher| {
+            bencher.iter(|| {
+                let file = key_file(&salt_secret, 7, &mldsa87_secret(7));
+                for wrap in 0..WRAPS {
+                    file.check_wrap(wrap, &output(wrap)).unwrap();
+                }
+                file
+            });
+        },
+    );
 }
 
 criterion_group! {
