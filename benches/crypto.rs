@@ -3,6 +3,9 @@
 use std::hint::black_box;
 
 use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa87_p384::{
+    Mldsa87P384PublicKey, Mldsa87P384Secret, SECRET_LENGTH,
+};
 use agent_crabs::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SaltSecret, WrapFlags,
 };
@@ -13,6 +16,10 @@ const DEVICE_OUTPUT: [u8; 32] = [0x44; 32];
 
 fn seed() -> CompositeSeed {
     CompositeSeed::from_bytes(&[0x5a; 64])
+}
+
+fn mldsa87_p384_secret() -> Mldsa87P384Secret {
+    Mldsa87P384Secret::from_bytes(&[0x5a; SECRET_LENGTH]).unwrap()
 }
 
 fn key_file(salt_secret: &SaltSecret) -> KeyFile {
@@ -53,6 +60,36 @@ fn composite(criterion: &mut Criterion) {
     });
 }
 
+fn composite_mldsa87_p384(criterion: &mut Criterion) {
+    let secret = mldsa87_p384_secret();
+    let signing_key = secret.signing_key();
+    let public_key = secret.public_key();
+    let signature = secret.sign(MESSAGE).unwrap();
+    criterion.bench_function("composite87/public_key_from_secret", |bench| {
+        bench.iter(|| {
+            black_box(
+                Mldsa87P384Secret::from_bytes(black_box(secret.as_bytes()))
+                    .unwrap()
+                    .public_key(),
+            )
+        });
+    });
+    criterion.bench_function("composite87/public_key_from_bytes", |bench| {
+        bench.iter(|| {
+            black_box(Mldsa87P384PublicKey::from_bytes(black_box(public_key.as_bytes())).unwrap())
+        });
+    });
+    criterion.bench_function("composite87/sign", |bench| {
+        bench.iter(|| black_box(secret.sign(black_box(MESSAGE)).unwrap()));
+    });
+    criterion.bench_function("composite87/sign_expanded", |bench| {
+        bench.iter(|| black_box(signing_key.sign(black_box(MESSAGE)).unwrap()));
+    });
+    criterion.bench_function("composite87/verify", |bench| {
+        bench.iter(|| public_key.verify(black_box(MESSAGE), &signature).unwrap());
+    });
+}
+
 fn key_files(criterion: &mut Criterion) {
     let salt_secret = SaltSecret::from_bytes(&[3; 32]);
     let file = key_file(&salt_secret);
@@ -89,5 +126,5 @@ fn key_files(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, composite, key_files);
+criterion_group!(benches, composite, composite_mldsa87_p384, key_files);
 criterion_main!(benches);

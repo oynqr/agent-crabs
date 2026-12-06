@@ -60,7 +60,11 @@ p256 = { version = "0.14.0", default-features = false, features = [
   "precomputed-tables",
   "std",
 ] }
-p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = [
+  "ecdsa",
+  "precomputed-tables",
+  "std",
+] }
 p521 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 poly1305 = { version = "0.9.1", default-features = false, features = [
   "zeroize",

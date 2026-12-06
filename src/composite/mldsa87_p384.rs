@@ -142,7 +142,7 @@ impl Mldsa87P384Secret {
     pub fn from_bytes(bytes: &[u8; SECRET_LENGTH]) -> Result<Self, CompositeError> {
         let mut secret = Self(Box::new([0; SECRET_LENGTH]));
         secret.0.copy_from_slice(bytes);
-        secret.p384_key()?;
+        secret.check_scalar()?;
         Ok(secret)
     }
 
@@ -153,7 +153,7 @@ impl Mldsa87P384Secret {
         for _ in 0..SCALAR_ATTEMPTS {
             getrandom::fill(&mut secret.0[MLDSA87_SEED_LENGTH..])
                 .map_err(|_| CompositeError::Randomness)?;
-            if secret.p384_key().is_ok() {
+            if secret.check_scalar().is_ok() {
                 return Ok(secret);
             }
         }
@@ -164,14 +164,25 @@ impl Mldsa87P384Secret {
         &self.0
     }
 
-    fn p384_key(&self) -> Result<p384::ecdsa::SigningKey, CompositeError> {
-        let scalar = &self.0[MLDSA87_SEED_LENGTH..];
+    fn scalar(&self) -> &[u8] {
+        &self.0[MLDSA87_SEED_LENGTH..]
+    }
+
+    fn check_scalar(&self) -> Result<(), CompositeError> {
+        let scalar = self.scalar();
         let too_short = all_zero(&scalar[..HALF_ORDER_LENGTH]);
         let largest = same_bytes(scalar, &P384_ORDER_MINUS_ONE);
         if too_short | largest {
             return Err(CompositeError::InvalidPrivateKey);
         }
-        p384::ecdsa::SigningKey::from_slice(scalar).map_err(|_| CompositeError::InvalidPrivateKey)
+        p384::SecretKey::from_slice(scalar)
+            .map(drop)
+            .map_err(|_| CompositeError::InvalidPrivateKey)
+    }
+
+    fn p384_key(&self) -> p384::ecdsa::SigningKey {
+        p384::ecdsa::SigningKey::from_slice(self.scalar())
+            .expect("a composite secret has a valid P-384 scalar")
     }
 
     fn mldsa87_key(&self) -> SigningKey<MlDsa87> {
@@ -185,9 +196,7 @@ impl Mldsa87P384Secret {
     pub fn signing_key(&self) -> Mldsa87P384SigningKey {
         Mldsa87P384SigningKey {
             mldsa87: Box::new(self.mldsa87_key()),
-            p384: self
-                .p384_key()
-                .expect("a composite secret has a valid P-384 scalar"),
+            p384: self.p384_key(),
         }
     }
 
