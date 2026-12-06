@@ -27,7 +27,7 @@ use crate::storage::write_atomically;
 
 pub const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export\" and keep the text in a safe location";
+const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export --socket /run/agent-crabs/<user>/agent.sock\" and keep the text in a safe location";
 const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 private key";
 const ALREADY_KNOWN: &str = "the agent has this key already";
 const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";

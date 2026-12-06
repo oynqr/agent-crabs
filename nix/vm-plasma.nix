@@ -180,10 +180,7 @@ in
     socket = os.path.join("${runtime}", display.group(1).strip())
     machine.wait_until_succeeds(f"test -S {socket}")
     machine.wait_until_succeeds(as_user("systemctl --user is-active plasma-plasmashell.service"))
-    splash_ended = (
-        "test \"$(systemctl --user -M ${user}@ show -P InactiveEnterTimestampMonotonic plasma-ksplash.service)\" != 0"
-        " && systemctl --user -M ${user}@ show -P ActiveState plasma-ksplash.service | grep -qxE 'inactive|failed'"
-    )
+    splash_ended = "journalctl -b --grep '(Finished|Failed to start) Splash screen shown during boot'"
     machine.wait_until_succeeds(splash_ended, timeout=timedelta(seconds=180))
     machine.wait_until_succeeds(as_user("systemctl --user is-active agent-crabs-prompt.service"))
     machine.wait_until_succeeds("journalctl -u agent-crabs-${user}.service --grep 'prompt broker .* is registered'")

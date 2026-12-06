@@ -216,6 +216,45 @@ the key before the agent writes the file. The ``delete`` request decrypts the
 key with a touch, except for root. Both requests remove the tickets of the
 key. The ``export`` request needs no touch, because the file is encrypted.
 
+Security model
+--------------
+
+The agent encrypts the seed of each post-quantum key with a data key
+(XChaCha20-Poly1305). For each security key of the key, the file has one
+wrap of the data key. The agent derives the hmac-secret salt of a wrap from
+the salt secret, the file identifier and a random nonce of the wrap. HKDF
+with SHA-256 makes the key encryption key of the wrap from the hmac-secret
+output. Thus a key file, the salt secret and one security key of the key are
+necessary to decrypt the key. Each decryption needs a touch, and the PIN if
+the wrap needs user verification.
+
+The daemon decrypts a key only for one request and removes the decrypted
+data after the signature. A ticket keeps the decrypted seed in the kernel
+keyring of the daemon until the ticket ends. The daemon runs as a dynamic
+system user without network access in a systemd sandbox. Only the user of
+the agent and root can connect to its sockets. The daemon gets the process
+data of each requester from the kernel and shows them in the request.
+
+The agent does not protect against these attacks:
+
+- A program of the user can send requests. A request for a post-quantum key
+  needs a touch, unless a ticket of its terminal permits it. A FIDO2 key of
+  OpenSSH that was made with ``no-touch-required`` signs without a touch.
+- The request shows the program that connected to the agent. A different
+  program can start that program, for example ``ssh``, and it can send its
+  request at the same time as a request that you expect. Thus also examine
+  the purpose and the host of each request.
+- With a ticket, each program in the foreground of that terminal can sign
+  without a touch until the ticket ends. If a program in that terminal sends
+  the agent socket to a different computer, for example with ``ssh -R``, that
+  computer can also use the ticket.
+- A computer that gets a forwarded agent can send requests while the
+  connection exists. These requests need a touch, unless
+  ``--allow-forwarded-tickets`` is given and a ticket permits them.
+- Root can read the memory of the daemon and the kernel keyring.
+- A person who has a key file, the salt secret and a security key of the key
+  can decrypt the key.
+
 Performance
 -----------
 
@@ -275,19 +314,20 @@ threads that start after the agent opens it. Thus the agent, the tests and
 the benchmark open the ticket store before they start other threads.
 
 When a program opens the hidraw file of a security key that no program has
-open, the kernel wakes the security key from USB autosuspend and starts its
-USB endpoint. In a virtual machine this open takes about 50 ms. Thus the
-agent keeps the file of a security key open for 20 seconds after a request
-and uses it again for the next request. Each request starts the 20 seconds
-again. While the file is open, the security key cannot go to autosuspend and
-the USB controller asks it for reports, which uses some power. The agent
-keeps a file only if the security key answered the initialisation. Before
-the agent uses the file again, it reads and discards all queued reports, for
-example late replies and the reports for other programs. If the security key
-does not answer on that file within 0.5 seconds, the agent opens the
-security key again one time. ``agent-crabs forget --all``, which runs before
-the computer goes to sleep, closes the files. A thread closes the files when
-their time ends and stops when no file is open.
+open, the USB HID driver of the kernel starts the USB endpoint and waits 50
+ms. Thus the agent keeps the file of a security key open for 20 seconds after
+a request and uses it again for the next request. Each request starts the 20
+seconds again. While the file is open, the USB controller asks the security
+key for reports, which uses some power. A security key without remote wakeup
+cannot go to autosuspend while the file is open. The agent keeps a file only
+if the security key answered the initialisation and no read or write failed.
+Before the agent uses the file again, it reads and discards all queued
+reports, for example late replies and the reports for other programs. If the
+initialisation on that file fails or takes more than 0.5 seconds, the agent
+opens the security key again one time. It does not do this if the security
+key is busy or gives a CTAP error status. ``agent-crabs forget --all``, which
+runs before the computer goes to sleep, closes the files. A thread closes the
+files when their time ends and stops when no file is open.
 
 To show the prompt window above other windows, the broker gives KWin a
 script and then calls ``org.kde.kwin.Scripting.start``. This call also

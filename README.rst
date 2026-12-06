@@ -111,6 +111,86 @@ before the first request, for example the files of a secret manager.
 
 Before the computer goes to sleep, the module removes all tickets.
 
+First use
+---------
+
+Do these steps one time for each user:
+
+1. After you add the user to the configuration, log out and log in again.
+   Then the login shell sets ``SSH_AUTH_SOCK``, and the user service of
+   ``agent-crabs prompt`` runs.
+
+2. Connect all your security keys. Use a minimum of two security keys.
+
+3. Make a key. The command writes the public key and a line for the allowed
+   signers file for git:
+
+   .. code-block:: bash
+
+     agent-crabs keygen -o ~/.ssh/id_mldsa.pub \
+       --allowed-signers ~/.ssh/allowed_signers
+
+   Touch each security key two times. If the agent asks for the PIN of a
+   security key, type the PIN.
+
+4. If the command shows a note about the salt secret, export the salt secret
+   as root. Replace ``<user>`` with your user name. Keep the text in a safe
+   location:
+
+   .. code-block:: bash
+
+     sudo agent-crabs salt-secret export \
+       --socket /run/agent-crabs/<user>/agent.sock
+
+5. Add the public key to the file ``~/.ssh/authorized_keys`` on each server.
+   OpenSSH on the servers and on your computer must accept
+   ``ssh-mldsa44-ed25519`` keys.
+
+When a program uses the key, touch a security key of the key. A window or the
+terminal of the program shows the key, the program and the purpose (see
+``agent-crabs prompt``). If no security key of the key is connected, the agent
+refuses the request immediately. Use ``deviceWaitSeconds`` to wait for a
+security key.
+
+Signatures of git commits
+-------------------------
+
+Tell git to sign with the key:
+
+.. code-block:: bash
+
+  git config --global gpg.format ssh
+  git config --global user.signingkey ~/.ssh/id_mldsa.pub
+  git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers
+  git config --global commit.gpgSign true
+
+Then git sends each signature request to the agent. ``git verify-commit`` uses
+the allowed signers file.
+
+Agent forwarding
+----------------
+
+Use ``ssh -A`` to use the keys on a different computer. For a request that
+comes through a forwarded agent, the window or the terminal of the ``ssh``
+command on your computer shows the request. The terminal does not accept
+the PIN for such a request. Thus a request that needs a PIN needs the window.
+Tickets are not used for such requests, unless ``allowForwardedTickets`` is
+``true``.
+
+Other SSH agents and keys
+-------------------------
+
+The module refuses a configuration that starts a different SSH agent:
+``programs.ssh.startAgent``, ``services.gnome.gcr-ssh-agent.enable``,
+``services.yubikey-agent.enable`` and
+``programs.gnupg.agent.enableSSHSupport``. The module sets ``SSH_AUTH_SOCK``
+only if it has no value. Thus remove other settings of ``SSH_AUTH_SOCK``.
+
+To use a FIDO2 key of OpenSSH (``sk-ssh-ed25519``) with the agent, declare it
+in ``skKeys`` or add it with ``ssh-add``. To move an
+``ssh-mldsa44-ed25519`` key that ``ssh-keygen`` made into the agent, use
+``agent-crabs import``.
+
 Commands
 --------
 
