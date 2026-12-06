@@ -47,6 +47,7 @@ const SAME_NAMES: &str =
 const LAST_SECURITY_KEY: &str =
     "the key uses only this security key; use the delete command to remove the key";
 const DELETE_OPERATION: &str = "delete the key";
+const EXPORT_OPERATION: &str = "export the key file";
 const DECLARED_DELETE: &str =
     "the configuration declares this key; remove it from the configuration";
 const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
@@ -732,10 +733,10 @@ impl Management {
         }
     }
 
-    pub fn export(&self, keys: &RwLock<KeyStore>, fingerprint: &str) -> Result<String, String> {
-        let (key, original) = find_encrypted(keys, fingerprint)?;
+    pub fn export(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<String, String> {
+        let (key, original) = find_encrypted(caller.keys, fingerprint)?;
         let path = self.export_path(&key);
-        match read_bounded(&path) {
+        let file = match read_bounded(&path) {
             Ok(text) => {
                 let file = AnyKeyFile::from_armored(&text).map_err(|error| {
                     format!("the file {} is not valid: {error}", path.display())
@@ -743,14 +744,24 @@ impl Management {
                 if file.ssh_public_key() != original.ssh_public_key() {
                     return Err(format!("the file {} has another key", path.display()));
                 }
-                Ok(file.to_armored())
+                file
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(original.to_armored()),
-            Err(error) => Err(format!(
-                "the file {} cannot be read: {error}",
-                path.display()
-            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => original,
+            Err(error) => {
+                return Err(format!(
+                    "the file {} cannot be read: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if caller.peer.uid != ROOT_UID {
+            let secret = self
+                .salt
+                .current()
+                .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            prove(caller, &key, file.clone(), EXPORT_OPERATION.into(), secret)?;
         }
+        Ok(file.to_armored())
     }
 
     pub fn certify(&self, caller: &Caller<'_>, text: &str) -> Result<Made, String> {

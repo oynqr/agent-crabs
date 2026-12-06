@@ -2699,7 +2699,7 @@ fn delete_removes_a_key_after_a_proof() {
     .unwrap();
     assert!(made.notes[0].contains("removed"), "{:?}", made.notes);
     assert!(!enrolling.path.exists());
-    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1, 1]);
+    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1, 1, 1]);
     let list = manage::decode_list(
         &management_call(&enrolling.daemon, own_peer(), LIST_EXTENSION, &[]).unwrap(),
     )
@@ -3019,6 +3019,64 @@ fn unenroll_accepts_only_digits_as_a_number() {
     .unwrap_err();
     assert!(refused.contains("name or number"), "{refused}");
     assert_eq!(read_key_file(&enrolling.path), enrolling.original);
+}
+
+#[test]
+fn export_needs_a_proof() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.refuse_proof.store(true, Ordering::SeqCst);
+    let refused = key_call(
+        &enrolling,
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap_err();
+    assert_eq!(refused, REFUSED_PROOF);
+    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1]);
+}
+
+#[test]
+fn root_exports_a_key_without_a_proof() {
+    let directory = Directory::new();
+    let enrolling = enrolling_daemon(&directory, false);
+    enrolling.signer.refuse_proof.store(true, Ordering::SeqCst);
+    let exported = manage::decode_text(
+        &management_call(
+            &enrolling.daemon,
+            root_peer(),
+            EXPORT_EXTENSION,
+            &manage::encode_fingerprint(&enrolling.fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exported, enrolling.original.to_armored());
+    assert_eq!(
+        *enrolling.signer.proved.lock().unwrap(),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn export_proves_with_the_exported_file() {
+    let directory = Directory::new();
+    let enrolling = two_wrap_daemon(&directory, true, SECOND_DEVICE);
+    management_call(
+        &enrolling.daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&enrolling.fingerprint, SECOND_DEVICE),
+    )
+    .unwrap();
+    enrolling.signer.proved.lock().unwrap().clear();
+    key_call(
+        &enrolling,
+        EXPORT_EXTENSION,
+        &manage::encode_fingerprint(&enrolling.fingerprint),
+    )
+    .unwrap();
+    assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1]);
 }
 
 #[test]
@@ -3798,7 +3856,7 @@ fn certify_and_delete(
     .unwrap();
     assert!(path.symlink_metadata().is_err());
     assert!(certificate_file.symlink_metadata().is_err());
-    assert_eq!(*signer.proved.lock().unwrap(), [1, 1]);
+    assert_eq!(*signer.proved.lock().unwrap(), [1, 1, 1]);
     assert_eq!(status_of(daemon).keys, 0);
 }
 

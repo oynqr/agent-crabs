@@ -516,7 +516,8 @@ value of ``SSH_AUTH_SOCK``. Root gives the socket of the user (see
   Remove a stored key. Touch one of its security keys. Root needs no touch.
 
 ``agent-crabs export <key>``
-  Show the key file of a key. ``-o, --output <path>`` writes it to a new file.
+  Show the key file of a key. Touch one of its security keys. Root needs no
+  touch. ``-o, --output <path>`` writes it to a new file.
 
 ``agent-crabs certify <path>``
   Add an OpenSSH user certificate to a stored key. The agent shows the

@@ -221,7 +221,7 @@ fn change_keys(
             made(management.delete(caller, &manage::decode_fingerprint(contents).ok()?))
         }
         EXPORT_EXTENSION => management
-            .export(caller.keys, &manage::decode_fingerprint(contents).ok()?)
+            .export(caller, &manage::decode_fingerprint(contents).ok()?)
             .map(|text| manage::encode_text(&text)),
         CERTIFY_EXTENSION => made(management.certify(caller, &manage::decode_text(contents).ok()?)),
         UNCERTIFY_EXTENSION => {

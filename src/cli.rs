@@ -39,7 +39,8 @@ Commands:
                  security key that can decrypt the key.
   delete <key>   Remove a stored key. Touch one of its security keys. Root
                  needs no touch.
-  export <key>   Show the key file of a key.
+  export <key>   Show the key file of a key. Touch one of its security keys.
+                 Root needs no touch.
   certify <path> Add an OpenSSH user certificate to a stored key.
   uncertify <key>
                  Remove the certificate of a stored key.
