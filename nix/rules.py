@@ -831,11 +831,13 @@ PATH_LOOKBEHIND = 200
 RAW_IDENTIFIER = "r#"
 USE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|::|[{}*,]")
 USE_RENAME = "_"
-GLOB_PATHS = {"super", "lexopt::prelude"}
+GLOB_PATHS = {"super"}
 STANDARD_ROOTS = {"std", "core", "alloc"}
 CRATE_MACROS = {"criterion": {"criterion_group", "criterion_main"}}
 ATTRIBUTE_NAMES = {
+    "arg",
     "cfg",
+    "command",
     "default",
     "derive",
     "expect",
@@ -843,8 +845,10 @@ ATTRIBUTE_NAMES = {
     "ignore",
     "repr",
     "test",
+    "value",
 }
 DERIVE_NAMES = {
+    "Args",
     "Clone",
     "Copy",
     "Debug",
@@ -854,6 +858,9 @@ DERIVE_NAMES = {
     "Ord",
     "PartialEq",
     "PartialOrd",
+    "Parser",
+    "Subcommand",
+    "ValueEnum",
 }
 DERIVE_LIST = re.compile(r"\s*\(([^()]*)\)")
 BANNED_TOKENS = {
@@ -1358,11 +1365,13 @@ DEPENDENCIES = {
     "base64ct",
     "cbc",
     "chacha20poly1305",
+    "clap",
+    "clap_complete",
+    "clap_complete_nushell",
     "ed25519-dalek",
     "getrandom",
     "hkdf",
     "hmac",
-    "lexopt",
     "linux-keyutils",
     "listenfd",
     "minicbor",

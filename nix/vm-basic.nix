@@ -134,7 +134,11 @@ in
           "-device canokey,id=canokey,bus=usb-bus.0,file=/tmp/canokey-file"
         ];
         boot.kernelModules = [ "vhci-hcd" ];
-        programs.ssh.package = openssh;
+        programs = {
+          ssh.package = openssh;
+          fish.enable = true;
+          zsh.enable = true;
+        };
         environment.systemPackages = [
           pkgs.git
           openssh
@@ -244,6 +248,19 @@ in
         assert public_key.split()[1] in listed, listed
         client.succeed("test -n \"$(ls /var/lib/private/agent-crabs/alice/keys)\"")
         fingerprint = client.succeed("ssh-keygen -lf /home/alice/id.pub").split()[1]
+
+    with subtest("export of the key file needs a touch"):
+        exported = alice(f"agent-crabs export {fingerprint}")
+        assert "export the key file" in exported and "-----BEGIN " in exported, exported
+
+    with subtest("the shells complete the commands"):
+        share = "/run/current-system/sw/share"
+        client.succeed(f"grep -q keygen {share}/bash-completion/completions/agent-crabs.bash")
+        client.succeed(f"grep -q keygen {share}/zsh/site-functions/_agent-crabs")
+        fish = client.succeed("su - alice -c " + shlex.quote("fish -c 'complete -C \"agent-crabs ke\"'"))
+        assert "keygen" in fish, fish
+        bash = alice("bash -ic '__load_completion agent-crabs; complete -p agent-crabs'")
+        assert "-F _agent__crabs agent-crabs" in bash, bash
 
     with subtest("the key logs in to another computer"):
         authorize(server, public_key)

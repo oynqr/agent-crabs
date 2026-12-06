@@ -11,7 +11,7 @@ fn main() -> ExitCode {
     let command = match cli::parse(std::env::args_os().skip(1)) {
         Ok(command) => command,
         Err(error) => {
-            let _ = write!(io::stderr(), "{}: {error}\n\n{}", cli::NAME, cli::HELP);
+            let _ = write!(io::stderr(), "{error}");
             return ExitCode::from(USAGE_ERROR);
         }
     };

@@ -72,9 +72,18 @@ let
     // {
       inherit cargoArtifacts;
       doCheck = false;
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.installShellFiles ];
       postInstall = ''
         install -D -m 644 ${desktopItem}/share/applications/agent-crabs.desktop \
           "$out/share/applications/agent-crabs.desktop"
+        installShellCompletion --cmd agent-crabs \
+          --bash <("$out/bin/agent-crabs" completions bash) \
+          --zsh <("$out/bin/agent-crabs" completions zsh) \
+          --fish <("$out/bin/agent-crabs" completions fish)
+        mkdir -p "$out/share/elvish/lib" "$out/share/nushell/vendor/autoload" "$out/share/powershell"
+        "$out/bin/agent-crabs" completions elvish > "$out/share/elvish/lib/agent-crabs.elv"
+        "$out/bin/agent-crabs" completions nushell > "$out/share/nushell/vendor/autoload/agent-crabs.nu"
+        "$out/bin/agent-crabs" completions powershell > "$out/share/powershell/agent-crabs.ps1"
       '';
       meta.mainProgram = "agent-crabs";
     }

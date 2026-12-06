@@ -92,6 +92,7 @@ let
       // {
         cargoArtifacts = testArtifacts;
         UPSTREAM_SSH_KEYGEN = "${openssh}/bin/ssh-keygen";
+        COMPLETION_BASH = "${pkgs.bashInteractive}/bin/bash";
         nativeBuildInputs = testArgs.nativeBuildInputs ++ [
           pkgs.openssh
           pkgs.systemd

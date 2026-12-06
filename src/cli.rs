@@ -2,129 +2,117 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use clap::builder::{PossibleValuesParser, RangedU64ValueParser, TypedValueParser as _};
+use clap::error::ErrorKind;
+use clap::{
+    Arg, ArgAction, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum,
+    ValueHint,
+};
+use clap_complete::{Generator, Shell};
+use clap_complete_nushell::Nushell;
+
 use crate::broker::{self, BrokerOptions};
 use crate::client::{
     self, ClientOptions, EnrollOptions, ForgetOptions, KeyCommandOptions, KeygenOptions,
     SaltCommand,
 };
-use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketPurpose};
+use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketOptions, TicketPurpose};
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
 use crate::keyfile::MAXIMUM_WRAPS;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HELP_WIDTH: usize = 79;
+pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
 
-pub const HELP: &str = "\
-Usage: agent-crabs <command>
-
-agent-crabs is an SSH agent. It keeps post-quantum SSH keys encrypted.
-To use a key, you touch a FIDO2 security key.
-
-Commands:
-  keygen         Make a new key. Each connected security key can decrypt the
-                 new key. Connect two or more security keys. Touch each
-                 security key two times.
-  import <path>  Move an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key
-                 file of OpenSSH into the agent. The file must not have a
-                 passphrase.
-  enroll <key>   Add a security key that can decrypt <key>. Connect the
-                 security key. Touch one of the security keys that can decrypt
-                 the key, then touch the new security key two times.
-  unenroll <key> <security key>
-                 Remove <security key> from <key>. Give the name of the
-                 security key or its number in the output of the list
-                 command. Touch one of the other security keys that can
-                 decrypt the key. The command refuses to remove the last
-                 security key that can decrypt the key.
-  delete <key>   Remove a stored key. Touch one of its security keys. Root
-                 needs no touch.
-  export <key>   Show the key file of a key. Touch one of its security keys.
-                 Root needs no touch.
-  certify <path> Add an OpenSSH user certificate to a stored key.
-  uncertify <key>
-                 Remove the certificate of a stored key.
-  list           Show each key (declared, stored or added with ssh-add), its
-                 fingerprint and the security keys that can decrypt it. Show
-                 problems with key files and constraints.
-  status         Show if the agent is locked, the number of keys and tickets,
-                 and the state of the salt secret.
-  forget         Remove the tickets of this terminal.
-  salt-secret    Export, import or generate the salt secret. Only root can use
-                 this command.
-  version        Show the version.
-  help           Show this help text.
-
-The NixOS module runs these commands. You do not run them:
-  daemon         Start the agent.
-  prompt         Show the requests of the agent to you.
-  prompt-window  Show one request in a window.
-
+const ABOUT: &str = "agent-crabs is an SSH agent. It keeps post-quantum SSH keys encrypted. \
+                     To use a key, you touch a FIDO2 security key.";
+const AFTER_HELP: &str = "\
 <key> is the fingerprint of a key. The list command shows it.
-
-Options:
-  -h, --help     Show this help text.
-  -V, --version  Show the version.
-
-Options of all commands that use the agent:
-  --socket <path>            Use the agent socket at this path. The default
-                             is the value of SSH_AUTH_SOCK. Root gives the
-                             socket of the user (see the examples).
-
-Options of the keygen and import commands:
-  -C, --comment <text>       Give this comment to the key. The default is
-                             <user>@<host>. For the import command, the
-                             default is the comment in the file.
-  -o, --output <path>        Write the public key to this new file. The
-                             default is the standard output.
-  --allowed-signers <path>   Add a line for the key to this allowed signers
-                             file for git. The comment is the principal. The
-                             import command needs the --comment option too.
-  --min-devices <number>     Make the key only if this number of security
-                             keys is connected. The default is 1. The
-                             maximum is 16.
-  --user-verification        Ask for the PIN or the fingerprint at each use
-                             of the key.
-  -t, --type <type>          Make a key of this type: mldsa44-ed25519 or
-                             mldsa87-p384. The default is mldsa44-ed25519.
-                             Only the keygen command accepts this option.
-
-Options of the enroll command:
-  --user-verification        Ask for the PIN or the fingerprint at each use
-                             of the key with the new security key.
-
-Options of the export command:
-  -o, --output <path>        Write the key file to this new file.
-
-Options of the forget command:
-  --all                      Remove all tickets.
-  --user <name>              Use the agent of this user. Root uses this
-                             option. Do not give --socket too.
-
-Subcommands of the salt-secret command:
-  export                     Write the salt secret as text.
-  import                     Read the text of a salt secret from the
-                             standard input and use it. This works only if
-                             no key uses the current salt secret.
-  generate                   Make a new salt secret. This works only if no
-                             key uses the current salt secret. If the salt
-                             secret is missing, it works only if no key file
-                             exists.
-
-The options of the NixOS module in services.agent-crabs set the timeouts,
-the tickets and the log level of the agent. README.rst lists them.
 
 Examples:
   agent-crabs keygen -o ~/.ssh/id_mldsa.pub
   agent-crabs export SHA256:...
   sudo agent-crabs salt-secret export \\
-    --socket /run/agent-crabs/<user>/agent.sock
-";
+    --socket /run/agent-crabs/<user>/agent.sock";
+const TEMPLATE: &str = "{usage-heading} {usage}\n\n{about-with-newline}\n{all-args}{after-help}";
+const USAGE: &str = "agent-crabs <command> [options]";
+const HELP: &str = "help";
+const SOCKET_HELP: &str = "Use the agent socket at this path. The default is the value of \
+                           SSH_AUTH_SOCK. Root gives the socket of the user (see the examples).";
+const FINGERPRINT_HELP: &str = "The fingerprint of the key.";
+const DEFAULT_MINIMUM_DEVICES: &str = "1";
+const LOG_LEVELS: [&str; 5] = ["error", "warning", "notice", "info", "debug"];
+const HELP_TOPICS: [&str; 14] = [
+    "keygen",
+    "import",
+    "enroll",
+    "unenroll",
+    "delete",
+    "export",
+    "certify",
+    "uncertify",
+    "list",
+    "status",
+    "forget",
+    "salt-secret",
+    "completions",
+    "version",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Elvish,
+    Fish,
+    Nushell,
+    Powershell,
+    Zsh,
+}
+
+const BASH_WRONG_PREFIX: &str = "agent__subcmd__crabs__";
+const BASH_RIGHT_PREFIX: &str = "agent__crabs__";
+
+fn visible_command() -> clap::Command {
+    let full = command();
+    let visible: Vec<clap::Command> = full
+        .get_subcommands()
+        .filter(|subcommand| !subcommand.is_hide_set())
+        .cloned()
+        .collect();
+    clap::Command::new(NAME)
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .args(full.get_arguments().cloned())
+        .subcommands(visible)
+}
+
+fn script(generator: impl Generator) -> Vec<u8> {
+    let mut script = Vec::new();
+    clap_complete::generate(generator, &mut visible_command(), NAME, &mut script);
+    script
+}
+
+pub fn completion_script(shell: CompletionShell) -> Vec<u8> {
+    match shell {
+        CompletionShell::Bash => String::from_utf8_lossy(&script(Shell::Bash))
+            .replace(BASH_WRONG_PREFIX, BASH_RIGHT_PREFIX)
+            .into_bytes(),
+        CompletionShell::Elvish => script(Shell::Elvish),
+        CompletionShell::Fish => script(Shell::Fish),
+        CompletionShell::Nushell => script(Nushell),
+        CompletionShell::Powershell => script(Shell::PowerShell),
+        CompletionShell::Zsh => script(Shell::Zsh),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Help,
+    Help(String),
     Version,
+    Completions(CompletionShell),
     Daemon(DaemonOptions),
     Prompt(BrokerOptions),
     PromptWindow,
@@ -143,356 +131,553 @@ pub enum Command {
     SaltSecret(SaltCommand, ClientOptions),
 }
 
-pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
-const MLDSA44_ED25519_TYPE: &str = "mldsa44-ed25519";
-const MLDSA87_P384_TYPE: &str = "mldsa87-p384";
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 enum KeyType {
     #[default]
+    #[value(name = "mldsa44-ed25519")]
     MlDsa44Ed25519,
+    #[value(name = "mldsa87-p384")]
     MlDsa87P384,
 }
 
-fn key_type(value: &str) -> Result<KeyType, lexopt::Error> {
-    match value {
-        MLDSA44_ED25519_TYPE => Ok(KeyType::MlDsa44Ed25519),
-        MLDSA87_P384_TYPE => Ok(KeyType::MlDsa87P384),
-        _ => Err(format!(
-            "unknown key type \"{value}\": give {MLDSA44_ED25519_TYPE} or {MLDSA87_P384_TYPE}"
-        )
-        .into()),
+fn ticket_purpose(text: &str) -> Result<TicketPurpose, String> {
+    TicketPurpose::parse(text).ok_or_else(|| format!("unknown ticket purpose \"{text}\""))
+}
+
+fn log_level(name: &str) -> Result<Level, String> {
+    Level::from_name(name).ok_or_else(|| format!("unknown log level \"{name}\""))
+}
+
+fn user_socket(name: &str) -> Result<PathBuf, String> {
+    broker::user_socket(name, broker::AGENT_SOCKET_FILE_NAME)
+        .ok_or_else(|| "the user name is not valid".to_owned())
+}
+
+fn devices() -> RangedU64ValueParser<u32> {
+    RangedU64ValueParser::<u32>::new().range(1..=u64::try_from(MAXIMUM_WRAPS).unwrap_or(u64::MAX))
+}
+
+fn seconds() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_WAIT_SECONDS)
+}
+
+fn minutes() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_TICKET_MINUTES)
+}
+
+#[derive(Debug, Args)]
+struct Socket {
+    #[arg(long, value_name = "path", value_hint = ValueHint::AnyPath, help = SOCKET_HELP)]
+    socket: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct KeyFlags {
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "Write the public key to this new file. The default is the standard output."
+    )]
+    output: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "Add a line for the key to this allowed signers file for git. The comment is the \
+                principal."
+    )]
+    allowed_signers: Option<PathBuf>,
+    #[arg(
+        long = "min-devices",
+        value_name = "number",
+        value_parser = devices(),
+        default_value = DEFAULT_MINIMUM_DEVICES,
+        help = "Make the key only if this number of security keys is connected."
+    )]
+    minimum_devices: u32,
+    #[arg(
+        long,
+        help = "Ask for the PIN or the fingerprint at each use of the key."
+    )]
+    user_verification: bool,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Keygen {
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "text",
+        help = "Give this comment to the key. The default is <user>@<host>."
+    )]
+    comment: Option<String>,
+    #[arg(
+        short = 't',
+        long = "type",
+        value_name = "type",
+        value_enum,
+        default_value_t = KeyType::MlDsa44Ed25519,
+        help = "Make a key of this type."
+    )]
+    key_type: KeyType,
+    #[command(flatten)]
+    flags: KeyFlags,
+}
+
+#[derive(Debug, Args)]
+struct Import {
+    #[arg(
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "The private key file."
+    )]
+    path: PathBuf,
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "text",
+        help = "Give this comment to the key. The default is the comment in the file. The \
+                --allowed-signers option needs this option."
+    )]
+    comment: Option<String>,
+    #[command(flatten)]
+    flags: KeyFlags,
+}
+
+#[derive(Debug, Args)]
+struct Enroll {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    key: String,
+    #[arg(
+        long,
+        help = "Ask for the PIN or the fingerprint at each use of the key with the new security \
+                key."
+    )]
+    user_verification: bool,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Unenroll {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    key: String,
+    #[arg(
+        value_name = "security-key",
+        help = "The name of the security key or its number in the output of the list command."
+    )]
+    security_key: String,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Key {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    key: String,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Export {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    key: String,
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "Write the key file to this new file."
+    )]
+    output: Option<PathBuf>,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Certify {
+    #[arg(
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "The certificate file."
+    )]
+    path: PathBuf,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Args)]
+struct Forget {
+    #[arg(long, help = "Remove all tickets.")]
+    all: bool,
+    #[arg(
+        long,
+        value_name = "name",
+        value_parser = user_socket,
+        value_hint = ValueHint::Username,
+        conflicts_with = "socket",
+        help = "Use the agent of this user. Root uses this option."
+    )]
+    user: Option<PathBuf>,
+    #[command(flatten)]
+    socket: Socket,
+}
+
+#[derive(Debug, Subcommand)]
+enum Salt {
+    #[command(about = "Write the salt secret as text.")]
+    Export(Socket),
+    #[command(
+        about = "Read the text of a salt secret from the standard input and use it. This works \
+                 only if no key uses the current salt secret."
+    )]
+    Import(Socket),
+    #[command(
+        about = "Make a new salt secret. This works only if no key uses the current salt \
+                 secret. If the salt secret is missing, it works only if no key file exists."
+    )]
+    Generate(Socket),
+}
+
+#[derive(Debug, Args)]
+struct Daemon {
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "The agent socket.")]
+    agent_socket: Option<PathBuf>,
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "The prompt socket.")]
+    prompt_socket: Option<PathBuf>,
+    #[arg(long, value_name = "path", value_hint = ValueHint::DirPath, help = "The state directory.")]
+    state_directory: Option<PathBuf>,
+    #[arg(long, value_name = "seconds", value_parser = seconds(), help = "The time to wait for a touch.")]
+    touch_timeout: Option<u64>,
+    #[arg(
+        long,
+        value_name = "seconds",
+        value_parser = seconds(),
+        help = "The time to wait for a security key."
+    )]
+    device_wait: Option<u64>,
+    #[arg(long, value_name = "minutes", value_parser = minutes(), help = "The lifetime of a ticket.")]
+    ticket_minutes: Option<u64>,
+    #[arg(
+        long = "ticket-program",
+        value_name = "path",
+        help = "A program that can use tickets."
+    )]
+    ticket_programs: Vec<String>,
+    #[arg(
+        long = "ticket-purpose",
+        value_name = "purpose",
+        value_parser = ticket_purpose,
+        help = "A purpose that tickets permit."
+    )]
+    ticket_purposes: Vec<TicketPurpose>,
+    #[arg(long, help = "Permit tickets for forwarded connections.")]
+    allow_forwarded_tickets: bool,
+    #[arg(
+        long,
+        value_name = "level",
+        value_parser = PossibleValuesParser::new(LOG_LEVELS).try_map(|name| log_level(&name)),
+        help = "The log level."
+    )]
+    log_level: Option<Level>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Selected {
+    #[command(
+        about = "Make a new key. Each connected security key can decrypt the new key. Connect \
+                 two or more security keys. Touch each security key two times.",
+        args_override_self = true
+    )]
+    Keygen(Keygen),
+    #[command(
+        about = "Move an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key file of OpenSSH \
+                 into the agent. The file must not have a passphrase.",
+        args_override_self = true
+    )]
+    Import(Import),
+    #[command(
+        about = "Add a security key that can decrypt <key>. Connect the security key. Touch one \
+                 of the security keys that can decrypt the key, then touch the new security key \
+                 two times.",
+        args_override_self = true
+    )]
+    Enroll(Enroll),
+    #[command(
+        about = "Remove <security-key> from <key>. Touch one of the other security keys that can \
+                 decrypt the key. The command refuses to remove the last security key that can \
+                 decrypt the key.",
+        args_override_self = true
+    )]
+    Unenroll(Unenroll),
+    #[command(
+        about = "Remove a stored key. Touch one of its security keys. Root needs no touch.",
+        args_override_self = true
+    )]
+    Delete(Key),
+    #[command(
+        about = "Show the key file of a key. Touch one of its security keys. Root needs no touch.",
+        args_override_self = true
+    )]
+    Export(Export),
+    #[command(
+        about = "Add an OpenSSH user certificate to a stored key.",
+        args_override_self = true
+    )]
+    Certify(Certify),
+    #[command(
+        about = "Remove the certificate of a stored key.",
+        args_override_self = true
+    )]
+    Uncertify(Key),
+    #[command(
+        about = "Show each key (declared, stored or added with ssh-add), its fingerprint and the \
+                 security keys that can decrypt it. Show problems with key files and \
+                 constraints.",
+        args_override_self = true
+    )]
+    List(Socket),
+    #[command(
+        about = "Show if the agent is locked, the number of keys and tickets, and the state of \
+                 the salt secret.",
+        args_override_self = true
+    )]
+    Status(Socket),
+    #[command(about = "Remove the tickets of this terminal.")]
+    Forget(Forget),
+    #[command(
+        about = "Export, import or generate the salt secret. Only root can use this command.",
+        subcommand_value_name = "command",
+        args_override_self = true
+    )]
+    SaltSecret {
+        #[command(subcommand)]
+        command: Salt,
+    },
+    #[command(about = "Write the completion script for a shell.")]
+    Completions {
+        #[arg(value_name = "shell", value_enum, help = "The shell.")]
+        shell: CompletionShell,
+    },
+    #[command(about = "Show the version.")]
+    Version,
+    #[command(about = "Show this help text or the help text of a command.")]
+    Help {
+        #[arg(value_name = "command", value_parser = PossibleValuesParser::new(HELP_TOPICS))]
+        command: Option<String>,
+    },
+    #[command(about = "Start the agent.", hide = true, args_override_self = true)]
+    Daemon(Daemon),
+    #[command(
+        about = "Show the requests of the agent to you.",
+        hide = true,
+        args_override_self = true
+    )]
+    Prompt(Socket),
+    #[command(about = "Show one request in a window.", hide = true)]
+    PromptWindow,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = NAME,
+    about = ABOUT,
+    after_help = AFTER_HELP,
+    help_template = TEMPLATE,
+    max_term_width = HELP_WIDTH,
+    subcommand_value_name = "command",
+    override_usage = USAGE,
+    arg_required_else_help = true,
+    args_conflicts_with_subcommands = true,
+    disable_help_flag = true,
+    disable_version_flag = true,
+    disable_help_subcommand = true
+)]
+struct Arguments {
+    #[arg(short = 'h', long, exclusive = true, help = "Show this help text.")]
+    help: bool,
+    #[arg(short = 'V', long, exclusive = true, help = "Show the version.")]
+    version: bool,
+    #[command(subcommand)]
+    selected: Option<Selected>,
+}
+
+fn help_flag() -> Arg {
+    Arg::new(HELP)
+        .short('h')
+        .long(HELP)
+        .action(ArgAction::Help)
+        .help("Show this help text.")
+}
+
+fn with_help(command: clap::Command) -> clap::Command {
+    command
+        .help_template(TEMPLATE)
+        .disable_help_flag(true)
+        .arg(help_flag())
+        .mut_subcommands(with_help)
+}
+
+pub fn command() -> clap::Command {
+    Arguments::command().mut_subcommands(with_help)
+}
+
+fn keygen_options(comment: Option<String>, flags: KeyFlags) -> KeygenOptions {
+    KeygenOptions {
+        socket: flags.socket.socket,
+        comment,
+        output: flags.output,
+        allowed_signers: flags.allowed_signers,
+        minimum_devices: flags.minimum_devices,
+        user_verification: flags.user_verification,
     }
 }
 
-fn seconds(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
-    use lexopt::ValueExt as _;
-
-    let value: u64 = parser.value()?.parse()?;
-    if value > MAXIMUM_WAIT_SECONDS {
-        return Err(lexopt::Error::Custom(
-            format!("the maximum is {MAXIMUM_WAIT_SECONDS} seconds").into(),
-        ));
+fn key_command(key: String, socket: Socket) -> KeyCommandOptions {
+    KeyCommandOptions {
+        socket: socket.socket,
+        key,
+        ..KeyCommandOptions::default()
     }
-    Ok(value)
 }
 
-fn minutes(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
-    use lexopt::ValueExt as _;
-
-    let value: u64 = parser.value()?.parse()?;
-    if value > MAXIMUM_TICKET_MINUTES {
-        return Err(lexopt::Error::Custom(
-            format!("the maximum is {MAXIMUM_TICKET_MINUTES} minutes").into(),
-        ));
-    }
-    Ok(value)
-}
-
-fn parse_daemon(parser: &mut lexopt::Parser) -> Result<Option<DaemonOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = DaemonOptions::default();
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Long("agent-socket") => options.agent_socket = Some(parser.value()?.into()),
-            Long("prompt-socket") => options.prompt_socket = Some(parser.value()?.into()),
-            Long("state-directory") => options.state_directory = Some(parser.value()?.into()),
-            Long("touch-timeout") => options.touch_timeout = Some(seconds(parser)?),
-            Long("device-wait") => options.device_wait = Some(seconds(parser)?),
-            Long("ticket-minutes") => options.tickets.minutes = Some(minutes(parser)?),
-            Long("ticket-program") => options.tickets.programs.push(parser.value()?.string()?),
-            Long("ticket-purpose") => {
-                let text = parser.value()?.string()?;
-                let purpose = TicketPurpose::parse(&text)
-                    .ok_or_else(|| format!("unknown ticket purpose \"{text}\""))?;
-                options.tickets.purposes.push(purpose);
-            }
-            Long("allow-forwarded-tickets") => options.tickets.allow_forwarded = true,
-            Long("log-level") => {
-                let name = parser.value()?.string()?;
-                let level = Level::from_name(&name)
-                    .ok_or_else(|| format!("unknown log level \"{name}\""))?;
-                options.log_level = Some(level);
-            }
-            _ => return Err(argument.unexpected()),
+fn help_of(topic: Option<String>) -> Result<Command, clap::Error> {
+    let mut root = command();
+    let Some(topic) = topic else {
+        return Ok(Command::Help(root.render_help().to_string()));
+    };
+    match root.try_get_matches_from_mut([NAME, topic.as_str(), "--help"]) {
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            Ok(Command::Help(error.render().to_string()))
         }
+        Err(error) => Err(error),
+        Ok(_) => Ok(Command::Help(root.render_help().to_string())),
     }
-    Ok(Some(options))
 }
 
-fn parse_prompt(parser: &mut lexopt::Parser) -> Result<Option<BrokerOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = BrokerOptions { socket: None };
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Long("socket") => options.socket = Some(parser.value()?.into()),
-            _ => return Err(argument.unexpected()),
-        }
-    }
-    Ok(Some(options))
+fn salt_secret(command: Salt) -> Command {
+    let (command, socket) = match command {
+        Salt::Export(socket) => (SaltCommand::Export, socket),
+        Salt::Import(socket) => (SaltCommand::Import, socket),
+        Salt::Generate(socket) => (SaltCommand::Generate, socket),
+    };
+    Command::SaltSecret(
+        command,
+        ClientOptions {
+            socket: socket.socket,
+        },
+    )
 }
 
-fn parse_forget(parser: &mut lexopt::Parser) -> Result<Option<ForgetOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
+fn daemon_options(daemon: Daemon) -> DaemonOptions {
+    DaemonOptions {
+        agent_socket: daemon.agent_socket,
+        prompt_socket: daemon.prompt_socket,
+        state_directory: daemon.state_directory,
+        log_level: daemon.log_level,
+        touch_timeout: daemon.touch_timeout,
+        device_wait: daemon.device_wait,
+        tickets: TicketOptions {
+            minutes: daemon.ticket_minutes,
+            purposes: daemon.ticket_purposes,
+            programs: daemon.ticket_programs,
+            allow_forwarded: daemon.allow_forwarded_tickets,
+        },
+    }
+}
 
-    let mut options = ForgetOptions::default();
-    let mut user = None;
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Long("socket") if user.is_none() => options.socket = Some(parser.value()?.into()),
-            Long("user") if options.socket.is_none() => {
-                let name = parser.value()?.string()?;
-                options.socket = Some(
-                    crate::broker::user_socket(&name, crate::broker::AGENT_SOCKET_FILE_NAME)
-                        .ok_or_else(|| {
-                            lexopt::Error::Custom("the user name is not valid".into())
-                        })?,
-                );
-                user = Some(name);
+fn selected(selected: Selected) -> Result<Command, clap::Error> {
+    Ok(match selected {
+        Selected::Keygen(keygen) => {
+            let options = keygen_options(keygen.comment, keygen.flags);
+            match keygen.key_type {
+                KeyType::MlDsa44Ed25519 => Command::Keygen(options),
+                KeyType::MlDsa87P384 => Command::KeygenMldsa87P384(options),
             }
-            Long("socket" | "user") => {
-                return Err(lexopt::Error::Custom(
-                    "give one --socket option or one --user option".into(),
-                ));
-            }
-            Long("all") => options.all = true,
-            _ => return Err(argument.unexpected()),
         }
-    }
-    Ok(Some(options))
-}
-
-fn devices(parser: &mut lexopt::Parser) -> Result<u32, lexopt::Error> {
-    use lexopt::ValueExt as _;
-
-    let value: u32 = parser.value()?.parse()?;
-    if value == 0 || usize::try_from(value).is_ok_and(|value| value > MAXIMUM_WRAPS) {
-        return Err(lexopt::Error::Custom(
-            format!("give a number from 1 to {MAXIMUM_WRAPS}").into(),
-        ));
-    }
-    Ok(value)
-}
-
-fn parse_keygen(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
-    let mut chosen_type = KeyType::default();
-    let options = parse_key_options(parser, None, Some(&mut chosen_type))?;
-    Ok(match (options, chosen_type) {
-        (None, _) => Command::Help,
-        (Some(options), KeyType::MlDsa44Ed25519) => Command::Keygen(options),
-        (Some(options), KeyType::MlDsa87P384) => Command::KeygenMldsa87P384(options),
+        Selected::Import(import) => {
+            Command::Import(import.path, keygen_options(import.comment, import.flags))
+        }
+        Selected::Enroll(enroll) => Command::Enroll(EnrollOptions {
+            socket: enroll.socket.socket,
+            key: enroll.key,
+            user_verification: enroll.user_verification,
+        }),
+        Selected::Unenroll(unenroll) => Command::Unenroll(KeyCommandOptions {
+            security_key: unenroll.security_key,
+            ..key_command(unenroll.key, unenroll.socket)
+        }),
+        Selected::Delete(key) => Command::Delete(key_command(key.key, key.socket)),
+        Selected::Export(export) => Command::Export(KeyCommandOptions {
+            output: export.output,
+            ..key_command(export.key, export.socket)
+        }),
+        Selected::Certify(certify) => Command::Certify(key_command(
+            certify.path.to_string_lossy().into_owned(),
+            certify.socket,
+        )),
+        Selected::Uncertify(key) => Command::Uncertify(key_command(key.key, key.socket)),
+        Selected::List(socket) => Command::List(ClientOptions {
+            socket: socket.socket,
+        }),
+        Selected::Status(socket) => Command::Status(ClientOptions {
+            socket: socket.socket,
+        }),
+        Selected::Forget(forget) => Command::Forget(ForgetOptions {
+            socket: forget.user.or(forget.socket.socket),
+            all: forget.all,
+        }),
+        Selected::SaltSecret { command } => salt_secret(command),
+        Selected::Completions { shell } => Command::Completions(shell),
+        Selected::Version => Command::Version,
+        Selected::Help { command } => return help_of(command),
+        Selected::Daemon(daemon) => Command::Daemon(daemon_options(daemon)),
+        Selected::Prompt(socket) => Command::Prompt(BrokerOptions {
+            socket: socket.socket,
+        }),
+        Selected::PromptWindow => Command::PromptWindow,
     })
 }
 
-fn parse_import(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
-    let mut source = None;
-    let options = parse_key_options(parser, Some(&mut source), None)?;
-    match (options, source) {
-        (None, _) => Ok(Command::Help),
-        (Some(options), Some(source)) => Ok(Command::Import(source, options)),
-        (Some(_), None) => Err("give the path of the private key file".into()),
-    }
-}
-
-fn parse_enroll(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = EnrollOptions::default();
-    let mut key = None;
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(Command::Help),
-            Long("socket") => options.socket = Some(parser.value()?.into()),
-            Long("user-verification") => options.user_verification = true,
-            Value(value) if key.is_none() => key = Some(value.string()?),
-            _ => return Err(argument.unexpected()),
-        }
-    }
-    options.key = key.ok_or("give the fingerprint of the key")?;
-    Ok(Command::Enroll(options))
-}
-
-fn parse_key_command(
-    parser: &mut lexopt::Parser,
-    names: &[&str],
-    with_output: bool,
-) -> Result<Option<KeyCommandOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = KeyCommandOptions::default();
-    let mut values = Vec::with_capacity(names.len());
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Long("socket") => options.socket = Some(parser.value()?.into()),
-            Short('o') | Long("output") if with_output => {
-                options.output = Some(parser.value()?.into());
-            }
-            Value(value) if values.len() < names.len() => values.push(value.string()?),
-            _ => return Err(argument.unexpected()),
-        }
-    }
-    if let Some(missing) = names.get(values.len()) {
-        return Err(format!("give the {missing}").into());
-    }
-    let mut values = values.into_iter();
-    options.key = values.next().unwrap_or_default();
-    options.security_key = values.next().unwrap_or_default();
-    Ok(Some(options))
-}
-
-fn parse_key_options(
-    parser: &mut lexopt::Parser,
-    mut source: Option<&mut Option<PathBuf>>,
-    mut chosen_type: Option<&mut KeyType>,
-) -> Result<Option<KeygenOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = KeygenOptions::default();
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Value(value) if source.as_ref().is_some_and(|source| source.is_none()) => {
-                if let Some(source) = source.as_deref_mut() {
-                    *source = Some(value.into());
-                }
-            }
-            Long("socket") => options.socket = Some(parser.value()?.into()),
-            Short('C') | Long("comment") => options.comment = Some(parser.value()?.string()?),
-            Short('o') | Long("output") => options.output = Some(parser.value()?.into()),
-            Long("allowed-signers") => options.allowed_signers = Some(parser.value()?.into()),
-            Long("min-devices") => options.minimum_devices = devices(parser)?,
-            Long("user-verification") => options.user_verification = true,
-            Short('t') | Long("type") if chosen_type.is_some() => {
-                let value = key_type(&parser.value()?.string()?)?;
-                if let Some(chosen_type) = chosen_type.as_deref_mut() {
-                    *chosen_type = value;
-                }
-            }
-            _ => return Err(argument.unexpected()),
-        }
-    }
-    Ok(Some(options))
-}
-
-fn parse_client(parser: &mut lexopt::Parser) -> Result<Option<ClientOptions>, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let mut options = ClientOptions::default();
-    while let Some(argument) = parser.next()? {
-        match argument {
-            Short('h') | Long("help") => return Ok(None),
-            Long("socket") => options.socket = Some(parser.value()?.into()),
-            _ => return Err(argument.unexpected()),
-        }
-    }
-    Ok(Some(options))
-}
-
-fn parse_salt_secret(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
-    use lexopt::prelude::*;
-
-    let command = match parser.next()? {
-        Some(Value(value)) => match value.string()?.as_str() {
-            "export" => SaltCommand::Export,
-            "import" => SaltCommand::Import,
-            "generate" => SaltCommand::Generate,
-            unknown => return Err(format!("unknown salt-secret command \"{unknown}\"").into()),
-        },
-        Some(Short('h') | Long("help")) => return Ok(Command::Help),
-        Some(argument) => return Err(argument.unexpected()),
-        None => return Err("give export, import or generate".into()),
-    };
-    Ok(parse_client(parser)?.map_or(Command::Help, |options| {
-        Command::SaltSecret(command, options)
-    }))
-}
-
-pub fn parse<I>(arguments: I) -> Result<Command, lexopt::Error>
+pub fn parse<I>(arguments: I) -> Result<Command, clap::Error>
 where
     I: IntoIterator,
     I::Item: Into<OsString>,
 {
-    use lexopt::prelude::*;
-
-    let mut parser = lexopt::Parser::from_args(arguments);
-    let Some(argument) = parser.next()? else {
-        return Err("a command is necessary".into());
+    let arguments = std::iter::once(OsString::from(NAME))
+        .chain(arguments.into_iter().map(Into::into))
+        .collect::<Vec<OsString>>();
+    let mut root = command();
+    let matches = match root.try_get_matches_from_mut(arguments) {
+        Ok(matches) => matches,
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            return Ok(Command::Help(error.render().to_string()));
+        }
+        Err(error) => return Err(error),
     };
-    let command = match argument {
-        Short('h') | Long("help") => Command::Help,
-        Short('V') | Long("version") => Command::Version,
-        Value(value) => match value.string()?.as_str() {
-            "help" => Command::Help,
-            "version" => Command::Version,
-            "prompt-window" => Command::PromptWindow,
-            "daemon" => {
-                return parse_daemon(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::Daemon));
-            }
-            "prompt" => {
-                return parse_prompt(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::Prompt));
-            }
-            "forget" => {
-                return parse_forget(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::Forget));
-            }
-            "keygen" => return parse_keygen(&mut parser),
-            "import" => return parse_import(&mut parser),
-            "enroll" => return parse_enroll(&mut parser),
-            "unenroll" => {
-                return parse_key_command(
-                    &mut parser,
-                    &["fingerprint of the key", "security key"],
-                    false,
-                )
-                .map(|options| options.map_or(Command::Help, Command::Unenroll));
-            }
-            "delete" => {
-                return parse_key_command(&mut parser, &["fingerprint of the key"], false)
-                    .map(|options| options.map_or(Command::Help, Command::Delete));
-            }
-            "export" => {
-                return parse_key_command(&mut parser, &["fingerprint of the key"], true)
-                    .map(|options| options.map_or(Command::Help, Command::Export));
-            }
-            "certify" => {
-                return parse_key_command(&mut parser, &["path of the certificate"], false)
-                    .map(|options| options.map_or(Command::Help, Command::Certify));
-            }
-            "uncertify" => {
-                return parse_key_command(&mut parser, &["fingerprint of the key"], false)
-                    .map(|options| options.map_or(Command::Help, Command::Uncertify));
-            }
-            "list" => {
-                return parse_client(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::List));
-            }
-            "status" => {
-                return parse_client(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::Status));
-            }
-            "salt-secret" => return parse_salt_secret(&mut parser),
-            unknown => return Err(format!("unknown command \"{unknown}\"").into()),
-        },
-        _ => return Err(argument.unexpected()),
-    };
-    if parser.next()?.is_some() {
-        return Err("only one command or option is permitted".into());
+    let parsed = Arguments::from_arg_matches(&matches).map_err(|error| error.format(&mut root))?;
+    if parsed.help {
+        return Ok(Command::Help(root.render_help().to_string()));
     }
-    Ok(command)
+    if parsed.version {
+        return Ok(Command::Version);
+    }
+    match parsed.selected {
+        Some(chosen) => selected(chosen),
+        None => Err(root.error(ErrorKind::MissingSubcommand, "a command is necessary")),
+    }
 }
 
 pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
     match command {
-        Command::Help => output.write_all(HELP.as_bytes()),
+        Command::Help(text) => output.write_all(text.as_bytes()),
         Command::Version => writeln!(output, "{NAME} {VERSION}"),
+        Command::Completions(shell) => output.write_all(&completion_script(shell)),
         Command::Daemon(options) => daemon::run(&options).map_err(io::Error::other),
         Command::Prompt(options) => broker::run(&options),
         Command::PromptWindow => dialog::run(),
@@ -549,8 +734,8 @@ mod tests {
             parse(["salt-secret", "generate"]).unwrap(),
             Command::SaltSecret(SaltCommand::Generate, ClientOptions::default())
         );
-        assert_eq!(parse(["list", "--help"]).unwrap(), Command::Help);
-        assert_eq!(parse(["salt-secret", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["list", "--help"])));
+        assert!(is_help(&parse(["salt-secret", "--help"])));
         assert!(parse(["salt-secret"]).is_err());
         assert!(parse(["salt-secret", "rotate"]).is_err());
         assert!(parse(["list", "--all"]).is_err());
@@ -587,7 +772,7 @@ mod tests {
                 user_verification: true,
             })
         );
-        assert_eq!(parse(["keygen", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["keygen", "--help"])));
         assert!(parse(["keygen", "--min-devices", "0"]).is_err());
         assert!(parse(["keygen", "--min-devices", "17"]).is_err());
         assert!(parse(["keygen", "extra"]).is_err());
@@ -615,7 +800,7 @@ mod tests {
                 }
             )
         );
-        assert_eq!(parse(["import", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["import", "--help"])));
         assert!(parse(["import"]).is_err());
         assert!(parse(["import", "/tmp/a", "/tmp/b"]).is_err());
     }
@@ -630,7 +815,7 @@ mod tests {
                 user_verification: true,
             })
         );
-        assert_eq!(parse(["enroll", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["enroll", "--help"])));
         assert!(parse(["enroll"]).is_err());
         assert!(parse(["enroll", "a", "b"]).is_err());
     }
@@ -664,7 +849,7 @@ mod tests {
                 ..KeyCommandOptions::default()
             })
         );
-        assert_eq!(parse(["export", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["export", "--help"])));
         assert_eq!(
             parse(["certify", "/tmp/key-cert.pub"]).unwrap(),
             Command::Certify(KeyCommandOptions {
@@ -696,7 +881,7 @@ mod tests {
                 all: true,
             })
         );
-        assert_eq!(parse(["forget", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["forget", "--help"])));
         assert!(parse(["forget", "--socket"]).is_err());
         assert!(parse(["forget", "extra"]).is_err());
     }
@@ -755,6 +940,10 @@ mod tests {
         assert!(parse(["daemon", "--ticket-program"]).is_err());
     }
 
+    fn is_help(result: &Result<Command, clap::Error>) -> bool {
+        matches!(result, Ok(Command::Help(_)))
+    }
+
     fn output_of(command: Command) -> String {
         let mut output = Vec::new();
         execute(command, &mut output).unwrap();
@@ -771,29 +960,29 @@ mod tests {
     #[test]
     fn help_command_and_options_select_help() {
         for arguments in [["help"], ["--help"], ["-h"]] {
-            assert_eq!(parse(arguments).unwrap(), Command::Help);
+            assert!(is_help(&parse(arguments)));
         }
     }
 
     #[test]
     fn missing_command_is_an_error() {
         let error = parse(Vec::<OsString>::new()).unwrap_err();
-        assert_eq!(error.to_string(), "a command is necessary");
+        assert_eq!(
+            error.kind(),
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
     }
 
     #[test]
     fn unknown_command_is_an_error() {
         let error = parse(["unknown"]).unwrap_err();
-        assert_eq!(error.to_string(), "unknown command \"unknown\"");
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     }
 
     #[test]
     fn extra_argument_is_an_error() {
         for arguments in [["version", "extra"], ["--version", "--help"], ["-h", "-V"]] {
-            assert_eq!(
-                parse(arguments).unwrap_err().to_string(),
-                "only one command or option is permitted"
-            );
+            assert!(parse(arguments).is_err(), "{arguments:?}");
         }
     }
 
@@ -839,8 +1028,8 @@ mod tests {
         assert!(parse(["daemon", "--device-wait", "18446744073709551615"]).is_err());
         assert!(parse(["daemon", "--agent-socket"]).is_err());
         assert!(parse(["daemon", "extra"]).is_err());
-        assert_eq!(parse(["daemon", "--help"]).unwrap(), Command::Help);
-        assert_eq!(parse(["prompt", "--help"]).unwrap(), Command::Help);
+        assert!(is_help(&parse(["daemon", "--help"])));
+        assert!(is_help(&parse(["prompt", "--help"])));
         assert_eq!(
             parse(["prompt"]).unwrap(),
             Command::Prompt(BrokerOptions { socket: None })
@@ -866,14 +1055,27 @@ mod tests {
 
     #[test]
     fn help_output_is_the_help_text() {
-        assert_eq!(output_of(Command::Help), HELP);
+        let text = command().render_help().to_string();
+        assert_eq!(output_of(Command::Help(text.clone())), text);
+        assert!(text.starts_with("Usage: agent-crabs"));
     }
 
     #[test]
     fn help_text_is_ascii_and_fits_in_79_columns() {
         const MAXIMUM_LINE_LENGTH: usize = 79;
-        assert!(HELP.is_ascii());
-        assert!(HELP.lines().all(|line| line.len() <= MAXIMUM_LINE_LENGTH));
+        let mut root = command().term_width(MAXIMUM_LINE_LENGTH);
+        root.build();
+        let mut texts = vec![root.render_long_help().to_string()];
+        for subcommand in root.get_subcommands_mut() {
+            texts.push(subcommand.render_long_help().to_string());
+        }
+        for text in texts {
+            assert!(text.is_ascii());
+            assert!(
+                text.lines().all(|line| line.len() <= MAXIMUM_LINE_LENGTH),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -889,10 +1091,12 @@ mod tests {
                 ..KeygenOptions::default()
             })
         );
-        assert_eq!(
-            parse(["keygen", "--type", "mldsa87-p384", "--help"]).unwrap(),
-            Command::Help
-        );
+        assert!(is_help(&parse([
+            "keygen",
+            "--type",
+            "mldsa87-p384",
+            "--help"
+        ])));
         assert!(parse(["keygen", "--type", "ed25519"]).is_err());
         assert!(parse(["keygen", "--type"]).is_err());
         assert!(parse(["import", "/tmp/id", "-t", "mldsa87-p384"]).is_err());
@@ -911,8 +1115,8 @@ mod tests {
             Command::Keygen(KeygenOptions::default())
         );
         assert_eq!(
-            parse(["keygen", "-t", "rsa"]).unwrap_err().to_string(),
-            "unknown key type \"rsa\": give mldsa44-ed25519 or mldsa87-p384"
+            parse(["keygen", "-t", "rsa"]).unwrap_err().kind(),
+            ErrorKind::InvalidValue
         );
     }
 }

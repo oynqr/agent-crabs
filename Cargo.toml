@@ -33,6 +33,17 @@ test-broker = []
 aes = { version = "0.9.4", features = ["zeroize"] }
 base64ct = { version = "1.8", features = ["alloc"] }
 cbc = { version = "0.2.1", default-features = false, features = ["zeroize"] }
+clap = { version = "4.6.10", default-features = false, features = [
+  "std",
+  "help",
+  "usage",
+  "error-context",
+  "suggestions",
+  "wrap_help",
+  "derive",
+] }
+clap_complete = { version = "4.6", default-features = false }
+clap_complete_nushell = { version = "4.6", default-features = false }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = [
   "zeroize",
 ] }
@@ -43,7 +54,6 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = [
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
 hkdf = "0.13.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
-lexopt = "0.3.2"
 linux-keyutils = { version = "0.2.6", features = ["std"] }
 listenfd = { version = "1.0.2", default-features = false }
 minicbor = { version = "2.3.1", default-features = false }
