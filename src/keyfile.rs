@@ -11,7 +11,9 @@ use crate::armor;
 use crate::composite::mldsa87_p384::{
     self, Mldsa87P384PublicKey, Mldsa87P384Secret, Mldsa87P384SigningKey,
 };
-use crate::composite::{self, CompositePublicKey, CompositeSeed, CompositeSigningKey};
+use crate::composite::{
+    self, CompositeError, CompositePublicKey, CompositeSeed, CompositeSigningKey,
+};
 use crate::key::PublicKey;
 use crate::wire::{FormatError, Reader, Writer};
 
@@ -469,7 +471,7 @@ pub trait CompositeAlgorithm: sealed::Sealed {
     const WRONG_ALGORITHM: FormatError;
     type PublicKey: Clone + PartialEq + Eq + fmt::Debug + AsRef<[u8]>;
     type Secret;
-    type SecretBytes: AsRef<[u8]>;
+    type SecretBytes: AsRef<[u8]> + AsMut<[u8]> + Zeroize;
     type SigningKey;
     type Payload: Copy
         + PartialEq
@@ -480,6 +482,9 @@ pub trait CompositeAlgorithm: sealed::Sealed {
         + for<'a> TryFrom<&'a [u8]>;
 
     fn empty_payload() -> Self::Payload;
+    fn empty_secret() -> Self::SecretBytes;
+    fn secret_array(secret: &Self::Secret) -> &Self::SecretBytes;
+    fn sign(signing_key: &Self::SigningKey, message: &[u8]) -> Result<Box<[u8]>, CompositeError>;
     fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey;
     fn from_ssh_public_key(public_key: PublicKey) -> Option<Self::PublicKey>;
     fn secret_from_bytes(bytes: &[u8]) -> Result<Self::Secret, KeyFileError>;
@@ -517,6 +522,20 @@ impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
 
     fn empty_payload() -> Self::Payload {
         [0; PAYLOAD_LENGTH]
+    }
+
+    fn empty_secret() -> Self::SecretBytes {
+        [0; composite::SEED_LENGTH]
+    }
+
+    fn secret_array(secret: &Self::Secret) -> &Self::SecretBytes {
+        secret.as_bytes()
+    }
+
+    fn sign(signing_key: &Self::SigningKey, message: &[u8]) -> Result<Box<[u8]>, CompositeError> {
+        signing_key
+            .sign(message)
+            .map(|signature| -> Box<[u8]> { signature })
     }
 
     fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey {
@@ -570,6 +589,18 @@ impl CompositeAlgorithm for Mldsa87P384Algorithm {
 
     fn empty_payload() -> Self::Payload {
         [0; MLDSA87_P384_PAYLOAD_LENGTH]
+    }
+
+    fn empty_secret() -> Self::SecretBytes {
+        [0; mldsa87_p384::SECRET_LENGTH]
+    }
+
+    fn secret_array(secret: &Self::Secret) -> &Self::SecretBytes {
+        secret.as_bytes()
+    }
+
+    fn sign(signing_key: &Self::SigningKey, message: &[u8]) -> Result<Box<[u8]>, CompositeError> {
+        signing_key.sign(message)
     }
 
     fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey {

@@ -25,7 +25,7 @@ impl fmt::Display for KeyringError {
             Self::WrongLength(length) => {
                 write!(
                     formatter,
-                    "the ticket has {length} bytes, not {SEED_LENGTH}"
+                    "the ticket has {length} bytes, which is not the length of the key secret"
                 )
             }
             Self::LifetimeTooLong => formatter.write_str("the ticket lifetime is too long"),
@@ -80,11 +80,11 @@ impl TicketStore {
     pub fn store(
         &self,
         description: &str,
-        seed: &[u8; SEED_LENGTH],
+        secret: &[u8],
         lifetime: Duration,
     ) -> Result<TicketSerial, KeyringError> {
         let seconds = kernel_timeout(lifetime)?;
-        let key = self.keyring.add_key(description, seed)?;
+        let key = self.keyring.add_key(description, secret)?;
         let limited = key
             .set_timeout(seconds)
             .and_then(|()| key.set_perms(ticket_permissions()));
@@ -101,18 +101,14 @@ impl TicketStore {
         ticket: TicketSerial,
     ) -> Result<zeroize::Zeroizing<[u8; SEED_LENGTH]>, KeyringError> {
         let mut seed = zeroize::Zeroizing::new([0; SEED_LENGTH]);
-        self.read_into(ticket, &mut seed)?;
+        self.read_into(ticket, &mut seed[..])?;
         Ok(seed)
     }
 
-    pub fn read_into(
-        &self,
-        ticket: TicketSerial,
-        seed: &mut [u8; SEED_LENGTH],
-    ) -> Result<(), KeyringError> {
-        let length = ticket.key().read(seed)?;
-        if length != SEED_LENGTH {
-            seed.zeroize();
+    pub fn read_into(&self, ticket: TicketSerial, secret: &mut [u8]) -> Result<(), KeyringError> {
+        let length = ticket.key().read(secret)?;
+        if length != secret.len() {
+            secret.zeroize();
             return Err(KeyringError::WrongLength(length));
         }
         Ok(())

@@ -13,9 +13,11 @@ use super::server::Forget;
 use super::server::{SignRequest, Signer};
 use super::session::Session;
 use super::signer::{FidoSigner, SignerConfig};
+use super::ticket::TicketRequest;
 use super::ticket::{Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose, Tickets};
 use crate::agent::SignPurpose;
 use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 use crate::ctap::cbor::Value;
 use crate::ctap::credential::{self, GetAssertion, MakeCredential, Verification};
 use crate::ctap::emulator::Config;
@@ -25,6 +27,7 @@ use crate::ctap::select::Hotplug;
 use crate::ctap::soft::{Behaviour, SoftAuthenticator};
 use crate::ctap::{Device, NoObserver, Transport};
 use crate::key::PublicKey;
+use crate::keyfile::AnyKeyFile;
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
@@ -1036,4 +1039,190 @@ fn sk_keys_sign_without_a_salt_secret() {
     let composite = soft(Config::default());
     let file = key_file(&composite, &SaltSecret::from_bytes(&SALT), false);
     assert!(sign(&signer, &loaded(file)).is_none());
+}
+
+fn mldsa87_p384_key(soft: &SharedSoft, salt_secret: &SaltSecret) -> Arc<LoadedKey> {
+    let mut device = device(soft);
+    let created = credential::make_credential(
+        &mut device,
+        &MakeCredential {
+            rp_id: RP_ID,
+            user_name: "test",
+            exclude: &[],
+            cred_protect: None,
+            verification: Verification::Presence,
+            hmac_secret_mc: None,
+        },
+        deadline(),
+        &mut NoObserver,
+    )
+    .unwrap();
+    let new = NewKeyFile::new(salt_secret).unwrap();
+    let pending = new.prepare_wrap(salt_secret).unwrap();
+    let agreement = pin::key_agreement(&mut device, PinProtocol::Two, deadline()).unwrap();
+    let assertion = credential::get_assertion(
+        &mut device,
+        &GetAssertion {
+            rp_id: RP_ID,
+            credential_id: &created.credential_id,
+            client_data_hash: None,
+            user_presence: true,
+            verification: Verification::Presence,
+            hmac_secret: Some((&agreement, pending.salt.as_bytes())),
+        },
+        deadline(),
+        &mut NoObserver,
+    )
+    .unwrap();
+    let output = HmacSecretOutput::from_bytes(&assertion.hmac_secret_output.unwrap());
+    let credential = Credential {
+        rp_id: RP_ID.into(),
+        credential_id: created.credential_id.into(),
+        flags: WrapFlags::new(false, false),
+        aaguid: created.aaguid,
+        label: "Soft Key".into(),
+    };
+    let secret = Mldsa87P384Secret::from_bytes(&[0x66; mldsa87_p384::SECRET_LENGTH]).unwrap();
+    let file = AnyKeyFile::from(
+        new.finish(&secret, "signer@test", vec![(credential, pending, output)])
+            .unwrap(),
+    );
+    Arc::new(LoadedKey {
+        public_key: file.ssh_public_key(),
+        comment: file.comment().to_owned(),
+        stored: StoredKey::from(file),
+        source: KeySource::State,
+        path: PathBuf::new(),
+        constraints: KeyConstraints::default(),
+    })
+}
+
+#[test]
+fn mldsa87_p384_keys_sign_with_a_touch() {
+    let device = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = mldsa87_p384_key(&device, &salt_secret);
+    assert_eq!(key.public_key.algorithm(), mldsa87_p384::ALGORITHM);
+    let setup = setup(vec![device]);
+    let broker = connect(&setup.registry, silent());
+    let blob = sign(&setup.signer, &key).unwrap();
+    key.public_key.verify(MESSAGE, &blob).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(prompt_kinds(&broker), ["Touch", "Close"]);
+}
+
+#[test]
+fn mldsa87_p384_keys_need_the_salt_secret() {
+    let device = soft(Config::default());
+    let key = mldsa87_p384_key(&device, &SaltSecret::from_bytes(&SALT));
+    let registry = BrokerRegistry::new();
+    let signer = FidoSigner::with_salt(
+        FidoManager::start().unwrap(),
+        Arc::new(SoftSource(vec![device])),
+        Arc::clone(&registry),
+        Arc::new(SaltCell::new(None)),
+        SignerConfig {
+            touch_timeout: TIMEOUT,
+            pin_timeout: TIMEOUT,
+            device_wait: Duration::ZERO,
+            probe_timeout: TIMEOUT,
+        },
+    );
+    let _broker = connect(&registry, silent());
+    assert!(sign(&signer, &key).is_none());
+}
+
+#[test]
+fn a_ticket_signs_mldsa87_p384_keys_again_without_a_touch() {
+    let device = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = mldsa87_p384_key(&device, &salt_secret);
+    let store = TicketStore::open().unwrap();
+    let Setup { signer, registry } = setup(vec![device]);
+    let tickets = Arc::new(
+        Tickets::start(
+            TicketPolicy {
+                lifetime: TICKET_LIFETIME,
+                purposes: vec![TicketPurpose::Signature(Some("git".into()))],
+                programs: vec![TICKET_PROGRAM.into()],
+                allow_forwarded: false,
+            },
+            store,
+            Box::new(OwnTerminal),
+        )
+        .unwrap(),
+    );
+    let mut signer = signer;
+    signer.set_tickets(Arc::clone(&tickets));
+    let broker = connect(&registry, describing());
+    let data = signed_data_for_message("git", HashAlgorithm::Sha512, MESSAGE);
+    let blob = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &blob).unwrap();
+    assert_eq!(tickets.len(), 1);
+    wait_for_count(&broker, is_touch, 1);
+    let again = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &again).unwrap();
+    wait_for_count(&broker, is_ticket_use, 1);
+    assert_eq!(count(&broker, is_touch), 1);
+}
+
+#[test]
+fn a_ticket_of_the_wrong_length_is_discarded_and_a_touch_signs() {
+    let device = soft(Config::default());
+    let salt_secret = SaltSecret::from_bytes(&SALT);
+    let key = mldsa87_p384_key(&device, &salt_secret);
+    let store = TicketStore::open().unwrap();
+    let Setup { signer, registry } = setup(vec![device]);
+    let tickets = Arc::new(
+        Tickets::start(
+            TicketPolicy {
+                lifetime: TICKET_LIFETIME,
+                purposes: vec![TicketPurpose::Signature(Some("git".into()))],
+                programs: vec![TICKET_PROGRAM.into()],
+                allow_forwarded: false,
+            },
+            store,
+            Box::new(OwnTerminal),
+        )
+        .unwrap(),
+    );
+    let data = signed_data_for_message("git", HashAlgorithm::Sha512, MESSAGE);
+    let purpose = SignPurpose::Signature(SignedData::parse(&data).unwrap());
+    let session = Session::default();
+    let own = rustix::process::Pid::from_raw(i32::try_from(std::process::id()).unwrap());
+    let pidfd =
+        rustix::process::pidfd_open(own.unwrap(), rustix::process::PidfdFlags::empty()).unwrap();
+    let prepared = tickets
+        .prepare(
+            &TicketRequest {
+                key: &key,
+                fingerprint: key.public_key.fingerprint(),
+                purpose: &purpose,
+                session: &session,
+                pid: std::process::id(),
+                pidfd: pidfd.as_fd(),
+            },
+            || {
+                Some(Description {
+                    id: 0,
+                    exe: Some(TICKET_PROGRAM.into()),
+                    display: false,
+                    tty_ok: true,
+                })
+            },
+        )
+        .unwrap();
+    assert!(tickets.grant(&prepared, &[0x11; crate::keyring::SEED_LENGTH]));
+    let mut signer = signer;
+    signer.set_tickets(Arc::clone(&tickets));
+    let broker = connect(&registry, describing());
+    let blob = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &blob).unwrap();
+    wait_for_count(&broker, is_touch, 1);
+    assert_eq!(count(&broker, is_ticket_use), 0);
+    assert_eq!(tickets.len(), 1);
+    let again = sign_git(&signer, &key, &data).unwrap();
+    key.public_key.verify(&data, &again).unwrap();
+    wait_for_count(&broker, is_ticket_use, 1);
+    assert_eq!(count(&broker, is_touch), 1);
 }

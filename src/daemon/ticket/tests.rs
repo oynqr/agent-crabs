@@ -657,3 +657,22 @@ fn a_background_process_gets_no_ticket() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains(CHILD_PASSED), "{stdout}");
 }
+
+#[test]
+fn secrets_of_each_key_type_are_taken_only_with_their_length() {
+    const MLDSA87_P384_SECRET_LENGTH: usize = crate::composite::mldsa87_p384::SECRET_LENGTH;
+    const MLDSA87_P384_SECRET: [u8; MLDSA87_P384_SECRET_LENGTH] =
+        [0x87; MLDSA87_P384_SECRET_LENGTH];
+    let terminal = FixedTerminal::new(own_pidfd());
+    let tickets = tickets_with(policy(), &terminal);
+    let key = composite_key(&SEED, false);
+    assert!(tickets.grant_secret(&prepare_ok(&tickets, &key), &MLDSA87_P384_SECRET));
+    let mut secret = [0; MLDSA87_P384_SECRET_LENGTH];
+    assert!(tickets.take_secret(&prepare_ok(&tickets, &key), &mut secret));
+    assert_eq!(secret, MLDSA87_P384_SECRET);
+    let mut seed = [1; SEED_LENGTH];
+    assert!(!tickets.take_secret(&prepare_ok(&tickets, &key), &mut seed));
+    assert_eq!(seed, [0; SEED_LENGTH]);
+    assert!(tickets.is_empty());
+    assert!(!tickets.take_secret(&prepare_ok(&tickets, &key), &mut secret));
+}

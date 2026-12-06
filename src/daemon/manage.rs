@@ -17,7 +17,7 @@ use super::salt::{self, SaltCell};
 use super::server::{Forget, ROOT_UID, Signer};
 use crate::composite::CompositeSeed;
 use crate::key::PublicKey;
-use crate::keyfile::{self, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
+use crate::keyfile::{self, AnyKeyFile, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
 use crate::manage::{
     EnrollRequest, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
     UnenrollRequest,
@@ -110,7 +110,7 @@ fn key_files(directory: &Path, prefix: &str) -> Vec<PathBuf> {
 fn depends_on(path: &Path, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> bool {
     read_bounded(path)
         .ok()
-        .and_then(|text| KeyFile::from_armored(&text).ok())
+        .and_then(|text| AnyKeyFile::from_armored(&text).ok())
         .is_none_or(|file| id.is_none_or(|id| file.salt_secret_id() == id))
 }
 
@@ -204,8 +204,8 @@ fn export_exists(path: &Path) -> String {
 fn has_key(path: &Path, key: &LoadedKey) -> bool {
     read_bounded(path)
         .ok()
-        .and_then(|text| KeyFile::from_armored(&text).ok())
-        .is_some_and(|file| PublicKey::MlDsa44Ed25519(file.public_key().clone()) == key.public_key)
+        .and_then(|text| AnyKeyFile::from_armored(&text).ok())
+        .is_some_and(|file| file.ssh_public_key() == key.public_key)
 }
 
 fn remove_synced(path: &Path) -> Result<bool, String> {
@@ -264,14 +264,12 @@ impl Management {
                 line: key.public_key.to_openssh_line(&key.comment),
                 source: source(key.source),
                 hidden,
-                labels: match &key.stored {
-                    StoredKey::Composite(file) => file
-                        .wraps()
-                        .iter()
-                        .map(|wrap| wrap.credential.label.to_string())
-                        .collect(),
-                    StoredKey::Sk(_) => Vec::new(),
-                },
+                labels: key
+                    .stored
+                    .wraps()
+                    .iter()
+                    .map(|wrap| wrap.credential.label.to_string())
+                    .collect(),
             })
             .collect();
         KeyList { keys, problems }
@@ -822,6 +820,26 @@ impl Management {
         let mut keys = keys.write().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = keys.reload(loaded) {
             log::error(format_args!("the keys cannot be loaded again: {error}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_files_of_each_kind_depend_on_their_salt_secret() {
+        let salt_secret =
+            SaltSecret::from_bytes(&std::array::from_fn(|index| u8::try_from(index).unwrap()));
+        let other_salt_secret = SaltSecret::from_bytes(&[0x55; 32]);
+        for name in ["vector-1", "vector-2"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/keyfile")
+                .join(name);
+            assert!(depends_on(&path, Some(&salt_secret.id())));
+            assert!(!depends_on(&path, Some(&other_salt_secret.id())));
+            assert!(depends_on(&path, None));
         }
     }
 }

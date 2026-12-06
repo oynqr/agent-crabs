@@ -13,7 +13,7 @@ use crate::agent::destination::Destination;
 use crate::agent::identities::IdentitiesBuilder;
 use crate::agent::{Identities, IdentityError};
 use crate::key::{Fingerprint, PublicKey};
-use crate::keyfile::{KeyFile, SALT_SECRET_ID_LENGTH};
+use crate::keyfile::{AnyKeyFile, KeyFile, Mldsa87P384KeyFile, SALT_SECRET_ID_LENGTH, Wrap};
 use crate::openssh_key::{self, PrivateKey};
 
 pub const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
@@ -57,7 +57,31 @@ pub struct SkKey {
 #[derive(Debug, Clone)]
 pub enum StoredKey {
     Composite(Box<KeyFile>),
+    Mldsa87P384(Box<Mldsa87P384KeyFile>),
     Sk(SkKey),
+}
+
+impl StoredKey {
+    pub const fn is_composite(&self) -> bool {
+        matches!(self, Self::Composite(_) | Self::Mldsa87P384(_))
+    }
+
+    pub fn wraps(&self) -> &[Wrap] {
+        match self {
+            Self::Composite(file) => file.wraps(),
+            Self::Mldsa87P384(file) => file.wraps(),
+            Self::Sk(_) => &[],
+        }
+    }
+}
+
+impl From<AnyKeyFile> for StoredKey {
+    fn from(file: AnyKeyFile) -> Self {
+        match file {
+            AnyKeyFile::MlDsa44Ed25519(file) => Self::Composite(Box::new(file)),
+            AnyKeyFile::MlDsa87P384(file) => Self::Mldsa87P384(Box::new(file)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -421,7 +445,7 @@ fn composite_key(
     salt_secret_id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
 ) -> Result<LoadedKey, String> {
     let text = read_bounded(path).map_err(|error| error.to_string())?;
-    let file = KeyFile::from_armored(&text).map_err(|error| error.to_string())?;
+    let file = AnyKeyFile::from_armored(&text).map_err(|error| error.to_string())?;
     let Some(salt_secret_id) = salt_secret_id else {
         return Err(MISSING_SALT_SECRET.into());
     };
@@ -429,9 +453,9 @@ fn composite_key(
         return Err("the key was made with a different salt secret".into());
     }
     Ok(LoadedKey {
-        public_key: PublicKey::MlDsa44Ed25519(file.public_key().clone()),
+        public_key: file.ssh_public_key(),
         comment: file.comment().to_owned(),
-        stored: StoredKey::Composite(Box::new(file)),
+        stored: StoredKey::from(file),
         source,
         path: path.to_owned(),
         constraints: KeyConstraints::default(),
@@ -659,6 +683,40 @@ mod tests {
                 .join(name);
             let error = sk_key(&path).err().unwrap();
             assert!(error.contains("agent-crabs import"), "{name}: {error}");
+        }
+    }
+
+    #[test]
+    fn key_files_of_each_kind_are_loaded_with_their_salt_secret() {
+        use crate::keyfile::SaltSecret;
+        let salt_secret =
+            SaltSecret::from_bytes(&std::array::from_fn(|index| u8::try_from(index).unwrap()));
+        let other_salt_secret = SaltSecret::from_bytes(&[0x55; 32]);
+        for (name, algorithm) in [
+            ("vector-1", crate::composite::ALGORITHM),
+            ("vector-2", crate::composite::mldsa87_p384::ALGORITHM),
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/keyfile")
+                .join(name);
+            let key = composite_key(&path, KeySource::State, Some(&salt_secret.id())).unwrap();
+            assert_eq!(key.public_key.algorithm(), algorithm);
+            assert_eq!(key.comment, "vector@agent-crabs");
+            assert_eq!(
+                matches!(key.stored, StoredKey::Mldsa87P384(_)),
+                name == "vector-2"
+            );
+            assert!(key.stored.is_composite());
+            assert_eq!(key.stored.wraps().len(), 1);
+            assert_eq!(&*key.stored.wraps()[0].credential.label, "Vector Key");
+            assert_eq!(
+                composite_key(&path, KeySource::State, Some(&other_salt_secret.id())).err(),
+                Some("the key was made with a different salt secret".into())
+            );
+            assert_eq!(
+                composite_key(&path, KeySource::State, None).err(),
+                Some(MISSING_SALT_SECRET.into())
+            );
         }
     }
 }

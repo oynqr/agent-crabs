@@ -108,3 +108,23 @@ fn a_child_process_cannot_read_a_ticket() {
     assert!(stdout.contains(CHILD_PASSED), "{stdout}");
     assert_eq!(*store.read(ticket).unwrap(), seed(6));
 }
+
+#[test]
+fn secrets_of_other_lengths_are_kept_and_checked() {
+    const LONGER_SECRET_LENGTH: usize = crate::composite::mldsa87_p384::SECRET_LENGTH;
+    let store = TicketStore::open().unwrap();
+    let secret = [0x87; LONGER_SECRET_LENGTH];
+    let ticket = store
+        .store("agent-crabs-test-longer", &secret, LIFETIME)
+        .unwrap();
+    let mut read = [0; LONGER_SECRET_LENGTH];
+    store.read_into(ticket, &mut read).unwrap();
+    assert_eq!(read, secret);
+    let mut short = seed(1);
+    assert_eq!(
+        store.read_into(ticket, &mut short),
+        Err(KeyringError::WrongLength(LONGER_SECRET_LENGTH))
+    );
+    assert_eq!(short, seed(0));
+    store.remove(ticket).unwrap();
+}

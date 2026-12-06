@@ -17,7 +17,7 @@ use super::log;
 use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
-use crate::composite::{self, CompositeSeed};
+use crate::composite::CompositeSeed;
 use crate::ctap::credential::{self, CLIENT_DATA_HASH_LENGTH, GetAssertion, Verification};
 use crate::ctap::device::{
     STATUS_NO_CREDENTIALS, STATUS_PIN_AUTH_BLOCKED, STATUS_PIN_BLOCKED, STATUS_PIN_INVALID,
@@ -29,8 +29,10 @@ use crate::ctap::pin::{
 use crate::ctap::select::{self, PlanError, UvPlan};
 use crate::ctap::{CtapError, NoObserver, Observer};
 use crate::key::{self, Fingerprint, PublicKey, SK_ED25519_ALGORITHM};
-use crate::keyfile::{HmacSecretOutput, KeyFile, KeyFileError, RP_ID, SaltSecret};
-use crate::keyring::SEED_LENGTH;
+use crate::keyfile::{
+    CompositeAlgorithm, HmacSecretOutput, KeyFileError, KeyFileOf, Mldsa44Ed25519Algorithm,
+    Mldsa87P384Algorithm, RP_ID, SaltSecret,
+};
 use crate::prompt::protocol::{KeyDescription, Purpose, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
 use crate::requester::Requester;
@@ -479,9 +481,9 @@ impl Interaction {
 }
 
 impl Job {
-    fn unlock(
+    fn unlock<K: CompositeAlgorithm>(
         &self,
-        file: &KeyFile,
+        file: &KeyFileOf<K>,
         candidate: &mut Candidate,
         wraps: &[usize],
         uv_required: bool,
@@ -551,8 +553,8 @@ impl Job {
         Err(SignError::NoDevice)
     }
 
-    fn locate_composite(
-        file: &KeyFile,
+    fn locate_composite<K: CompositeAlgorithm>(
+        file: &KeyFileOf<K>,
         candidates: Vec<Candidate>,
         deadline: Instant,
     ) -> Option<Located> {
@@ -621,7 +623,10 @@ impl Job {
         &self.key
     }
 
-    pub fn unlock_any(&self, file: &KeyFile) -> Result<(usize, HmacSecretOutput), SignError> {
+    pub fn unlock_any<K: CompositeAlgorithm>(
+        &self,
+        file: &KeyFileOf<K>,
+    ) -> Result<(usize, HmacSecretOutput), SignError> {
         let mut labels: Vec<String> = Vec::new();
         for wrap in file.wraps() {
             if !labels.iter().any(|label| **label == *wrap.credential.label) {
@@ -647,12 +652,15 @@ impl Job {
         Ok((index, output))
     }
 
-    fn sign_composite(&self, file: &KeyFile) -> Result<Vec<u8>, SignError> {
+    fn sign_composite<K: CompositeAlgorithm>(
+        &self,
+        file: &KeyFileOf<K>,
+    ) -> Result<Vec<u8>, SignError> {
         let (index, output) = self.unlock_any(file)?;
         let signing_key = match &self.ticket {
             Some((tickets, prepared)) => {
-                let (seed, signing_key) = file.decrypt_seed_and_key(index, &output)?;
-                if tickets.grant(prepared, seed.as_bytes()) {
+                let (secret, signing_key) = file.decrypt_seed_and_key(index, &output)?;
+                if tickets.grant_secret(prepared, K::secret_array(&secret).as_ref()) {
                     log::info(format_args!(
                         "keeps a ticket for {} in the terminal of process {}",
                         self.template.key.fingerprint, self.template.requester.pid
@@ -662,10 +670,8 @@ impl Job {
             }
             None => file.decrypt_signing_key(index, &output)?,
         };
-        let signature = signing_key
-            .sign(&self.data)
-            .map_err(|_| SignError::BadSignature)?;
-        Ok(key::signature_blob(composite::ALGORITHM, &signature[..]))
+        let signature = K::sign(&signing_key, &self.data).map_err(|_| SignError::BadSignature)?;
+        Ok(key::signature_blob(K::ALGORITHM, &signature))
     }
 
     fn locate_sk(&self, sk: &SkKey, uv_required: bool) -> Result<Candidate, SignError> {
@@ -781,7 +787,8 @@ impl Job {
             self.confirm()?;
         }
         match &self.key.stored {
-            StoredKey::Composite(file) => self.sign_composite(file),
+            StoredKey::Composite(file) => self.sign_composite::<Mldsa44Ed25519Algorithm>(file),
+            StoredKey::Mldsa87P384(file) => self.sign_composite::<Mldsa87P384Algorithm>(file),
             StoredKey::Sk(sk) => self.sign_sk(sk, &self.key.public_key),
         }
     }
@@ -901,20 +908,15 @@ impl FidoSigner {
         prepared: &Prepared,
         template: &Prompt,
     ) -> Option<Vec<u8>> {
-        let StoredKey::Composite(file) = &request.key.stored else {
-            return None;
+        let blob = match &request.key.stored {
+            StoredKey::Composite(file) => {
+                Self::ticket_signature::<Mldsa44Ed25519Algorithm>(file, request, tickets, prepared)?
+            }
+            StoredKey::Mldsa87P384(file) => {
+                Self::ticket_signature::<Mldsa87P384Algorithm>(file, request, tickets, prepared)?
+            }
+            StoredKey::Sk(_) => return None,
         };
-        let mut seed = Zeroizing::new([0; SEED_LENGTH]);
-        if !tickets.take_into(prepared, &mut seed) {
-            return None;
-        }
-        let Ok(signing_key) = file.signing_key_from_seed(&seed) else {
-            tickets.forget_key(request.key.public_key.fingerprint());
-            return None;
-        };
-        drop(seed);
-        let signature = signing_key.sign(request.data).ok()?;
-        drop(signing_key);
         self.registry.ticket_used(TicketUse {
             key: template.key.clone(),
             requester: template.requester.clone(),
@@ -927,7 +929,27 @@ impl FidoSigner {
             template.requester.comm,
             template.requester.tty.as_deref().unwrap_or("?"),
         ));
-        Some(key::signature_blob(composite::ALGORITHM, &signature[..]))
+        Some(blob)
+    }
+
+    fn ticket_signature<K: CompositeAlgorithm>(
+        file: &KeyFileOf<K>,
+        request: &SignRequest<'_>,
+        tickets: &Tickets,
+        prepared: &Prepared,
+    ) -> Option<Vec<u8>> {
+        let mut secret = Zeroizing::new(K::empty_secret());
+        if !tickets.take_secret(prepared, AsMut::<[u8]>::as_mut(&mut *secret)) {
+            return None;
+        }
+        let Ok(signing_key) = file.signing_key_from_seed(&secret) else {
+            tickets.forget_key(request.key.public_key.fingerprint());
+            return None;
+        };
+        drop(secret);
+        let signature = K::sign(&signing_key, request.data).ok()?;
+        drop(signing_key);
+        Some(key::signature_blob(K::ALGORITHM, &signature))
     }
 }
 
@@ -941,7 +963,7 @@ const fn needs_prompt(key: &LoadedKey) -> bool {
         return true;
     }
     match &key.stored {
-        StoredKey::Composite(_) => true,
+        StoredKey::Composite(_) | StoredKey::Mldsa87P384(_) => true,
         StoredKey::Sk(sk) => {
             sk.flags & (SK_USER_PRESENCE_REQUIRED | SK_USER_VERIFICATION_REQUIRED) != 0
         }
@@ -983,7 +1005,7 @@ impl Signer for FidoSigner {
             return Some(blob);
         }
         let salt_secret = self.salt.current();
-        if salt_secret.is_none() && matches!(request.key.stored, StoredKey::Composite(_)) {
+        if salt_secret.is_none() && request.key.stored.is_composite() {
             log::warning(format_args!(
                 "refused to sign with {fingerprint} for process {pid}: {MISSING_SALT_SECRET}"
             ));

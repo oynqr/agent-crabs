@@ -383,7 +383,10 @@ impl Tickets {
         request: &TicketRequest<'_>,
         describe: impl FnOnce() -> Option<Description>,
     ) -> Result<Prepared, Refusal> {
-        if !matches!(request.key.stored, StoredKey::Composite(_)) {
+        if !matches!(
+            request.key.stored,
+            StoredKey::Composite(_) | StoredKey::Mldsa87P384(_)
+        ) {
             return Err(Refusal::NotEncrypted);
         }
         if request.key.constraints.confirm {
@@ -435,6 +438,10 @@ impl Tickets {
     }
 
     pub fn take_into(&self, prepared: &Prepared, seed: &mut [u8; SEED_LENGTH]) -> bool {
+        self.take_secret(prepared, seed)
+    }
+
+    pub fn take_secret(&self, prepared: &Prepared, secret: &mut [u8]) -> bool {
         let mut state = self.inner.state();
         if state.epoch != prepared.epoch {
             return false;
@@ -443,7 +450,7 @@ impl Tickets {
             return false;
         };
         let taken = entry.is_valid(Instant::now())
-            && self.inner.store.read_into(entry.serial, seed).is_ok();
+            && self.inner.store.read_into(entry.serial, secret).is_ok();
         if !taken && let Some(entry) = state.entries.remove(&prepared.binding) {
             self.inner.discard(&entry);
         }
@@ -451,6 +458,10 @@ impl Tickets {
     }
 
     pub fn grant(&self, prepared: &Prepared, seed: &[u8; SEED_LENGTH]) -> bool {
+        self.grant_secret(prepared, seed)
+    }
+
+    pub fn grant_secret(&self, prepared: &Prepared, secret: &[u8]) -> bool {
         let Some(deadline) = Instant::now().checked_add(self.policy.lifetime) else {
             return false;
         };
@@ -466,7 +477,7 @@ impl Tickets {
         let serial = match self
             .inner
             .store
-            .store(&description, seed, self.policy.lifetime)
+            .store(&description, secret, self.policy.lifetime)
         {
             Ok(serial) => serial,
             Err(error) => {
