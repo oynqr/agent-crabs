@@ -362,6 +362,7 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
 pub fn instruction(kind: &PromptKind) -> String {
     match kind {
         PromptKind::Touch => "Touch the security key.".into(),
+        PromptKind::Select => "Touch the security key that you want to use next.".into(),
         PromptKind::Pin {
             retries: Some(retries),
         } => {

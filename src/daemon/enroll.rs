@@ -120,6 +120,29 @@ impl<S: AlgorithmSecret> Enrolment<S> {
         Ok((usable, skipped))
     }
 
+    fn next_device(
+        &mut self,
+        remaining: &mut Vec<Candidate>,
+        position: usize,
+        count: usize,
+    ) -> Result<Candidate, SignError> {
+        let asks_pin = |candidate: &Candidate| {
+            matches!(
+                select::enrollment_plan(&candidate.info, self.user_verification),
+                Ok(UvPlan::Pin(_))
+            )
+        };
+        if remaining.len() < 2 || !remaining.iter().any(asks_pin) {
+            return Ok(remaining.remove(0));
+        }
+        self.interaction.template.purpose = Purpose::Management {
+            operation: format!("{MAKE_OPERATION}: choose security key {position} of {count}"),
+        };
+        let (chosen, rest) = self.interaction.select(std::mem::take(remaining))?;
+        *remaining = rest;
+        Ok(chosen)
+    }
+
     fn run(mut self) -> Result<Created<S::Algorithm>, SignError> {
         if self.interaction.client_gone() {
             return Err(SignError::Declined);
@@ -128,8 +151,10 @@ impl<S: AlgorithmSecret> Enrolment<S> {
         let new = NewKeyFile::new(&self.salt_secret)?;
         let count = candidates.len();
         let mut wraps = Vec::with_capacity(count);
-        for (index, mut candidate) in candidates.into_iter().enumerate() {
-            let position = index + 1;
+        let mut remaining = candidates;
+        while !remaining.is_empty() {
+            let position = wraps.len() + 1;
+            let mut candidate = self.next_device(&mut remaining, position, count)?;
             self.interaction.template.purpose = Purpose::Management {
                 operation: format!(
                     "{MAKE_OPERATION}: security key {position} of {count}, {}",

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::enroll::CreateRequest;
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
 use super::keys::{KeyConstraints, KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
@@ -1225,4 +1226,127 @@ fn a_ticket_of_the_wrong_length_is_discarded_and_a_touch_signs() {
     key.public_key.verify(&data, &again).unwrap();
     wait_for_count(&broker, is_ticket_use, 1);
     assert_eq!(count(&broker, is_touch), 1);
+}
+
+const SELECTION_COMMAND: u8 = 0x0b;
+const FIRST_PIN: &[u8] = b"135790";
+const SECOND_PIN: &[u8] = b"246802";
+
+struct UntouchedGate(SharedSoft);
+
+impl Transport for UntouchedGate {
+    fn send(&mut self, packet: &Packet) -> std::io::Result<()> {
+        if packet[INIT_COMMAND_OFFSET] == CBOR_INIT_COMMAND {
+            self.0.0.lock().unwrap().behaviour = if packet[INIT_PAYLOAD_OFFSET] == SELECTION_COMMAND
+            {
+                Behaviour::WaitForTouch
+            } else {
+                Behaviour::Answer
+            };
+        }
+        self.0.send(packet)
+    }
+
+    fn receive(&mut self, deadline: Instant) -> std::io::Result<Option<Packet>> {
+        self.0.receive(deadline)
+    }
+}
+
+struct TouchedSecondSource {
+    untouched: SharedSoft,
+    touched: SharedSoft,
+}
+
+impl DeviceSource for TouchedSecondSource {
+    fn open(&self, deadline: Instant) -> Vec<Candidate> {
+        let untouched: AnyTransport = Box::new(UntouchedGate(self.untouched.clone()));
+        let touched: AnyTransport = Box::new(self.touched.clone());
+        [("untouched", untouched), ("touched", touched)]
+            .into_iter()
+            .filter_map(|(name, transport)| open_candidate(name.into(), transport, deadline).ok())
+            .collect()
+    }
+}
+
+fn with_given_pin(given: &[u8]) -> SharedSoft {
+    let device = soft(Config::default());
+    {
+        let mut opened = super::signer_tests::device(&device);
+        pin::set_pin(&mut opened, PinProtocol::Two, given, deadline()).unwrap();
+    }
+    device
+}
+
+fn create_request(user_verification: bool) -> CreateRequest<'static> {
+    CreateRequest {
+        comment: "chosen@test",
+        minimum_devices: 2,
+        user_verification,
+        salt_secret: Arc::new(SaltSecret::from_bytes(&SALT)),
+        peer: Peer {
+            pid: std::process::id(),
+            uid: 0,
+            gid: 0,
+        },
+        client: None,
+    }
+}
+
+#[test]
+fn keygen_asks_the_pin_of_the_touched_security_key_first() {
+    let untouched = with_given_pin(FIRST_PIN);
+    let touched = with_given_pin(SECOND_PIN);
+    let setup = setup_with(Arc::new(TouchedSecondSource {
+        untouched: untouched.clone(),
+        touched,
+    }));
+    let pins_asked = AtomicUsize::new(0);
+    let broker = connect(
+        &setup.registry,
+        Box::new(move |received: &Received| match &received.message {
+            DaemonMessage::Prompt(prompt) if matches!(prompt.kind, PromptKind::Pin { .. }) => {
+                let given = match pins_asked.fetch_add(1, Ordering::SeqCst) {
+                    0 => SECOND_PIN,
+                    _ => FIRST_PIN,
+                };
+                vec![BrokerMessage::Answer {
+                    id: prompt.id,
+                    answer: Answer::Pin(given.to_vec().into()),
+                }]
+            }
+            _ => Vec::new(),
+        }),
+    );
+    let created = setup
+        .signer
+        .create(&create_request(true), CompositeSeed::generate().unwrap())
+        .unwrap();
+    let labels: Vec<String> = created
+        .file
+        .wraps()
+        .iter()
+        .map(|wrap| wrap.credential.label.to_string())
+        .collect();
+    assert_eq!(labels, ["touched", "untouched"]);
+    let kinds = prompt_kinds(&broker);
+    assert_eq!(kinds[0], "Select");
+    assert_eq!(kinds.iter().filter(|kind| *kind == "Select").count(), 1);
+    let first_pin = kinds
+        .iter()
+        .position(|kind| kind.starts_with("Pin"))
+        .unwrap();
+    assert!(first_pin > 0);
+    assert!(untouched.0.lock().unwrap().cancel_count > 0);
+}
+
+#[test]
+fn keygen_without_pins_does_not_ask_to_choose() {
+    let setup = setup(vec![soft(Config::default()), soft(Config::default())]);
+    let broker = connect(&setup.registry, silent());
+    let created = setup
+        .signer
+        .create(&create_request(false), CompositeSeed::generate().unwrap())
+        .unwrap();
+    assert_eq!(created.file.wraps().len(), 2);
+    assert!(!prompt_kinds(&broker).iter().any(|kind| kind == "Select"));
 }

@@ -78,6 +78,7 @@ fn daemon_messages() -> Vec<DaemonMessage> {
             version: PROTOCOL_VERSION,
         },
         DaemonMessage::Prompt(Box::new(prompt(PromptKind::Touch))),
+        DaemonMessage::Prompt(Box::new(prompt(PromptKind::Select))),
         DaemonMessage::Prompt(Box::new(prompt(PromptKind::Pin { retries: Some(7) }))),
         DaemonMessage::Prompt(Box::new(prompt(PromptKind::Pin { retries: None }))),
         DaemonMessage::Prompt(Box::new(prompt(PromptKind::NoDevice {

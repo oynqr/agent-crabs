@@ -180,7 +180,9 @@ pub fn content(kind: &PromptKind) -> Content {
             cancel: "",
             return_accepts: true,
         },
-        PromptKind::Touch | PromptKind::NoDevice { .. } => plain(tty::instruction(kind), CANCEL),
+        PromptKind::Touch | PromptKind::Select | PromptKind::NoDevice { .. } => {
+            plain(tty::instruction(kind), CANCEL)
+        }
     }
 }
 

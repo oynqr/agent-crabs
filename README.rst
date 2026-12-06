@@ -63,6 +63,9 @@ Do the steps of `Install`_ first. Then do these steps one time for each user:
        --allowed-signers ~/.ssh/allowed_signers
 
    Touch each security key two times. Type the PIN if the agent asks for it.
+   If two or more security keys need a PIN, the agent first asks you to touch
+   the security key that you want to use next. Then it asks for the PIN of
+   that security key.
    For an ``ssh-mldsa87-p384`` key, add ``-t mldsa87-p384``.
 
 3. If the command shows a note about the salt secret, back up the salt secret.

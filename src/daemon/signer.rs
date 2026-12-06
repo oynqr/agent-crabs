@@ -443,7 +443,23 @@ impl Interaction {
         {
             return Ok(candidate);
         }
-        let mut selection = self.open_prompt(PromptKind::Touch)?;
+        self.race(candidates, PromptKind::Touch)
+            .map(|(chosen, _)| chosen)
+    }
+
+    pub fn select(
+        &self,
+        candidates: Vec<Candidate>,
+    ) -> Result<(Candidate, Vec<Candidate>), SignError> {
+        self.race(candidates, PromptKind::Select)
+    }
+
+    fn race(
+        &self,
+        candidates: Vec<Candidate>,
+        kind: PromptKind,
+    ) -> Result<(Candidate, Vec<Candidate>), SignError> {
+        let mut selection = self.open_prompt(kind)?;
         let mut labels = Vec::with_capacity(candidates.len());
         let mut pairs = Vec::with_capacity(candidates.len());
         for candidate in candidates {
@@ -472,12 +488,22 @@ impl Interaction {
             return Err(SignError::Declined);
         }
         let index = raced?;
-        let (device, info) = pairs.swap_remove(index);
-        Ok(Candidate {
-            label: labels.swap_remove(index),
+        let (device, info) = pairs.remove(index);
+        let chosen = Candidate {
+            label: labels.remove(index),
             device,
             info,
-        })
+        };
+        let rest = labels
+            .into_iter()
+            .zip(pairs)
+            .map(|(label, (device, info))| Candidate {
+                label,
+                device,
+                info,
+            })
+            .collect();
+        Ok((chosen, rest))
     }
 }
 

@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAXIMUM_LIST_LENGTH: usize = 64;
 pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
@@ -30,6 +30,7 @@ const KIND_PIN: u8 = 2;
 const KIND_NO_DEVICE: u8 = 3;
 const KIND_NOTICE: u8 = 4;
 const KIND_CONFIRM: u8 = 5;
+const KIND_SELECT: u8 = 6;
 
 const PURPOSE_UNKNOWN: u8 = 0;
 const PURPOSE_USER_AUTHENTICATION: u8 = 1;
@@ -76,6 +77,7 @@ pub enum Purpose {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
     Touch,
+    Select,
     Pin { retries: Option<u32> },
     NoDevice { labels: Vec<String> },
     Notice { text: String },
@@ -300,6 +302,7 @@ fn put_purpose(output: &mut Vec<u8>, purpose: &Purpose) {
 fn put_kind(output: &mut Vec<u8>, kind: &PromptKind) {
     match kind {
         PromptKind::Touch => output.put_u8(KIND_TOUCH),
+        PromptKind::Select => output.put_u8(KIND_SELECT),
         PromptKind::Confirm => output.put_u8(KIND_CONFIRM),
         PromptKind::Pin { retries } => {
             output.put_u8(KIND_PIN);
@@ -418,6 +421,7 @@ fn purpose(reader: &mut Reader<'_>) -> Result<Purpose> {
 fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
     match reader.u8()? {
         KIND_TOUCH => Ok(PromptKind::Touch),
+        KIND_SELECT => Ok(PromptKind::Select),
         KIND_CONFIRM => Ok(PromptKind::Confirm),
         KIND_PIN => Ok(PromptKind::Pin {
             retries: present(reader)?.then(|| reader.u32()).transpose()?,
