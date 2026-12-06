@@ -157,6 +157,10 @@ harness = false
 name = "constraints"
 harness = false
 
+[[bench]]
+name = "cli"
+harness = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"
