@@ -17,6 +17,8 @@ let
     testArtifacts
     ;
 
+  openssh = import ./openssh.nix { inherit pkgs; };
+
   runCheck =
     name: inputs: script:
     pkgs.runCommand "agent-crabs-${name}" {
@@ -57,7 +59,7 @@ let
     };
 
     vm-basic = import ./vm-basic.nix {
-      inherit pkgs jobserver;
+      inherit pkgs jobserver openssh;
       inherit (project) package;
       module = repository.nixosModules.default;
     };
@@ -89,6 +91,7 @@ let
       testArgs
       // {
         cargoArtifacts = testArtifacts;
+        UPSTREAM_SSH_KEYGEN = "${openssh}/bin/ssh-keygen";
         nativeBuildInputs = testArgs.nativeBuildInputs ++ [
           pkgs.openssh
           pkgs.systemd

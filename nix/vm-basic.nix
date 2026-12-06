@@ -3,6 +3,7 @@
   jobserver,
   module,
   package,
+  openssh,
 }:
 let
   pin = "246813";
@@ -133,9 +134,10 @@ in
           "-device canokey,id=canokey,bus=usb-bus.0,file=/tmp/canokey-file"
         ];
         boot.kernelModules = [ "vhci-hcd" ];
+        programs.ssh.package = openssh;
         environment.systemPackages = [
           pkgs.git
-          pkgs.openssh
+          openssh
           pkgs.util-linux
           pkgs.libfido2
           config.boot.kernelPackages.usbip
@@ -155,9 +157,11 @@ in
         };
       };
     server = {
+      programs.ssh.package = openssh;
       services.openssh.enable = true;
+      services.openssh.settings.PubkeyAcceptedAlgorithms = "+ssh-mldsa87-p384";
       users.users.alice.isNormalUser = true;
-      environment.systemPackages = [ pkgs.openssh ];
+      environment.systemPackages = [ openssh ];
     };
     third = {
       services.openssh.enable = true;
@@ -258,6 +262,56 @@ in
         alice("git -C /home/alice/repository commit -q -S --allow-empty -m signed")
         output = alice("git -C /home/alice/repository verify-commit HEAD 2>&1")
         assert "Good \"git\" signature" in output, output
+
+    with subtest("an ssh-mldsa87-p384 key logs in, signs git commits and is imported"):
+        alice(
+            "agent-crabs keygen -t mldsa87-p384 -C alice87@client -o /home/alice/id87.pub"
+            " --allowed-signers /home/alice/allowed_signers87"
+        )
+        public_key_87 = client.succeed("cat /home/alice/id87.pub").strip()
+        assert public_key_87.startswith("ssh-mldsa87-p384 "), public_key_87
+        authorize(server, public_key_87)
+        output = alice(
+            f"ssh {ssh_options} -o PubkeyAcceptedAlgorithms=+ssh-mldsa87-p384"
+            " -o IdentitiesOnly=yes -i /home/alice/id87.pub alice@server whoami"
+        )
+        assert output.strip().endswith("alice"), output
+        alice(
+            "git -C /home/alice/repository -c user.signingkey=/home/alice/id87.pub"
+            " commit -q -S --allow-empty -m signed87"
+        )
+        output = alice(
+            "git -C /home/alice/repository -c gpg.ssh.allowedSignersFile=/home/alice/allowed_signers87"
+            " verify-commit HEAD 2>&1"
+        )
+        fingerprint_87 = client.succeed("ssh-keygen -lf /home/alice/id87.pub").split()[1]
+        assert "Good \"git\" signature for alice87@client with" in output and fingerprint_87 in output, output
+        alice(
+            "echo file87 > /home/alice/file87"
+            " && ssh-keygen -Y sign -q -n git -f /home/alice/id87.pub /home/alice/file87"
+        )
+        alice(
+            "ssh-keygen -Y verify -n git -f /home/alice/allowed_signers87 -I alice87@client"
+            " -s /home/alice/file87.sig < /home/alice/file87"
+        )
+        output = alice(
+            f"ssh {ssh_options} -A alice@server"
+            f" {shlex.quote('ssh ' + ssh_options + ' -o PubkeyAcceptedAlgorithms=ssh-mldsa87-p384 alice@server whoami')}"
+        )
+        assert output.strip().endswith("alice"), output
+        alice("ssh-keygen -q -t mldsa87-p384 -N ''' -C imported87 -f /home/alice/plain87")
+        cursor = journal_cursor()
+        client.fail(in_terminal("ssh-add /home/alice/plain87"))
+        wait_for_journal("agent-crabs-alice.service", "not encrypted; use agent-crabs import", cursor)
+        alice("agent-crabs import /home/alice/plain87")
+        imported_87 = client.succeed("cat /home/alice/plain87.pub").split()[1]
+        listed = alice("ssh-add -L")
+        assert imported_87 in listed and public_key_87.split()[1] in listed, listed
+        imported_fingerprint = client.succeed("ssh-keygen -lf /home/alice/plain87.pub").split()[1]
+        for key_fingerprint in [fingerprint_87, imported_fingerprint]:
+            alice(f"agent-crabs delete {key_fingerprint}")
+        listed = alice("ssh-add -L")
+        assert imported_87 not in listed and public_key_87.split()[1] not in listed, listed
 
     with subtest("the agent signs again after another program used the security key"):
         client.succeed(sign("before-other"))
