@@ -8,42 +8,12 @@ It keeps post-quantum SSH keys (``ssh-mldsa44-ed25519`` and
 You can log in with ``ssh`` and sign git commits. The agent holds OpenSSH FIDO2
 keys (``sk-ssh-ed25519``) too.
 
-Terms
------
-
-security key
-  A FIDO2 device with the hmac-secret extension. ``agent-crabs list`` shows
-  the security keys that can decrypt a key.
-
-key file
-  The encrypted file of a key.
-
-stored key
-  A key that ``keygen`` or ``import`` made.
-
-declared key
-  A key whose key file is in the NixOS configuration.
-
-``<key>``
-  The fingerprint of a key. ``agent-crabs list`` shows it.
-
-salt secret
-  A secret that the security keys need, with the key files, to decrypt the
-  keys. Keep a backup (see `Back up and recover`_).
-
-ticket
-  After one touch, the programs in one terminal use a key without a touch for
-  some minutes (see `Tickets`_).
-
 Requirements
 ------------
 
 - NixOS with flakes, on ``x86_64-linux`` or ``aarch64-linux``.
 - Two or more security keys. If you lose one security key, you can still use
   your keys with the other security keys.
-- OpenSSH that accepts the key type, on your computer and on each server.
-  ``ssh-mldsa87-p384`` needs OpenSSH from the openssh-portable repository,
-  commit ``fc6f265`` or later, or a release that has this commit.
 
 Install
 -------
@@ -116,9 +86,10 @@ Do the steps of `Install`_ first. Then do these steps one time for each user:
 
      PubkeyAcceptedAlgorithms +ssh-mldsa87-p384,ssh-mldsa87-p384-cert
 
-   Add this line only to an OpenSSH that knows the key type. Other versions of
-   OpenSSH do not start with it. On NixOS, set the package in
-   ``programs.ssh.package`` and the line in
+   Add this line only to an OpenSSH that knows the key type: OpenSSH from the
+   openssh-portable repository, commit ``fc6f265`` or later, or a release that
+   has this commit. Other versions of OpenSSH do not start with it. On NixOS,
+   set the package in ``programs.ssh.package`` and the line in
    ``services.openssh.settings.PubkeyAcceptedAlgorithms``.
 
 5. Log in with ``ssh``. Touch the security key when the prompt asks for it.
@@ -492,7 +463,8 @@ sure that files from a secret manager exist before the first request.
 Commands
 --------
 
-All commands that use the agent accept ``--socket <path>``. The default is the
+``<key>`` is the fingerprint of a key. ``agent-crabs list`` shows it. All
+commands that use the agent accept ``--socket <path>``. The default is the
 value of ``SSH_AUTH_SOCK``. Root gives the socket of the user (see
 `First use`_).
 

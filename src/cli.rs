@@ -59,18 +59,7 @@ The NixOS module runs these commands. You do not run them:
   prompt         Show the requests of the agent to you.
   prompt-window  Show one request in a window.
 
-Terms:
-  security key   A FIDO2 device with the hmac-secret extension. The list
-                 command shows the security keys that can decrypt a key.
-  key file       The encrypted file of a key.
-  stored key     A key that the keygen or import command made.
-  declared key   A key whose key file is in the NixOS configuration.
-  <key>          The fingerprint of a key. The list command shows it.
-  salt secret    A secret that the security keys need, with the key files, to
-                 decrypt the keys. Keep a backup: run the salt-secret export
-                 command as root.
-  ticket         After one touch, the programs in one terminal use a key
-                 without a touch for some minutes.
+<key> is the fingerprint of a key. The list command shows it.
 
 Options:
   -h, --help     Show this help text.
