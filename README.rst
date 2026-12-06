@@ -63,9 +63,9 @@ Do the steps of `Install`_ first. Then do these steps one time for each user:
        --allowed-signers ~/.ssh/allowed_signers
 
    Touch each security key two times. Type the PIN if the agent asks for it.
-   If two or more security keys need a PIN, the agent first asks you to touch
-   the security key that you want to use next. Then it asks for the PIN of
-   that security key.
+   If two or more security keys are connected and one of them needs a PIN,
+   the agent first asks you to touch the security key that you want to use
+   next. Then it asks for the PIN of that security key.
    For an ``ssh-mldsa87-p384`` key, add ``-t mldsa87-p384``.
 
 3. If the command shows a note about the salt secret, back up the salt secret.
@@ -509,8 +509,9 @@ value of ``SSH_AUTH_SOCK``. Root gives the socket of the user (see
   the fingerprint at each use of the key with the new security key.
 
 ``agent-crabs unenroll <key> <security key>``
-  Remove ``<security key>`` from ``<key>``. The command refuses to remove the
-  last security key that can decrypt the key.
+  Remove ``<security key>`` from ``<key>``. Touch one of the other security
+  keys that can decrypt the key. The command refuses to remove the last
+  security key that can decrypt the key.
 
 ``agent-crabs delete <key>``
   Remove a stored key. Touch one of its security keys. Root needs no touch.
@@ -546,5 +547,15 @@ value of ``SSH_AUTH_SOCK``. Root gives the socket of the user (see
   ``generate`` work only if no key uses the current salt secret. If the salt
   secret is missing, ``generate`` works only if no key file exists.
 
-``agent-crabs version``, ``agent-crabs help``
-  Show the version or the help text.
+``agent-crabs completions <shell>``
+  Write the completion script for ``bash``, ``elvish``, ``fish``, ``nushell``,
+  ``powershell`` or ``zsh``. The package installs these scripts. Bash, zsh,
+  fish and Nushell load them when their completion is on. For Elvish and
+  PowerShell, load the script from ``share/elvish/lib`` or
+  ``share/powershell`` of the package.
+
+``agent-crabs version``
+  Show the version.
+
+``agent-crabs help [<command>]``
+  Show the help text, or the help text of a command.

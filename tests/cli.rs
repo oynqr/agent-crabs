@@ -39,7 +39,7 @@ fn unknown_command_is_a_usage_error() {
 }
 
 const SHELLS: [&str; 6] = ["bash", "elvish", "fish", "nushell", "powershell", "zsh"];
-const HIDDEN_COMMANDS: [&str; 2] = ["prompt-window", "daemon"];
+const HIDDEN_COMMANDS: [&str; 3] = ["prompt-window", "prompt", "daemon"];
 
 fn completion_script(shell: &str) -> String {
     let output = Command::new(EXECUTABLE)
@@ -59,8 +59,13 @@ fn every_shell_has_a_completion_script_without_hidden_commands() {
     for shell in SHELLS {
         let script = completion_script(shell);
         assert!(script.contains("keygen"), "{shell}");
+        let words: Vec<&str> = script
+            .split(|character: char| {
+                !(character.is_ascii_alphanumeric() || character == '-' || character == '_')
+            })
+            .collect();
         for hidden in HIDDEN_COMMANDS {
-            assert!(!script.contains(hidden), "{shell} offers {hidden}");
+            assert!(!words.contains(&hidden), "{shell} offers {hidden}");
         }
     }
 }

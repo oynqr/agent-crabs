@@ -40,7 +40,7 @@ const TEMPLATE: &str = "{usage-heading} {usage}\n\n{about-with-newline}\n{all-ar
 const USAGE: &str = "agent-crabs <command> [options]";
 const HELP: &str = "help";
 const SOCKET_HELP: &str = "Use the agent socket at this path. The default is the value of \
-                           SSH_AUTH_SOCK. Root gives the socket of the user (see the examples).";
+                           SSH_AUTH_SOCK. Root gives the socket of the user (see agent-crabs --help).";
 const FINGERPRINT_HELP: &str = "The fingerprint of the key.";
 const DEFAULT_MINIMUM_DEVICES: &str = "1";
 const LOG_LEVELS: [&str; 5] = ["error", "warning", "notice", "info", "debug"];
@@ -167,7 +167,13 @@ fn minutes() -> RangedU64ValueParser<u64> {
 
 #[derive(Debug, Args)]
 struct Socket {
-    #[arg(long, value_name = "path", value_hint = ValueHint::AnyPath, help = SOCKET_HELP)]
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::AnyPath,
+        allow_hyphen_values = true,
+        help = SOCKET_HELP
+    )]
     socket: Option<PathBuf>,
 }
 
@@ -177,6 +183,7 @@ struct KeyFlags {
         short = 'o',
         long,
         value_name = "path",
+        allow_hyphen_values = true,
         value_hint = ValueHint::FilePath,
         help = "Write the public key to this new file. The default is the standard output."
     )]
@@ -185,6 +192,7 @@ struct KeyFlags {
         long,
         value_name = "path",
         value_hint = ValueHint::FilePath,
+        allow_hyphen_values = true,
         help = "Add a line for the key to this allowed signers file for git. The comment is the \
                 principal."
     )]
@@ -212,6 +220,7 @@ struct Keygen {
         short = 'C',
         long,
         value_name = "text",
+        allow_hyphen_values = true,
         help = "Give this comment to the key. The default is <user>@<host>."
     )]
     comment: Option<String>,
@@ -240,6 +249,7 @@ struct Import {
         short = 'C',
         long,
         value_name = "text",
+        allow_hyphen_values = true,
         help = "Give this comment to the key. The default is the comment in the file. The \
                 --allowed-signers option needs this option."
     )]
@@ -267,7 +277,7 @@ struct Unenroll {
     #[arg(value_name = "key", help = FINGERPRINT_HELP)]
     key: String,
     #[arg(
-        value_name = "security-key",
+        value_name = "security key",
         help = "The name of the security key or its number in the output of the list command."
     )]
     security_key: String,
@@ -291,6 +301,7 @@ struct Export {
         short = 'o',
         long,
         value_name = "path",
+        allow_hyphen_values = true,
         value_hint = ValueHint::FilePath,
         help = "Write the key file to this new file."
     )]
@@ -306,7 +317,7 @@ struct Certify {
         value_hint = ValueHint::FilePath,
         help = "The certificate file."
     )]
-    path: PathBuf,
+    path: String,
     #[command(flatten)]
     socket: Socket,
 }
@@ -409,7 +420,7 @@ enum Selected {
     )]
     Enroll(Enroll),
     #[command(
-        about = "Remove <security-key> from <key>. Touch one of the other security keys that can \
+        about = "Remove <security key> from <key>. Touch one of the other security keys that can \
                  decrypt the key. The command refuses to remove the last security key that can \
                  decrypt the key.",
         args_override_self = true
@@ -617,10 +628,7 @@ fn selected(selected: Selected) -> Result<Command, clap::Error> {
             output: export.output,
             ..key_command(export.key, export.socket)
         }),
-        Selected::Certify(certify) => Command::Certify(key_command(
-            certify.path.to_string_lossy().into_owned(),
-            certify.socket,
-        )),
+        Selected::Certify(certify) => Command::Certify(key_command(certify.path, certify.socket)),
         Selected::Uncertify(key) => Command::Uncertify(key_command(key.key, key.socket)),
         Selected::List(socket) => Command::List(ClientOptions {
             socket: socket.socket,
@@ -981,9 +989,38 @@ mod tests {
 
     #[test]
     fn extra_argument_is_an_error() {
-        for arguments in [["version", "extra"], ["--version", "--help"], ["-h", "-V"]] {
-            assert!(parse(arguments).is_err(), "{arguments:?}");
+        for (arguments, kind) in [
+            (["version", "extra"], ErrorKind::UnknownArgument),
+            (["--version", "--help"], ErrorKind::ArgumentConflict),
+            (["-h", "-V"], ErrorKind::ArgumentConflict),
+        ] {
+            assert_eq!(parse(arguments).unwrap_err().kind(), kind, "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn option_values_can_start_with_a_hyphen() {
+        assert_eq!(
+            parse(["keygen", "-C", "-dash"]).unwrap(),
+            parse(["keygen", "--comment=-dash"]).unwrap()
+        );
+        assert_eq!(
+            parse(["list", "--socket", "-s"]).unwrap(),
+            Command::List(ClientOptions {
+                socket: Some("-s".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn help_topics_are_the_visible_commands() {
+        let visible: Vec<String> = command()
+            .get_subcommands()
+            .filter(|subcommand| !subcommand.is_hide_set())
+            .map(|subcommand| subcommand.get_name().to_owned())
+            .filter(|name| name != HELP)
+            .collect();
+        assert_eq!(visible, HELP_TOPICS);
     }
 
     #[test]

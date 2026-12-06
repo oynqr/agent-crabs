@@ -205,7 +205,7 @@ Rust code:
 - Do not use raw identifiers, ``macro_rules``, ``extern``, ``include!`` or
   ``include_modules!``.
 - A ``use`` item can rename a name only to ``_``. It can import all names only
-  from ``super`` or ``lexopt::prelude``. It cannot import a crate. A name in
+  from ``super``. It cannot import a crate. A name in
   ``MACRO_NAMES`` can come only from the standard library. The two Criterion
   macros can also come from ``criterion``.
 - A module cannot have the name of a crate.
