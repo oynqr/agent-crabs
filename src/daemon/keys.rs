@@ -13,7 +13,10 @@ use crate::agent::destination::Destination;
 use crate::agent::identities::IdentitiesBuilder;
 use crate::agent::{Identities, IdentityError};
 use crate::key::{Fingerprint, PublicKey};
-use crate::keyfile::{AnyKeyFile, KeyFile, Mldsa87P384KeyFile, SALT_SECRET_ID_LENGTH, Wrap};
+use crate::keyfile::{
+    AnyKeyFile, CompositeAlgorithm, KeyFile, KeyFileOf, Mldsa44Ed25519Algorithm,
+    Mldsa87P384Algorithm, Mldsa87P384KeyFile, SALT_SECRET_ID_LENGTH, Wrap,
+};
 use crate::openssh_key::{self, PrivateKey};
 
 pub const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
@@ -71,6 +74,36 @@ impl StoredKey {
             Self::Composite(file) => file.wraps(),
             Self::Mldsa87P384(file) => file.wraps(),
             Self::Sk(_) => &[],
+        }
+    }
+
+    pub fn key_file(&self) -> Option<AnyKeyFile> {
+        match self {
+            Self::Composite(file) => Some(AnyKeyFile::from((**file).clone())),
+            Self::Mldsa87P384(file) => Some(AnyKeyFile::from((**file).clone())),
+            Self::Sk(_) => None,
+        }
+    }
+}
+
+pub trait StoredAlgorithm: CompositeAlgorithm + Clone + Sized {
+    fn stored_file(stored: &StoredKey) -> Option<&KeyFileOf<Self>>;
+}
+
+impl StoredAlgorithm for Mldsa44Ed25519Algorithm {
+    fn stored_file(stored: &StoredKey) -> Option<&KeyFile> {
+        match stored {
+            StoredKey::Composite(file) => Some(file),
+            StoredKey::Mldsa87P384(_) | StoredKey::Sk(_) => None,
+        }
+    }
+}
+
+impl StoredAlgorithm for Mldsa87P384Algorithm {
+    fn stored_file(stored: &StoredKey) -> Option<&Mldsa87P384KeyFile> {
+        match stored {
+            StoredKey::Mldsa87P384(file) => Some(file),
+            StoredKey::Composite(_) | StoredKey::Sk(_) => None,
         }
     }
 }

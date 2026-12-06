@@ -1,13 +1,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::keys::{KeyConstraints, KeySource, StoredKey};
 use super::super::server::Signer as _;
 use super::super::signer_tests::{
     MESSAGE, SALT, connect, loaded, pin_responder, prompt_kinds, setup, sign, silent, soft,
     with_pin,
 };
 use super::*;
+use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
+use crate::composite::{self, CompositeSeed};
 use crate::ctap::emulator::Config;
+use crate::key::PublicKey;
+use crate::keyfile::{AnyKeyFile, KeyFile, Mldsa87P384KeyFile};
 use crate::prompt::DaemonMessage;
 
 const NEW_SEED: [u8; composite::SEED_LENGTH] = [0x77; composite::SEED_LENGTH];
@@ -386,4 +391,107 @@ fn a_security_key_without_a_pin_is_refused_before_a_touch() {
     );
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(count(&prompt_kinds(&broker), "Touch"), 0);
+}
+
+const NEW_MLDSA87_P384_SECRET: [u8; mldsa87_p384::SECRET_LENGTH] =
+    [0x78; mldsa87_p384::SECRET_LENGTH];
+
+fn mldsa87_p384_secret() -> Mldsa87P384Secret {
+    Mldsa87P384Secret::from_bytes(&NEW_MLDSA87_P384_SECRET).unwrap()
+}
+
+fn loaded_mldsa87_p384(file: Mldsa87P384KeyFile) -> Arc<LoadedKey> {
+    let file = AnyKeyFile::from(file);
+    Arc::new(LoadedKey {
+        public_key: file.ssh_public_key(),
+        comment: file.comment().to_owned(),
+        stored: StoredKey::from(file),
+        source: KeySource::State,
+        path: std::path::PathBuf::new(),
+        constraints: KeyConstraints::default(),
+    })
+}
+
+#[test]
+fn mldsa87_p384_keys_are_made_extended_and_proved_with_security_keys() {
+    let first = soft(Config::default());
+    let second = soft(Config::default());
+    let old = setup(vec![first.clone()]);
+    let old_broker = connect(&old.registry, silent());
+    let created = old
+        .signer
+        .create_mldsa87_p384(&request(1, false), mldsa87_p384_secret())
+        .unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(created.file.comment(), NEW_COMMENT);
+    assert_eq!(
+        *created.file.public_key(),
+        mldsa87_p384_secret().public_key()
+    );
+    let fingerprint = created.file.ssh_public_key().fingerprint().to_string();
+    let prompts: Vec<Prompt> = old_broker
+        .received()
+        .into_iter()
+        .filter_map(|message| match message {
+            DaemonMessage::Prompt(prompt) => Some(*prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(count(&prompt_kinds(&old_broker), "Touch"), 2);
+    assert!(prompts.iter().all(|prompt| {
+        prompt.key.fingerprint == fingerprint && prompt.key.algorithm == mldsa87_p384::ALGORITHM
+    }));
+    let key = loaded_mldsa87_p384(created.file);
+    assert_eq!(
+        old.signer.add(&add_request(&key)).unwrap_err(),
+        SignError::NotEncrypted.to_string()
+    );
+    let both = setup(vec![first, second.clone()]);
+    let _broker = connect(&both.registry, silent());
+    let added = both.signer.add_mldsa87_p384(&add_request(&key)).unwrap();
+    assert_eq!(added.label, "soft 1");
+    assert_eq!(added.file.wraps().len(), 2);
+    let new_key = loaded_mldsa87_p384(added.file.clone());
+    let only = setup(vec![second]);
+    let only_broker = connect(&only.registry, silent());
+    let blob = sign(&only.signer, &new_key).unwrap();
+    new_key.public_key.verify(MESSAGE, &blob).unwrap();
+    let mut remaining = added.file;
+    remaining.remove_wrap(0).unwrap();
+    only.signer
+        .prove_mldsa87_p384(ProveRequest {
+            key: Arc::clone(&new_key),
+            file: remaining,
+            operation: "remove a security key".into(),
+            salt_secret: Arc::new(SaltSecret::from_bytes(&SALT)),
+            peer: Peer {
+                pid: std::process::id(),
+                uid: 0,
+                gid: 0,
+            },
+            client: None,
+        })
+        .unwrap();
+    std::thread::sleep(PROMPT_SETTLE);
+    assert_eq!(count(&prompt_kinds(&only_broker), "Touch"), 2);
+}
+
+#[test]
+fn security_keys_are_added_only_with_the_method_of_the_key_type() {
+    let single = setup(vec![soft(Config::default())]);
+    let _broker = connect(&single.registry, silent());
+    let key = loaded(
+        single
+            .signer
+            .create(&request(1, false), seed())
+            .unwrap()
+            .file,
+    );
+    assert_eq!(
+        single
+            .signer
+            .add_mldsa87_p384(&add_request(&key))
+            .unwrap_err(),
+        SignError::NotEncrypted.to_string()
+    );
 }

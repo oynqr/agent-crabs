@@ -38,7 +38,9 @@ use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
 use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{Fingerprint, PublicKey, UserCertificate};
+use crate::keyfile::Mldsa87P384Algorithm;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION,
     IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION,
@@ -109,6 +111,28 @@ pub trait Signer: Send + Sync {
     }
 
     fn prove(&self, _request: ProveRequest<'_>) -> Result<(), String> {
+        Err(NO_KEY_CREATION.into())
+    }
+
+    fn create_mldsa87_p384(
+        &self,
+        _request: &CreateRequest<'_>,
+        _secret: Mldsa87P384Secret,
+    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+        Err(NO_KEY_CREATION.into())
+    }
+
+    fn add_mldsa87_p384(
+        &self,
+        _request: &AddRequest<'_>,
+    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+        Err(NO_KEY_CREATION.into())
+    }
+
+    fn prove_mldsa87_p384(
+        &self,
+        _request: ProveRequest<'_, Mldsa87P384Algorithm>,
+    ) -> Result<(), String> {
         Err(NO_KEY_CREATION.into())
     }
 }

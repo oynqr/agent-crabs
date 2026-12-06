@@ -1008,6 +1008,13 @@ impl AnyKeyFile {
     pub fn to_armored(&self) -> String {
         armor::encode(&self.encode(), ARMOR_LABEL)
     }
+
+    pub fn remove_wrap(&mut self, index: usize) -> Result<Wrap, KeyFileError> {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.remove_wrap(index),
+            Self::MlDsa87P384(file) => file.remove_wrap(index),
+        }
+    }
 }
 
 impl From<KeyFile> for AnyKeyFile {

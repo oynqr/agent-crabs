@@ -9,15 +9,16 @@ use zeroize::Zeroizing;
 
 use super::enroll::{AddRequest, CreateRequest, ProveRequest, label};
 use super::keys::{self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyStore};
-use super::keys::{LoadedKey, StoredKey, is_ignored, read_bounded};
+use super::keys::{LoadedKey, is_ignored, read_bounded};
 use super::lock::AgentLock;
 use super::log;
 use super::peer::Peer;
 use super::salt::{self, SaltCell};
 use super::server::{Forget, ROOT_UID, Signer};
 use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::PublicKey;
-use crate::keyfile::{self, AnyKeyFile, KeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
+use crate::keyfile::{self, AnyKeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
 use crate::manage::{
     EnrollRequest, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
     UnenrollRequest,
@@ -28,7 +29,7 @@ use crate::storage::write_atomically;
 pub const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export --socket /run/agent-crabs/<user>/agent.sock\" and keep the text in a safe location";
-const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 private key";
+const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key";
 const ALREADY_KNOWN: &str = "the agent has this key already";
 const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";
 const NOT_A_CERTIFICATE: &str = "the file is not an OpenSSH user certificate";
@@ -53,6 +54,11 @@ const SALT_CHANGED_DURING_CHANGE: &str =
     "the salt secret changed during the request; the key file was not changed";
 const DECLARED_REFUSAL: &str =
     "the salt secret is declared in the configuration; change the configuration instead";
+
+enum NewSecret {
+    MlDsa44Ed25519(CompositeSeed),
+    MlDsa87P384(Mldsa87P384Secret),
+}
 
 pub struct Management {
     state: PathBuf,
@@ -135,7 +141,7 @@ fn private_directory(directory: &Path) -> Result<(), String> {
     }
 }
 
-fn used_devices_note(file: &KeyFile) -> String {
+fn used_devices_note(file: &AnyKeyFile) -> String {
     let labels: Vec<&str> = file
         .wraps()
         .iter()
@@ -148,10 +154,10 @@ fn used_devices_note(file: &KeyFile) -> String {
     )
 }
 
-fn unchanged(key: &LoadedKey, original: &KeyFile) -> bool {
+fn unchanged(key: &LoadedKey, original: &AnyKeyFile) -> bool {
     read_bounded(&key.path)
         .ok()
-        .and_then(|text| KeyFile::from_armored(&text).ok())
+        .and_then(|text| AnyKeyFile::from_armored(&text).ok())
         .as_ref()
         == Some(original)
 }
@@ -159,22 +165,46 @@ fn unchanged(key: &LoadedKey, original: &KeyFile) -> bool {
 fn find_encrypted(
     keys: &RwLock<KeyStore>,
     fingerprint: &str,
-) -> Result<(Arc<LoadedKey>, KeyFile), String> {
+) -> Result<(Arc<LoadedKey>, AnyKeyFile), String> {
     let keys = read_keys(keys);
     keys.entries()
-        .find_map(|(key, _)| match &key.stored {
-            StoredKey::Composite(file)
-                if key.source != KeySource::Runtime
-                    && key.public_key.fingerprint().to_string() == fingerprint =>
-            {
-                Some((Arc::clone(key), (**file).clone()))
-            }
-            _ => None,
+        .find(|(key, _)| {
+            key.stored.is_composite()
+                && key.source != KeySource::Runtime
+                && key.public_key.fingerprint().to_string() == fingerprint
         })
+        .and_then(|(key, _)| Some((Arc::clone(key), key.stored.key_file()?)))
         .ok_or_else(|| NO_SUCH_KEY.to_owned())
 }
 
-fn wrap_index(file: &KeyFile, security_key: &str) -> Result<usize, String> {
+fn prove(
+    caller: &Caller<'_>,
+    key: &Arc<LoadedKey>,
+    file: AnyKeyFile,
+    operation: String,
+    salt_secret: Arc<SaltSecret>,
+) -> Result<(), String> {
+    match file {
+        AnyKeyFile::MlDsa44Ed25519(file) => caller.signer.prove(ProveRequest {
+            key: Arc::clone(key),
+            file,
+            operation,
+            salt_secret,
+            peer: caller.peer,
+            client: caller.client,
+        }),
+        AnyKeyFile::MlDsa87P384(file) => caller.signer.prove_mldsa87_p384(ProveRequest {
+            key: Arc::clone(key),
+            file,
+            operation,
+            salt_secret,
+            peer: caller.peer,
+            client: caller.client,
+        }),
+    }
+}
+
+fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, String> {
     let named: Vec<usize> = file
         .wraps()
         .iter()
@@ -363,7 +393,7 @@ impl Management {
         keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
         let seed =
             CompositeSeed::generate().map_err(|error| format!("no key can be made: {error}"))?;
-        self.make(caller, seed, request)
+        self.make(caller, NewSecret::MlDsa44Ed25519(seed), request)
     }
 
     pub fn import(
@@ -374,8 +404,10 @@ impl Management {
     ) -> Result<Made, String> {
         let parsed = openssh_key::parse(private_key)
             .map_err(|error| format!("the private key file is not usable: {}", error.0))?;
-        let PrivateKey::MlDsa44Ed25519(seed) = parsed.private_key else {
-            return Err(NOT_COMPOSITE.into());
+        let secret = match parsed.private_key {
+            PrivateKey::MlDsa44Ed25519(seed) => NewSecret::MlDsa44Ed25519(seed),
+            PrivateKey::MlDsa87P384(secret) => NewSecret::MlDsa87P384(secret),
+            PrivateKey::SkEd25519 { .. } => return Err(NOT_COMPOSITE.into()),
         };
         let request = KeygenRequest {
             comment: if request.comment.is_empty() {
@@ -393,13 +425,13 @@ impl Management {
         {
             return Err(ALREADY_KNOWN.into());
         }
-        self.make(caller, seed, &request)
+        self.make(caller, secret, &request)
     }
 
     fn make(
         &self,
         caller: &Caller<'_>,
-        seed: CompositeSeed,
+        new_secret: NewSecret,
         request: &KeygenRequest,
     ) -> Result<Made, String> {
         let secret = self
@@ -412,24 +444,33 @@ impl Management {
         {
             notes.push(NO_BACKUP_NOTE.to_owned());
         }
-        let created = caller.signer.create(
-            &CreateRequest {
-                comment: &request.comment,
-                minimum_devices: usize::try_from(request.minimum_devices).unwrap_or(usize::MAX),
-                user_verification: request.user_verification,
-                salt_secret: secret,
-                peer: caller.peer,
-                client: caller.client,
-            },
-            seed,
-        )?;
-        for skipped in &created.skipped {
+        let create_request = CreateRequest {
+            comment: &request.comment,
+            minimum_devices: usize::try_from(request.minimum_devices).unwrap_or(usize::MAX),
+            user_verification: request.user_verification,
+            salt_secret: secret,
+            peer: caller.peer,
+            client: caller.client,
+        };
+        let (file, skipped_devices) = match new_secret {
+            NewSecret::MlDsa44Ed25519(seed) => {
+                let created = caller.signer.create(&create_request, seed)?;
+                (AnyKeyFile::from(created.file), created.skipped)
+            }
+            NewSecret::MlDsa87P384(key_secret) => {
+                let created = caller
+                    .signer
+                    .create_mldsa87_p384(&create_request, key_secret)?;
+                (AnyKeyFile::from(created.file), created.skipped)
+            }
+        };
+        for skipped in &skipped_devices {
             notes.push(format!(
                 "the security key {} has no hmac-secret extension; the key does not use it",
                 label(skipped)
             ));
         }
-        notes.push(used_devices_note(&created.file));
+        notes.push(used_devices_note(&file));
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
             return Err(SALT_CHANGED.into());
@@ -437,7 +478,7 @@ impl Management {
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CREATION.into());
         }
-        let line = self.write_key(&created.file)?;
+        let line = self.write_key(&file)?;
         self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made { line, notes })
     }
@@ -451,13 +492,23 @@ impl Management {
         let id = secret.id();
         self.refuse_changed(&mut self.store(), caller.keys, &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
-        let added = caller.signer.add(&AddRequest {
+        let add_request = AddRequest {
             key: Arc::clone(&key),
             user_verification: request.user_verification,
             salt_secret: secret,
             peer: caller.peer,
             client: caller.client,
-        })?;
+        };
+        let (added_file, added_label) = match original {
+            AnyKeyFile::MlDsa44Ed25519(_) => {
+                let added = caller.signer.add(&add_request)?;
+                (AnyKeyFile::from(added.file), added.label)
+            }
+            AnyKeyFile::MlDsa87P384(_) => {
+                let added = caller.signer.add_mldsa87_p384(&add_request)?;
+                (AnyKeyFile::from(added.file), added.label)
+            }
+        };
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
             return Err(SALT_CHANGED.into());
@@ -467,12 +518,12 @@ impl Management {
         }
         self.refuse_changed(&mut store, caller.keys, &key, &original, Some(&id))?;
         let mut notes = vec![if key.source == KeySource::Declared {
-            format!("the new key file uses the security key {}", added.label)
+            format!("the new key file uses the security key {added_label}")
         } else {
-            format!("the key now uses the security key {}", added.label)
+            format!("the key now uses the security key {added_label}")
         }];
         let (directory, name) = self.replacement(&key, &mut notes)?;
-        write_atomically(&directory, &name, added.file.to_armored().as_bytes())
+        write_atomically(&directory, &name, added_file.to_armored().as_bytes())
             .map_err(failure("the key file cannot be written"))?;
         self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made {
@@ -486,7 +537,7 @@ impl Management {
         store: &mut StoreState,
         keys: &RwLock<KeyStore>,
         key: &LoadedKey,
-        original: &KeyFile,
+        original: &AnyKeyFile,
         id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
     ) -> Result<(), String> {
         if unchanged(key, original) {
@@ -540,14 +591,13 @@ impl Management {
         let id = secret.id();
         self.refuse_changed(&mut self.store(), caller.keys, &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
-        caller.signer.prove(ProveRequest {
-            key: Arc::clone(&key),
-            file: remaining.clone(),
-            operation: format!("remove the security key {label} from the key"),
-            salt_secret: secret,
-            peer: caller.peer,
-            client: caller.client,
-        })?;
+        prove(
+            caller,
+            &key,
+            remaining.clone(),
+            format!("remove the security key {label} from the key"),
+            secret,
+        )?;
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
             return Err(SALT_CHANGED_DURING_CHANGE.into());
@@ -588,14 +638,13 @@ impl Management {
                 .salt
                 .current()
                 .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
-            caller.signer.prove(ProveRequest {
-                key: Arc::clone(&key),
-                file: original.clone(),
-                operation: DELETE_OPERATION.into(),
-                salt_secret: secret,
-                peer: caller.peer,
-                client: caller.client,
-            })?;
+            prove(
+                caller,
+                &key,
+                original.clone(),
+                DELETE_OPERATION.into(),
+                secret,
+            )?;
         }
         let mut store = self.store();
         if caller.lock.is_locked() {
@@ -677,10 +726,10 @@ impl Management {
         let path = self.export_path(&key);
         match read_bounded(&path) {
             Ok(text) => {
-                let file = KeyFile::from_armored(&text).map_err(|error| {
+                let file = AnyKeyFile::from_armored(&text).map_err(|error| {
                     format!("the file {} is not valid: {error}", path.display())
                 })?;
-                if *file.public_key() != *original.public_key() {
+                if file.ssh_public_key() != original.ssh_public_key() {
                     return Err(format!("the file {} has another key", path.display()));
                 }
                 Ok(file.to_armored())
@@ -749,10 +798,10 @@ impl Management {
         })
     }
 
-    fn write_key(&self, file: &KeyFile) -> Result<String, String> {
+    fn write_key(&self, file: &AnyKeyFile) -> Result<String, String> {
         let directory = self.state.join(KEYS_DIRECTORY);
         private_directory(&directory)?;
-        let public_key = PublicKey::MlDsa44Ed25519(file.public_key().clone());
+        let public_key = file.ssh_public_key();
         let name = keys::key_file_name(&public_key.fingerprint());
         if directory.join(&name).symlink_metadata().is_ok() {
             return Err("a key file with this public key exists".into());

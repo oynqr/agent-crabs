@@ -5,11 +5,10 @@ use std::time::Instant;
 use zeroize::Zeroizing;
 
 use super::fido::{Candidate, open_deadline};
-use super::keys::{LoadedKey, StoredKey};
+use super::keys::{LoadedKey, StoredAlgorithm};
 use super::log;
 use super::peer::Peer;
 use super::signer::{FidoSigner, Interaction, Job, SignError, can_verify_user};
-use crate::composite::{self, CompositeSeed};
 use crate::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
     MakeCredential, Verification,
@@ -21,10 +20,10 @@ use crate::ctap::pin::{
 };
 use crate::ctap::select::{self, UvPlan};
 use crate::ctap::{CtapError, Info, NoObserver};
-use crate::key::PublicKey;
 use crate::keyfile::{
-    Credential, HmacSecretOutput, KeyFile, KeyFileError, MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS,
-    NewKeyFile, PendingWrap, RP_ID, SaltSecret, WrapFlags, is_hidden,
+    AlgorithmSecret, CompositeAlgorithm, Credential, HmacSecretOutput, KeyFileError, KeyFileOf,
+    MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, Mldsa44Ed25519Algorithm, NewKeyFile, PendingWrap, RP_ID,
+    SaltSecret, WrapFlags, is_hidden,
 };
 use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
@@ -48,8 +47,8 @@ pub struct CreateRequest<'a> {
 }
 
 #[derive(Debug)]
-pub struct Created {
-    pub file: KeyFile,
+pub struct Created<K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
+    pub file: KeyFileOf<K>,
     pub skipped: Vec<String>,
 }
 
@@ -88,16 +87,16 @@ impl AssertionVerification {
     }
 }
 
-struct Enrolment {
+struct Enrolment<S> {
     interaction: Interaction,
     salt_secret: Arc<SaltSecret>,
-    seed: CompositeSeed,
+    seed: S,
     comment: String,
     minimum_devices: usize,
     user_verification: bool,
 }
 
-impl Enrolment {
+impl<S: AlgorithmSecret> Enrolment<S> {
     fn usable_devices(&self) -> Result<(Vec<Candidate>, Vec<String>), SignError> {
         let probe_deadline = self.interaction.soon(self.interaction.config.probe_timeout);
         let mut usable = Vec::new();
@@ -121,7 +120,7 @@ impl Enrolment {
         Ok((usable, skipped))
     }
 
-    fn run(mut self) -> Result<Created, SignError> {
+    fn run(mut self) -> Result<Created<S::Algorithm>, SignError> {
         if self.interaction.client_gone() {
             return Err(SignError::Declined);
         }
@@ -320,11 +319,15 @@ fn find_without_verification(
     .ok_or(SignError::NotFoundWithoutVerification)
 }
 
-pub fn create(
+pub fn create<S>(
     signer: &FidoSigner,
     request: &CreateRequest<'_>,
-    seed: CompositeSeed,
-) -> Result<Created, String> {
+    seed: S,
+) -> Result<Created<S::Algorithm>, String>
+where
+    S: AlgorithmSecret + Send + 'static,
+    Created<S::Algorithm>: Send,
+{
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());
     }
@@ -337,7 +340,7 @@ pub fn create(
     else {
         return Err("the configured timeouts are too long".into());
     };
-    let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
+    let public_key = S::Algorithm::ssh_public_key(&seed.secret_public_key());
     let fingerprint = public_key.fingerprint();
     let (requester, requester_pidfd) =
         Requester::describe_with_pidfd(request.peer.pid, request.peer.uid, request.client);
@@ -347,7 +350,7 @@ pub fn create(
         key: KeyDescription {
             comment: request.comment.to_owned(),
             fingerprint: fingerprint.to_string(),
-            algorithm: composite::ALGORITHM.into(),
+            algorithm: S::Algorithm::ALGORITHM.into(),
         },
         requester,
         purpose: Purpose::Management {
@@ -391,12 +394,12 @@ pub struct AddRequest<'a> {
 }
 
 #[derive(Debug)]
-pub struct Added {
-    pub file: KeyFile,
+pub struct Added<K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
+    pub file: KeyFileOf<K>,
     pub label: String,
 }
 
-fn probe_ids(file: &KeyFile) -> Vec<&[u8]> {
+fn probe_ids<K: CompositeAlgorithm>(file: &KeyFileOf<K>) -> Vec<&[u8]> {
     file.wraps()
         .iter()
         .filter(|wrap| !wrap.credential.flags.cred_protect_pin())
@@ -404,7 +407,7 @@ fn probe_ids(file: &KeyFile) -> Vec<&[u8]> {
         .collect()
 }
 
-fn exclude_ids<'a>(file: &'a KeyFile, info: &Info) -> Vec<&'a [u8]> {
+fn exclude_ids<'a, K: CompositeAlgorithm>(file: &'a KeyFileOf<K>, info: &Info) -> Vec<&'a [u8]> {
     let fits = |id: &&[u8]| {
         info.maximum_credential_id_length
             .is_none_or(|maximum| u64::try_from(id.len()).is_ok_and(|length| length <= maximum))
@@ -429,7 +432,7 @@ fn exclude_ids<'a>(file: &'a KeyFile, info: &Info) -> Vec<&'a [u8]> {
     ids
 }
 
-fn wrap_verification(file: &KeyFile, requested: bool) -> bool {
+fn wrap_verification<K: CompositeAlgorithm>(file: &KeyFileOf<K>, requested: bool) -> bool {
     requested
         || file
             .wraps()
@@ -444,7 +447,7 @@ struct Addition {
 }
 
 impl Addition {
-    fn new_devices(&self, file: &KeyFile) -> (Vec<Candidate>, bool) {
+    fn new_devices<K: CompositeAlgorithm>(&self, file: &KeyFileOf<K>) -> (Vec<Candidate>, bool) {
         let interaction: &Interaction = &self.job;
         let deadline = interaction.soon(interaction.config.probe_timeout);
         let ids = probe_ids(file);
@@ -484,9 +487,9 @@ impl Addition {
         (candidates, holder_found)
     }
 
-    fn usable_new_devices(
+    fn usable_new_devices<K: CompositeAlgorithm>(
         &self,
-        file: &KeyFile,
+        file: &KeyFileOf<K>,
         user_verification: bool,
     ) -> Result<(Vec<Candidate>, bool, bool), SignError> {
         let (candidates, holder_found) = self.new_devices(file);
@@ -499,14 +502,14 @@ impl Addition {
         Ok((candidates, !unverified.is_empty(), holder_found))
     }
 
-    fn run(mut self) -> Result<Added, SignError> {
+    fn run<K: StoredAlgorithm>(mut self) -> Result<Added<K>, SignError> {
         if self.job.client_gone() {
             return Err(SignError::Declined);
         }
-        let StoredKey::Composite(stored) = &self.job.key().stored else {
+        let Some(stored) = K::stored_file(&self.job.key().stored) else {
             return Err(SignError::NotEncrypted);
         };
-        let mut file = (**stored).clone();
+        let mut file = stored.clone();
         if file.wraps().len() >= MAXIMUM_WRAPS {
             return Err(SignError::KeyFile(KeyFileError::TooManyWraps));
         }
@@ -582,16 +585,20 @@ fn key_interaction(
     signer.interaction(template, requester_pidfd, client, deadline)
 }
 
-pub struct ProveRequest<'a> {
+pub struct ProveRequest<'a, K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
     pub key: Arc<LoadedKey>,
-    pub file: KeyFile,
+    pub file: KeyFileOf<K>,
     pub operation: String,
     pub salt_secret: Arc<SaltSecret>,
     pub peer: Peer,
     pub client: Option<BorrowedFd<'a>>,
 }
 
-pub fn prove(signer: &FidoSigner, request: ProveRequest<'_>) -> Result<(), String> {
+pub fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), String>
+where
+    K: CompositeAlgorithm + 'static,
+    KeyFileOf<K>: Send,
+{
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());
     }
@@ -640,7 +647,11 @@ pub fn prove(signer: &FidoSigner, request: ProveRequest<'_>) -> Result<(), Strin
     }
 }
 
-pub fn add(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added, String> {
+pub fn add<K>(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added<K>, String>
+where
+    K: StoredAlgorithm + 'static,
+    Added<K>: Send,
+{
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());
     }
@@ -671,7 +682,7 @@ pub fn add(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added, Strin
         salt_secret: Arc::clone(&request.salt_secret),
     };
     let pid = request.peer.pid;
-    match signer.run(deadline, move || job.run()) {
+    match signer.run(deadline, move || job.run::<K>()) {
         Some(Ok(added)) => {
             log::notice(format_args!(
                 "added the security key {} to the key {fingerprint} for process {pid}",

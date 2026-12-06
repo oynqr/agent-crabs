@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use super::activation::{SocketIndices, socket_indices};
 use super::enroll::{AddRequest, Added, CreateRequest, Created, ProveRequest};
 use super::first_path;
+use super::keys::StoredAlgorithm;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
 use super::log::{Level, journal_line};
@@ -35,10 +36,12 @@ use crate::agent::message::{
 };
 use crate::client::forget_message;
 use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
+use crate::keyfile::{Mldsa87P384Algorithm, Mldsa87P384KeyFile};
 use crate::manage::{
     self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
     LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
@@ -1887,6 +1890,53 @@ impl Signer for Arc<CreatingSigner> {
         Ok(())
     }
 
+    fn create_mldsa87_p384(
+        &self,
+        request: &CreateRequest<'_>,
+        secret: Mldsa87P384Secret,
+    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        let new = NewKeyFile::new(&request.salt_secret).unwrap();
+        let pending = new.prepare_wrap(&request.salt_secret).unwrap();
+        let credential = Credential {
+            rp_id: RP_ID.into(),
+            credential_id: vec![3; 64].into(),
+            flags: WrapFlags::new(false, false),
+            aaguid: [1; 16],
+            label: "Test Key".into(),
+        };
+        let file = new
+            .finish(
+                &secret,
+                request.comment,
+                vec![(
+                    credential,
+                    pending,
+                    HmacSecretOutput::from_bytes(&DEVICE_OUTPUT),
+                )],
+            )
+            .unwrap();
+        Ok(Created {
+            file,
+            skipped: vec![SKIPPED_DEVICE.into()],
+        })
+    }
+
+    fn add_mldsa87_p384(
+        &self,
+        request: &AddRequest<'_>,
+    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+        self.add_wrap_of(request)
+    }
+
+    fn prove_mldsa87_p384(
+        &self,
+        request: ProveRequest<'_, Mldsa87P384Algorithm>,
+    ) -> Result<(), String> {
+        self.proved.lock().unwrap().push(request.file.wraps().len());
+        Ok(())
+    }
+
     fn forget(&self, scope: Forget) -> usize {
         self.forgotten.lock().unwrap().push(scope);
         let probe = self.probe_in_forget.lock().unwrap().take();
@@ -1903,6 +1953,39 @@ impl Signer for Arc<CreatingSigner> {
 }
 
 impl CreatingSigner {
+    fn add_wrap_of<K: StoredAlgorithm>(
+        &self,
+        request: &AddRequest<'_>,
+    ) -> Result<Added<K>, String> {
+        let round = self.added.fetch_add(1, Ordering::SeqCst);
+        let Some(stored) = K::stored_file(&request.key.stored) else {
+            return Err("the key is not encrypted".into());
+        };
+        let mut file = stored.clone();
+        let dek = file
+            .unwrap_dek(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+            .unwrap();
+        let pending = file.prepare_wrap(&request.salt_secret).unwrap();
+        let credential = Credential {
+            rp_id: RP_ID.into(),
+            credential_id: vec![u8::try_from(round + FIRST_ADDED_CREDENTIAL).unwrap(); 64].into(),
+            flags: WrapFlags::new(false, false),
+            aaguid: [2; 16],
+            label: SECOND_DEVICE.into(),
+        };
+        file.add_wrap(
+            &dek,
+            credential,
+            pending,
+            &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT),
+        )
+        .unwrap();
+        Ok(Added {
+            file,
+            label: SECOND_DEVICE.into(),
+        })
+    }
+
     fn lock_if_asked(&self) {
         if self.lock_agent.load(Ordering::SeqCst) {
             let daemon = self
@@ -3580,4 +3663,141 @@ fn a_declared_salt_secret_can_be_the_export_text() {
     fs::write(state.join(SALT_SECRET_NAME), format!("{}\n", text.as_str())).unwrap();
     fs::remove_file(credentials.join(SALT_SECRET_NAME)).unwrap();
     assert!(salt::load(Some(&credentials), &state, true).is_err());
+}
+
+const MLDSA87_P384_PLAINTEXT_KEY: &str =
+    include_str!("../../tests/data/openssh/sshkey-mldsa87_p384_1");
+
+fn read_mldsa87_p384_key_file(path: &Path) -> Mldsa87P384KeyFile {
+    Mldsa87P384KeyFile::from_armored(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn mldsa87_p384_keys_are_imported_enrolled_exported_and_deleted() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    let expected = openssh_key::parse(MLDSA87_P384_PLAINTEXT_KEY).unwrap();
+    let PrivateKey::MlDsa87P384(expected_secret) = &expected.private_key else {
+        panic!("the test key is not an ssh-mldsa87-p384 key");
+    };
+    let made = manage::decode_made(
+        &management_call(
+            &daemon,
+            own_peer(),
+            IMPORT_EXTENSION,
+            &import_request("", MLDSA87_P384_PLAINTEXT_KEY),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (public_key, comment) = PublicKey::from_openssh_line(&made.line).unwrap();
+    assert_eq!(public_key.to_blob(), expected.public_key.to_blob());
+    assert_eq!(comment, expected.comment);
+    assert!(
+        made.notes.iter().any(|note| note.contains("Test Key")),
+        "{:?}",
+        made.notes
+    );
+    let fingerprint = public_key.fingerprint().to_string();
+    let path = directory
+        .path("state/keys")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    let secret = read_mldsa87_p384_key_file(&path)
+        .decrypt(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+        .unwrap();
+    assert_eq!(secret.as_bytes(), expected_secret.as_bytes());
+    let again = management_call(
+        &daemon,
+        own_peer(),
+        IMPORT_EXTENSION,
+        &import_request("other", MLDSA87_P384_PLAINTEXT_KEY),
+    )
+    .unwrap_err();
+    assert!(again.contains("already"), "{again}");
+    assert_eq!(status_of(&daemon).keys, 1);
+    management_call(
+        &daemon,
+        own_peer(),
+        ENROLL_EXTENSION,
+        &enroll_request(&fingerprint),
+    )
+    .unwrap();
+    let enrolled = read_mldsa87_p384_key_file(&path);
+    assert_eq!(enrolled.wraps().len(), 2);
+    enrolled
+        .decrypt(1, &HmacSecretOutput::from_bytes(&SECOND_DEVICE_OUTPUT))
+        .unwrap();
+    let list =
+        manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
+            .unwrap();
+    assert_eq!(list.keys.len(), 1);
+    assert_eq!(list.keys[0].labels, ["Test Key", SECOND_DEVICE]);
+    management_call(
+        &daemon,
+        own_peer(),
+        UNENROLL_EXTENSION,
+        &unenroll_request(&fingerprint, SECOND_DEVICE),
+    )
+    .unwrap();
+    assert_eq!(signer.proved.lock().unwrap()[0], 1);
+    assert_eq!(read_mldsa87_p384_key_file(&path).wraps().len(), 1);
+    let exported = manage::decode_text(
+        &management_call(
+            &daemon,
+            own_peer(),
+            EXPORT_EXTENSION,
+            &manage::encode_fingerprint(&fingerprint),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exported, fs::read_to_string(&path).unwrap());
+    certify_and_delete(&daemon, &signer, &public_key, &path);
+    assert_eq!(signer.created.load(Ordering::SeqCst), 1);
+}
+
+fn certify_and_delete(
+    daemon: &Daemon,
+    signer: &CreatingSigner,
+    public_key: &PublicKey,
+    path: &Path,
+) {
+    let fingerprint = public_key.fingerprint().to_string();
+    let (certificate, line) = user_certificate_of(public_key, "certified");
+    let certify = || {
+        management_call(
+            daemon,
+            own_peer(),
+            manage::CERTIFY_EXTENSION,
+            &manage::encode_text(&line),
+        )
+    };
+    certify().unwrap();
+    let certificate_file = keys::certificate_path(path);
+    assert_eq!(
+        fs::read_to_string(&certificate_file).unwrap(),
+        format!("{line}\n")
+    );
+    assert!(listed_blobs(daemon).contains(&certificate.to_blob()));
+    management_call(
+        daemon,
+        own_peer(),
+        manage::UNCERTIFY_EXTENSION,
+        &manage::encode_fingerprint(&fingerprint),
+    )
+    .unwrap();
+    assert!(certificate_file.symlink_metadata().is_err());
+    assert!(!listed_blobs(daemon).contains(&certificate.to_blob()));
+    certify().unwrap();
+    management_call(
+        daemon,
+        own_peer(),
+        DELETE_EXTENSION,
+        &manage::encode_fingerprint(&fingerprint),
+    )
+    .unwrap();
+    assert!(path.symlink_metadata().is_err());
+    assert!(certificate_file.symlink_metadata().is_err());
+    assert_eq!(*signer.proved.lock().unwrap(), [1, 1]);
+    assert_eq!(status_of(daemon).keys, 0);
 }

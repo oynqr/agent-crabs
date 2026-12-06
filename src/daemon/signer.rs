@@ -18,6 +18,7 @@ use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
 use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::ctap::credential::{self, CLIENT_DATA_HASH_LENGTH, GetAssertion, Verification};
 use crate::ctap::device::{
     STATUS_NO_CREDENTIALS, STATUS_PIN_AUTH_BLOCKED, STATUS_PIN_BLOCKED, STATUS_PIN_INVALID,
@@ -1065,6 +1066,28 @@ impl Signer for FidoSigner {
     }
 
     fn prove(&self, request: ProveRequest<'_>) -> Result<(), String> {
+        enroll::prove(self, request)
+    }
+
+    fn create_mldsa87_p384(
+        &self,
+        request: &CreateRequest<'_>,
+        secret: Mldsa87P384Secret,
+    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+        enroll::create(self, request, secret)
+    }
+
+    fn add_mldsa87_p384(
+        &self,
+        request: &AddRequest<'_>,
+    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+        enroll::add(self, request)
+    }
+
+    fn prove_mldsa87_p384(
+        &self,
+        request: ProveRequest<'_, Mldsa87P384Algorithm>,
+    ) -> Result<(), String> {
         enroll::prove(self, request)
     }
 }
