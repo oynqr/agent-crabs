@@ -132,7 +132,8 @@ Do these steps one time for each user:
        --allowed-signers ~/.ssh/allowed_signers
 
    Touch each security key two times. If the agent asks for the PIN of a
-   security key, type the PIN.
+   security key, type the PIN. To make an ``ssh-mldsa87-p384`` key, also give
+   ``-t mldsa87-p384``.
 
 4. If the command shows a note about the salt secret, export the salt secret
    as root. Replace ``<user>`` with your user name. Keep the text in a safe
@@ -146,6 +147,23 @@ Do these steps one time for each user:
 5. Add the public key to the file ``~/.ssh/authorized_keys`` on each server.
    OpenSSH on the servers and on your computer must accept the public key
    type: ``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384``.
+
+   No release of OpenSSH knows ``ssh-mldsa87-p384`` at this time. Only
+   OpenSSH from the Git repository openssh-portable, commit ``fc6f265`` or
+   later, knows it. Each computer that uses an ``ssh-mldsa87-p384`` key must
+   have this OpenSSH. This is also necessary for git signatures. This OpenSSH
+   does not accept ``ssh-mldsa87-p384`` keys by default. Add this line to
+   ``sshd_config`` on each server and to ``ssh_config`` on each computer that
+   runs ``ssh``:
+
+   .. code-block:: text
+
+     PubkeyAcceptedAlgorithms +ssh-mldsa87-p384,ssh-mldsa87-p384-cert
+
+   Do not add this line to an OpenSSH release. A release does not know the
+   key type, and ``sshd`` or ``ssh`` then does not start. On NixOS, set the
+   OpenSSH package in ``programs.ssh.package`` and the line in
+   ``services.openssh.settings.PubkeyAcceptedAlgorithms``.
 
 When a program uses the key, touch a security key of the key. A window or the
 terminal of the program shows the key, the program and the purpose (see

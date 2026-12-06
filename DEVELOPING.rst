@@ -47,6 +47,13 @@ light and the dark color scheme. Each step must end before the
 the optional Plasma applications. The check holds one jobserver token for each
 processor of the virtual machine.
 
+The ``tests`` check runs ``tests/openssh.rs`` with ``ssh-keygen`` of the
+OpenSSH package of nixpkgs. No release of OpenSSH knows ``ssh-mldsa87-p384``.
+Thus ``nix/openssh.nix`` builds OpenSSH from a fixed commit of
+openssh-portable, and the tests of this key type use the ``ssh-keygen`` in
+the ``UPSTREAM_SSH_KEYGEN`` variable. The ``vm-basic`` check uses this OpenSSH
+on the client and on the server.
+
 The development shell has ``rust-analyzer``, ``hyperfine`` and ``samply``.
 It sets ``CARGO_TARGET_DIR`` to a directory in ``$XDG_RUNTIME_DIR``, so tools
 that start Cargo do not make a ``target`` directory.
@@ -191,7 +198,8 @@ token, because a security key removes the permissions of a token after it makes
 a credential. The daemon does not hold the management lock during the touches.
 Before it writes the key file, it takes the lock and makes sure that the salt
 secret did not change. The name of the key file is the SHA-256 fingerprint of
-the public key in hexadecimal.
+the public key in hexadecimal. The ``keygen-mldsa87-p384`` request makes an
+``ssh-mldsa87-p384`` key with the same steps.
 
 The ``import`` request uses the same steps with the seed of a plaintext
 private key file. The daemon reads that file only from the request buffer,
@@ -226,7 +234,9 @@ the salt secret, the file identifier and a random nonce of the wrap. HKDF
 with SHA-256 makes the key encryption key of the wrap from the hmac-secret
 output. Thus a key file, the salt secret and one security key of the key are
 necessary to decrypt the key. Each decryption needs a touch, and the PIN if
-the wrap needs user verification.
+the wrap needs user verification. The secret of an ``ssh-mldsa44-ed25519``
+key is a seed of 64 bytes. The secret of an ``ssh-mldsa87-p384`` key has 80
+bytes: the ML-DSA-87 seed and the P-384 private scalar.
 
 The daemon decrypts a key only for one request and removes the decrypted
 data after the signature. A ticket keeps the decrypted seed in the kernel
