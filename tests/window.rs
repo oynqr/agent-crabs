@@ -45,6 +45,7 @@ fn window() -> Window {
             .env_clear()
             .env("QT_QPA_PLATFORM", "offscreen")
             .env("QT_PLUGIN_PATH", QT_PLUGIN_PATH)
+            .env("QT_QUICK_BACKEND", "software")
             .env("XDG_RUNTIME_DIR", &runtime)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

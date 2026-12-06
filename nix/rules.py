@@ -788,17 +788,14 @@ CRATE_ROOT = re.compile(r"src/main\.rs|(?:tests|benches)/(?:[^/]+|[^/]+/main)\.r
 CRATE_ROOT_FORBID = "#![forbid(unsafe_code)]\n"
 LIBRARY_ROOT = "src/lib.rs"
 LIBRARY_MODULE = re.compile(r"(#\[forbid\(unsafe_code\)\]\n)?pub mod (\w+);\n")
-SLINT_SCOPE = "\nmod ui {\n    slint::slint! {\n"
-SLINT_SCOPE_PATH = len("\nmod ui {\n    ")
-SLINT_SCOPE_MACRO = len("\nmod ui {\n    slint::")
-SLINT_NAMES = {
-    "ComponentHandle",
-    "SharedString",
-    "Timer",
-    "quit_event_loop",
-    "run_event_loop",
-    "set_xdg_app_id",
-}
+BRIDGE_CRATE = "qtbridge"
+BRIDGE_SCOPE = "\nmod bridge {\n"
+BRIDGE_NAMES = {"QApp", "QVariantConvertible", "qobject"}
+GUI_LIBRARY = "cxx_qt_lib"
+GUI_LIBRARY_NAMES = {"QGuiApplication", "QString"}
+DIALOG_PATHS = {BRIDGE_CRATE: BRIDGE_NAMES, GUI_LIBRARY: GUI_LIBRARY_NAMES}
+BRIDGE_ATTRIBUTES = {"qobject", "qslot"}
+BRIDGE_OBJECT = "qobject"
 PATH_NAME = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 MACRO_CALL = re.compile(r"\s*!\s*[(\[{]")
 MACRO_NAMES = {
@@ -843,6 +840,8 @@ ATTRIBUTE_NAMES = {
     "expect",
     "forbid",
     "ignore",
+    "qobject",
+    "qslot",
     "repr",
     "test",
     "value",
@@ -869,11 +868,13 @@ BANNED_TOKENS = {
     "extern": "extern items are not permitted",
 }
 DIALOG_MODULE_FILE = re.compile(r"\bmod\s+\w+\s*;")
-SLINT_INTERNALS = (
-    "private_unstable_api",
-    "FieldOffsets",
-    "const_field_offset",
-    "vtable",
+BRIDGE_INTERNALS = (
+    "qtbridge_runtime",
+    "qtbridge_interfaces",
+    "qtbridge_type_lib",
+    "qtbridge_gen",
+    "cxx_qt",
+    "QObjectHolder",
 )
 
 
@@ -1030,15 +1031,14 @@ def attribute_problems(text, token, end, rooted):
 
 def token_scope_problems(relative, text):
     dialog = relative == UNSAFE_SCOPE_FILE
-    scope = text.find(SLINT_SCOPE) if dialog and text.count(SLINT_SCOPE) == 1 else -1
+    scope = text.find(BRIDGE_SCOPE) if dialog and text.count(BRIDGE_SCOPE) == 1 else -1
     if dialog and scope < 0:
-        yield 0, "the slint macro must be used once, directly in mod ui"
-    scope_path = scope + SLINT_SCOPE_PATH if scope >= 0 else None
-    scope_macro = scope + SLINT_SCOPE_MACRO if scope >= 0 else None
-    markup = (0, 0)
+        yield 0, "the dialog must have one mod bridge"
+    bridge = (0, 0)
     if scope >= 0:
-        opening = scope + len(SLINT_SCOPE) - len("{\n")
-        markup = (opening, block_end(text, opening))
+        opening = scope + len(BRIDGE_SCOPE) - len("{\n")
+        bridge = (opening, block_end(text, opening))
+    objects = 0
     for token, index in rust_tokens(text):
         if token is None:
             continue
@@ -1049,27 +1049,33 @@ def token_scope_problems(relative, text):
             yield index, "raw identifiers are not permitted"
         if token == "use":
             yield from use_problems(text, index)
-        if not markup[0] <= index < markup[1] and is_attribute(text, index):
+        attribute = is_attribute(text, index)
+        if attribute:
             rooted = attribute_root(text, index)[1]
             for message in attribute_problems(text, token, end, rooted):
                 yield index, message
+        if attribute and token in BRIDGE_ATTRIBUTES:
+            if not bridge[0] <= index < bridge[1]:
+                yield index, f"the attribute {token} is permitted only in mod bridge"
+            if token == BRIDGE_OBJECT:
+                objects += 1
+                if objects > 1:
+                    yield index, f"mod bridge may have only one {BRIDGE_OBJECT}"
         name = RUST_IDENTIFIER.match(text, skip_space(text, end))
         if token == "mod" and name and name.group(0) in crate_names():
             yield index, "a module may not have the name of a crate"
         if token in BANNED_TOKENS:
             yield index, BANNED_TOKENS[token]
-        if token == "slint" and index != scope_macro:
+        if token in DIALOG_PATHS:
             path = PATH_NAME.match(text, end)
             if not dialog:
-                yield index, f"only {UNSAFE_SCOPE_FILE} may name slint"
-            elif path is None:
-                yield index, "slint may only be used as a path to a permitted name"
-            elif path.group(1) == "slint":
-                if index != scope_path:
-                    yield index, "the slint macro must be used once, directly in mod ui"
-            elif path.group(1) not in SLINT_NAMES:
-                yield index, f"slint::{path.group(1)} is not permitted"
-        if index != scope_macro and MACRO_CALL.match(text, end):
+                yield index, f"only {UNSAFE_SCOPE_FILE} may name {token}"
+            elif path is None or path.group(1) not in DIALOG_PATHS[token]:
+                yield (
+                    index,
+                    f"{token} may only be used as a path to a permitted name",
+                )
+        if MACRO_CALL.match(text, end):
             path = re.sub(r"\s+", "", text[path_start(text, index) : end])
             if "::" in path:
                 if path not in MACRO_PATHS:
@@ -1087,7 +1093,7 @@ def unsafe_scope_problems(relative, text):
     if relative == UNSAFE_SCOPE_FILE:
         for match in DIALOG_MODULE_FILE.finditer(text):
             yield match.start(), "the dialog may not load other module files"
-    for name in SLINT_INTERNALS:
+    for name in BRIDGE_INTERNALS:
         for match in re.finditer(rf"\b{name}\b", text):
             yield match.start(), f"{name} is not permitted"
 
@@ -1368,6 +1374,7 @@ DEPENDENCIES = {
     "clap",
     "clap_complete",
     "clap_complete_nushell",
+    "cxx-qt-lib",
     "ed25519-dalek",
     "getrandom",
     "hkdf",
@@ -1381,10 +1388,10 @@ DEPENDENCIES = {
     "p384",
     "p521",
     "poly1305",
+    "qtbridge",
     "rsa",
     "rustix",
     "sha2",
-    "slint",
     "subtle",
     "zbus",
     "zeroize",

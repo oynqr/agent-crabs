@@ -194,13 +194,19 @@ Files and text:
 Rust code:
 
 - Do not use ``unsafe`` code. The only exception is the code that the
-  ``slint::slint!`` macro makes in the ``ui`` module of ``src/dialog.rs``.
+  ``qtbridge`` attribute ``qobject`` makes in the ``bridge`` module of
+  ``src/dialog.rs``.
 - Do not add a ``build.rs`` file.
 - Use only the macros, attributes and derives that are in ``MACRO_NAMES``,
   ``MACRO_PATHS``, ``ATTRIBUTE_NAMES`` and ``DERIVE_NAMES`` of
-  ``nix/rules.py``. Only ``src/dialog.rs`` can use ``slint``, and only the
-  names in ``SLINT_NAMES``. To permit a new name, change the list in
-  ``nix/rules.py``.
+  ``nix/rules.py``. Only ``src/dialog.rs`` can use ``qtbridge`` and
+  ``cxx_qt_lib``, and only the names in ``BRIDGE_NAMES`` and
+  ``GUI_LIBRARY_NAMES``. The attributes ``qobject`` and ``qslot`` are
+  permitted only in the ``bridge`` module, and ``qobject`` only once. To
+  permit a new name, change the list in ``nix/rules.py``.
+- The prompt window is QML text in ``src/dialog.rs``. It uses Kirigami and the
+  ``org.kde.desktop`` style of Qt Quick Controls. The QML text has no
+  comments.
 - An attribute is one name, without a path.
 - Do not use raw identifiers, ``macro_rules``, ``extern``, ``include!`` or
   ``include_modules!``.

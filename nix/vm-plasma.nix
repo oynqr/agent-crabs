@@ -36,6 +36,10 @@ in
       module
     ];
     programs.kde-pim.enable = false;
+    fonts.fontconfig = {
+      subpixel.rgba = "rgb";
+      hinting.style = "slight";
+    };
     services = {
       xserver.enable = true;
       fwupd.enable = false;
@@ -189,7 +193,7 @@ in
 
     with subtest("the window asks for the PIN to make a key"):
         start_request("keygen", "agent-crabs keygen --user-verification -C plasma -o /home/${user}/plasma.pub")
-        answer_with_pin("keygen", [r"program .agent-crabs. \(process", r"key .plasma.", "make a new key"])
+        answer_with_pin("keygen", [r"program .agent-crabs. \(process", r".plasma. for", "make a new key"])
         machine.succeed("test -s /home/${user}/plasma.pub")
 
     with subtest("a second window asks for the PIN to sign"):
@@ -197,7 +201,7 @@ in
             "sign",
             "sh -c 'echo signed > /home/${user}/signed && ssh-keygen -Y sign -q -n git -f /home/${user}/plasma.pub /home/${user}/signed'",
         )
-        answer_with_pin("sign", [r"program .ssh-keygen. \(process", r"key .plasma.", r"namespace .git."])
+        answer_with_pin("sign", [r"program .ssh-keygen. \(process", r".plasma. for", r"namespace .git."])
         machine.succeed("test -s /home/${user}/signed.sig")
 
     with subtest("the prompt service ran the window in its sandbox"):

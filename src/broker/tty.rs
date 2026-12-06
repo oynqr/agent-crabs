@@ -310,36 +310,47 @@ pub fn purpose_text(purpose: &Purpose) -> String {
     }
 }
 
+pub const DETAIL_SEPARATOR: &str = ": ";
+
+fn push_detail(text: &mut String, label: &str, value: &str) {
+    let _ = write!(text, "\n{label}{DETAIL_SEPARATOR}{value}");
+}
+
 pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> String {
     let requester = &prompt.requester;
     let mut text = format!(
-        "{NAME}: the program {} (process {}) asks to use the key {} ({}, {})\nfor {}.",
+        "{NAME}: The program {} (process {}) asks to use the key {} for {}.",
         quoted(&requester.comm),
         requester.pid,
         quoted(&prompt.key.comment),
-        clean(&prompt.key.algorithm),
-        clean(&prompt.key.fingerprint),
         purpose_text(&prompt.purpose),
     );
+    push_detail(
+        &mut text,
+        "Key",
+        &format!(
+            "{} ({}, {})",
+            quoted(&prompt.key.comment),
+            clean(&prompt.key.algorithm),
+            clean(&prompt.key.fingerprint)
+        ),
+    );
     if let Some(exe) = exe {
-        let _ = write!(text, "\nProgram file: {}", quoted(exe));
+        push_detail(&mut text, "Program file", &quoted(exe));
     }
     if let Some(command) = requester.argv.first() {
-        let _ = write!(text, "\nCommand: {}", quoted(command));
+        let mut line = quoted(command);
         for argument in requester.argv.iter().skip(1) {
-            let _ = write!(text, " {}", quoted(argument));
+            let _ = write!(line, " {}", quoted(argument));
         }
         if requester.arguments_truncated {
-            text.push_str(" (the list of arguments is not complete)");
+            line.push_str(" (the list of arguments is not complete)");
         }
+        push_detail(&mut text, "Command", &line);
     }
     if !prompt.forwarded_via.is_empty() {
         let hops: Vec<String> = prompt.forwarded_via.iter().map(|hop| clean(hop)).collect();
-        let _ = write!(
-            text,
-            "\nThe request comes through the forwarded agent of: {}.",
-            hops.join(", ")
-        );
+        push_detail(&mut text, "Forwarded through", &hops.join(", "));
     }
     if !requester.ancestors.is_empty() {
         let parents: Vec<String> = requester
@@ -347,14 +358,10 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
             .iter()
             .map(|ancestor| format!("{} (process {})", quoted(&ancestor.comm), ancestor.pid))
             .collect();
-        let _ = write!(text, "\nStarted by: {}.", parents.join(", "));
+        push_detail(&mut text, "Started by", &parents.join(", "));
     }
-    match waiting {
-        0 => {}
-        1 => text.push_str("\n1 more request is waiting."),
-        waiting => {
-            let _ = write!(text, "\n{waiting} more requests are waiting.");
-        }
+    if waiting > 0 {
+        push_detail(&mut text, "Other waiting requests", &waiting.to_string());
     }
     text
 }

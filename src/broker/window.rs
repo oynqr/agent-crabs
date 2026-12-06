@@ -25,6 +25,12 @@ pub const CACHE_DIRECTORY_VARIABLE: &str = "CACHE_DIRECTORY";
 pub const OWN_VARIABLES: [&str; 2] = ["HOME", "XDG_CONFIG_HOME"];
 pub const PLUGIN_PATH_VARIABLE: &str = "QT_PLUGIN_PATH";
 pub const QT_PLUGIN_PATH: &str = env!("AGENT_CRABS_QT_PLUGIN_PATH");
+pub const CONTROLS_STYLE_VARIABLE: &str = "QT_QUICK_CONTROLS_STYLE";
+pub const CONTROLS_STYLE: &str = "org.kde.desktop";
+pub const QUICK_BACKEND_VARIABLE: &str = "QT_QUICK_BACKEND";
+pub const QUICK_BACKEND: &str = "software";
+pub const FRAME_CALLBACK_TIMEOUT_VARIABLE: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT";
+pub const NO_FRAME_CALLBACK_TIMEOUT: &str = "0";
 const SELF_EXECUTABLE: &str = "/proc/self/exe";
 const READ_CHUNK: usize = 4096;
 const FRAME_HEADER_LENGTH: usize = 4;
@@ -92,6 +98,12 @@ pub fn own_environment() -> Vec<(OsString, OsString)> {
         environment.push((CACHE_VARIABLE.into(), cache));
     }
     environment.push((PLUGIN_PATH_VARIABLE.into(), QT_PLUGIN_PATH.into()));
+    environment.push((CONTROLS_STYLE_VARIABLE.into(), CONTROLS_STYLE.into()));
+    environment.push((QUICK_BACKEND_VARIABLE.into(), QUICK_BACKEND.into()));
+    environment.push((
+        FRAME_CALLBACK_TIMEOUT_VARIABLE.into(),
+        NO_FRAME_CALLBACK_TIMEOUT.into(),
+    ));
     environment
 }
 

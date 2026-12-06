@@ -9,13 +9,33 @@ let
 
   jobserver = pkgs.callPackage ./jobserver { };
 
-  qtbase = pkgs.kdePackages.qtbase;
+  inherit (pkgs.kdePackages)
+    qtbase
+    qtdeclarative
+    qqc2-desktop-style
+    sonnet
+    ;
+
+  kirigami = pkgs.kdePackages.kirigami.unwrapped;
+
+  qtBuild = pkgs.qt6.env "agent-crabs-qt-${qtbase.version}" [ qtdeclarative ];
 
   qtPluginPath = lib.concatMapStringsSep ":" (package: "${package}/${qtbase.qtPluginPrefix}") [
     qtbase
+    qtdeclarative
     pkgs.kdePackages.qtwayland
+    pkgs.kdePackages.qtsvg
     pkgs.kdePackages.breeze
     pkgs.kdePackages.plasma-integration
+    kirigami
+    qqc2-desktop-style
+  ];
+
+  qmlImportPath = lib.concatMapStringsSep ":" (package: "${package}/${qtbase.qtQmlPrefix}") [
+    qtdeclarative
+    kirigami
+    qqc2-desktop-style
+    sonnet
   ];
 
   craneLib = (crane.mkLib pkgs).overrideScope (
@@ -35,18 +55,21 @@ let
     nativeBuildInputs = [
       jobserver
       pkgs.pkg-config
-      qtbase
+      qtBuild
     ];
     buildInputs = [
-      pkgs.fontconfig
       qtbase
+      qtdeclarative
     ];
-    QMAKE = lib.getExe' qtbase "qmake";
+    preBuild = ''
+      export QMAKE=${lib.getExe' qtBuild "qmake"}
+    '';
     dontWrapQtApps = true;
   };
 
   commonArgs = dependencyArgs // {
     AGENT_CRABS_QT_PLUGIN_PATH = qtPluginPath;
+    AGENT_CRABS_QML_IMPORT_PATH = qmlImportPath;
   };
 
   cargoArtifacts = craneLib.buildDepsOnly (
@@ -166,6 +189,7 @@ let
     ];
     RUST_SRC_PATH = "${rustPackages.rustPlatform.rustLibSrc}";
     AGENT_CRABS_QT_PLUGIN_PATH = qtPluginPath;
+    AGENT_CRABS_QML_IMPORT_PATH = qmlImportPath;
     shellHook = ''
       export CARGO_TARGET_DIR="''${XDG_RUNTIME_DIR:-/tmp}/agent-crabs/target"
     '';

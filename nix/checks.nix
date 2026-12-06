@@ -170,7 +170,7 @@ let
 
     qt-linked = runCheck "qt-linked" [ pkgs.binutils ] ''
       readelf --dynamic ${project.package}/bin/agent-crabs >dynamic
-      for library in libQt6Core.so.6 libQt6Gui.so.6 libQt6Widgets.so.6; do
+      for library in libQt6Core.so.6 libQt6Gui.so.6 libQt6Qml.so.6; do
         if ! grep -q -F "Shared library: [$library]" dynamic; then
           echo "The binary does not link $library."
           exit 1

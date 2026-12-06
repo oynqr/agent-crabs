@@ -49,19 +49,19 @@
           ];
           chain = "syn 3: criterion (dev) -> serde -> serde_derive; syn 2: ed25519-dalek -> curve25519-dalek -> curve25519-dalek-derive and criterion (dev) -> ciborium -> half -> zerocopy -> zerocopy-derive";
         };
-        hashbrown = {
+        codespan-reporting = {
           versions = [
-            "0.14"
-            "0.17"
-          ];
-          chain = "hashbrown 0.14: slint -> slint-macros -> i-slint-compiler -> rowan 0.17; hashbrown 0.17: slint -> i-slint-common -> fontique 0.12";
-        };
-        itertools = {
-          versions = [
+            "0.11"
             "0.13"
-            "0.15"
           ];
-          chain = "itertools 0.13: criterion 0.8 (dev) and criterion-plot; itertools 0.15: slint -> slint-macros -> i-slint-compiler";
+          chain = "build time only: codespan-reporting 0.11: qtbridge -> cxx-qt-lib -> cxx-qt -> cxx-qt-build; codespan-reporting 0.13: qtbridge -> cxx-qt-lib -> cxx-qt -> cxx -> cxx-build and cxx-qt-build -> cxx-gen";
+        };
+        unicode-width = {
+          versions = [
+            "0.1"
+            "0.2"
+          ];
+          chain = "build time only: unicode-width 0.1: codespan-reporting 0.11; unicode-width 0.2: codespan-reporting 0.13";
         };
       };
 
