@@ -32,6 +32,8 @@ pub struct SoftAuthenticator {
     outgoing: VecDeque<Packet>,
     waiting: bool,
     pub cancel_count: usize,
+    pub late_cancel_reply: bool,
+    late_reply: bool,
 }
 
 impl Default for SoftAuthenticator {
@@ -53,6 +55,8 @@ impl SoftAuthenticator {
             outgoing: VecDeque::new(),
             waiting: false,
             cancel_count: 0,
+            late_cancel_reply: false,
+            late_reply: false,
         }
     }
 
@@ -82,12 +86,22 @@ impl SoftAuthenticator {
         if self.behaviour == Behaviour::Silent {
             return;
         }
+        if channel == SOFT_CHANNEL && message.command != Command::Cancel && self.late_reply {
+            self.late_reply = false;
+            self.reply_status(STATUS_KEEPALIVE_CANCEL, None);
+        }
         match (channel, message.command) {
             (BROADCAST_CHANNEL, Command::Init) => {
                 let mut payload = message.payload.clone();
                 payload.extend_from_slice(&SOFT_CHANNEL.to_be_bytes());
                 payload.extend_from_slice(&[PROTOCOL_VERSION, 1, 0, 0, CAPABILITIES]);
                 self.reply(BROADCAST_CHANNEL, Command::Init, &payload);
+            }
+            (SOFT_CHANNEL, Command::Init) => {
+                let mut payload = message.payload.clone();
+                payload.extend_from_slice(&SOFT_CHANNEL.to_be_bytes());
+                payload.extend_from_slice(&[PROTOCOL_VERSION, 1, 0, 0, CAPABILITIES]);
+                self.reply(SOFT_CHANNEL, Command::Init, &payload);
             }
             (SOFT_CHANNEL, Command::Ping) => {
                 let payload = message.payload.clone();
@@ -97,7 +111,11 @@ impl SoftAuthenticator {
                 self.cancel_count += 1;
                 if self.waiting {
                     self.waiting = false;
-                    self.reply_status(STATUS_KEEPALIVE_CANCEL, None);
+                    if self.late_cancel_reply {
+                        self.late_reply = true;
+                    } else {
+                        self.reply_status(STATUS_KEEPALIVE_CANCEL, None);
+                    }
                 }
             }
             (SOFT_CHANNEL, Command::Cbor) => match self.behaviour {

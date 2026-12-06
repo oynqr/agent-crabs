@@ -13,7 +13,7 @@ use super::salt::SaltCell;
 use super::server::Forget;
 use super::server::{SignRequest, Signer};
 use super::session::Session;
-use super::signer::{FidoSigner, SignerConfig};
+use super::signer::{FidoSigner, SignError, SignerConfig};
 use super::ticket::TicketRequest;
 use super::ticket::{Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose, Tickets};
 use crate::agent::SignPurpose;
@@ -1268,6 +1268,21 @@ impl DeviceSource for TouchedSecondSource {
     }
 }
 
+struct UntouchedSource(Vec<SharedSoft>);
+
+impl DeviceSource for UntouchedSource {
+    fn open(&self, deadline: Instant) -> Vec<Candidate> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                let transport: AnyTransport = Box::new(UntouchedGate(device.clone()));
+                open_candidate(format!("untouched {index}"), transport, deadline).ok()
+            })
+            .collect()
+    }
+}
+
 fn with_given_pin(given: &[u8]) -> SharedSoft {
     let device = soft(Config::default());
     {
@@ -1337,6 +1352,79 @@ fn keygen_asks_the_pin_of_the_touched_security_key_first() {
         .unwrap();
     assert!(first_pin > 0);
     assert!(untouched.0.lock().unwrap().cancel_count > 0);
+}
+
+#[test]
+fn keygen_stops_when_the_choice_of_the_security_key_is_cancelled() {
+    let setup = setup_with(Arc::new(UntouchedSource(vec![
+        with_given_pin(FIRST_PIN),
+        with_given_pin(SECOND_PIN),
+    ])));
+    let broker = connect(
+        &setup.registry,
+        Box::new(|received: &Received| match &received.message {
+            DaemonMessage::Prompt(prompt) if prompt.kind == PromptKind::Select => {
+                vec![BrokerMessage::Answer {
+                    id: prompt.id,
+                    answer: Answer::Cancelled,
+                }]
+            }
+            _ => Vec::new(),
+        }),
+    );
+    let error = setup
+        .signer
+        .create(&create_request(true), CompositeSeed::generate().unwrap())
+        .unwrap_err();
+    assert!(error.contains(&SignError::Declined.to_string()), "{error}");
+    assert_eq!(prompt_kinds(&broker)[0], "Select");
+    assert!(
+        !prompt_kinds(&broker)
+            .iter()
+            .any(|kind| kind.starts_with("Pin"))
+    );
+}
+
+#[test]
+fn keygen_asks_to_choose_before_each_pin_while_two_security_keys_remain() {
+    let setup = setup(vec![
+        with_given_pin(FIRST_PIN),
+        with_given_pin(FIRST_PIN),
+        with_given_pin(FIRST_PIN),
+    ]);
+    let broker = connect(
+        &setup.registry,
+        Box::new(|received: &Received| match &received.message {
+            DaemonMessage::Prompt(prompt) if matches!(prompt.kind, PromptKind::Pin { .. }) => {
+                vec![BrokerMessage::Answer {
+                    id: prompt.id,
+                    answer: Answer::Pin(FIRST_PIN.to_vec().into()),
+                }]
+            }
+            _ => Vec::new(),
+        }),
+    );
+    let created = setup
+        .signer
+        .create(&create_request(true), CompositeSeed::generate().unwrap())
+        .unwrap();
+    assert_eq!(created.file.wraps().len(), 3);
+    let kinds = prompt_kinds(&broker);
+    assert_eq!(kinds.iter().filter(|kind| *kind == "Select").count(), 2);
+    let selects: Vec<usize> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| *kind == "Select")
+        .map(|(index, _)| index)
+        .collect();
+    let pins: Vec<usize> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| kind.starts_with("Pin"))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(selects[0] < pins[0], "{kinds:?}");
+    assert!(pins[0] < selects[1] && selects[1] < pins[1], "{kinds:?}");
 }
 
 #[test]

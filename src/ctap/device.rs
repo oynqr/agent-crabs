@@ -167,6 +167,14 @@ pub struct Device<T> {
     transport: T,
     channel: u32,
     version: DeviceVersion,
+    cancelled: bool,
+}
+
+fn random_nonce() -> Result<[u8; NONCE_LENGTH], CtapError> {
+    let mut nonce = [0; NONCE_LENGTH];
+    getrandom::fill(&mut nonce)
+        .map_err(|error| CtapError::Io(io::Error::other(error.to_string())))?;
+    Ok(nonce)
 }
 
 fn receive_message<T: Transport>(
@@ -205,9 +213,7 @@ fn hid_error(message: &hid::Message) -> CtapError {
 
 impl<T: Transport> Device<T> {
     pub fn open(mut transport: T, deadline: Instant) -> Result<Self, CtapError> {
-        let mut nonce = [0; NONCE_LENGTH];
-        getrandom::fill(&mut nonce)
-            .map_err(|error| CtapError::Io(io::Error::other(error.to_string())))?;
+        let nonce = random_nonce()?;
         send_message(&mut transport, BROADCAST_CHANNEL, Command::Init, &nonce)?;
         loop {
             let message = receive_message(&mut transport, BROADCAST_CHANNEL, deadline)?
@@ -239,6 +245,7 @@ impl<T: Transport> Device<T> {
                 transport,
                 channel,
                 version,
+                cancelled: false,
             });
         }
     }
@@ -255,7 +262,23 @@ impl<T: Transport> Device<T> {
         send_message(&mut self.transport, self.channel, Command::Cancel, &[])
     }
 
+    fn synchronize(&mut self, deadline: Instant) -> Result<(), CtapError> {
+        let nonce = random_nonce()?;
+        send_message(&mut self.transport, self.channel, Command::Init, &nonce)?;
+        loop {
+            let message = receive_message(&mut self.transport, self.channel, deadline)?
+                .ok_or(CtapError::Timeout)?;
+            if message.command == Command::Init
+                && message.payload.get(..NONCE_LENGTH) == Some(&nonce)
+            {
+                self.cancelled = false;
+                return Ok(());
+            }
+        }
+    }
+
     fn finish_after_cancel(&mut self, result: CtapError) -> CtapError {
+        self.cancelled = true;
         let grace = Instant::now() + CANCEL_GRACE;
         while let Ok(Some(message)) = receive_message(&mut self.transport, self.channel, grace) {
             if message.command != Command::Keepalive {
@@ -272,6 +295,9 @@ impl<T: Transport> Device<T> {
         deadline: Instant,
         observer: &mut dyn Observer,
     ) -> Result<Option<Value>, CtapError> {
+        if self.cancelled {
+            self.synchronize(deadline)?;
+        }
         let mut request = vec![command];
         if let Some(parameters) = parameters {
             cbor::encode_into(parameters, &mut request);

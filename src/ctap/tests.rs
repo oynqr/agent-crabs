@@ -72,6 +72,23 @@ fn a_cancelled_request_sends_cancel() {
 }
 
 #[test]
+fn a_late_cancel_reply_does_not_answer_the_next_request() {
+    let mut device = open(Behaviour::WaitForTouch);
+    device.transport_mut().late_cancel_reply = true;
+    let mut recorder = Recorder {
+        cancel_after: Some(1),
+        ..Recorder::default()
+    };
+    let error = device
+        .cbor(info::COMMAND_GET_INFO, None, deadline(), &mut recorder)
+        .unwrap_err();
+    assert!(matches!(error, CtapError::Cancelled), "{error:?}");
+    device.transport_mut().behaviour = Behaviour::Answer;
+    let info = get_info(&mut device, deadline()).unwrap();
+    assert_eq!(info.aaguid, SOFT_AAGUID);
+}
+
+#[test]
 fn a_request_without_touch_times_out_and_cancels() {
     let mut device = open(Behaviour::WaitForTouch);
     let started = Instant::now();
