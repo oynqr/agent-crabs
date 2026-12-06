@@ -72,6 +72,12 @@ pub fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CompositePublicKey(Arc<[u8; PUBLIC_KEY_LENGTH]>);
 
+impl AsRef<[u8]> for CompositePublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0[..]
+    }
+}
+
 impl CompositePublicKey {
     pub fn from_bytes(bytes: &[u8; PUBLIC_KEY_LENGTH]) -> Self {
         Self(Arc::new(*bytes))

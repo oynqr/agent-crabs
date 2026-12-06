@@ -115,6 +115,10 @@ impl<'a> Reader<'a> {
         self.string()?.try_into().map_err(|_| WRONG_LENGTH)
     }
 
+    pub fn sized_string<T: for<'b> TryFrom<&'b [u8]>>(&mut self) -> Result<T> {
+        T::try_from(self.string()?).map_err(|_| WRONG_LENGTH)
+    }
+
     pub fn finish(self) -> Result<()> {
         if self.data.is_empty() {
             Ok(())
@@ -258,6 +262,21 @@ mod tests {
         assert_eq!(
             format!("{:?}", Reader::new(&with_nul)),
             "Reader { remaining: 7 }"
+        );
+    }
+
+    #[test]
+    fn sized_string_checks_the_length() {
+        let mut data = Vec::new();
+        data.put_string(&[1, 2, 3]);
+        assert_eq!(Reader::new(&data).sized_string::<[u8; 3]>(), Ok([1, 2, 3]));
+        assert_eq!(
+            Reader::new(&data).sized_string::<[u8; 4]>(),
+            Err(WRONG_LENGTH)
+        );
+        assert_eq!(
+            Reader::new(&data[..data.len() - 1]).sized_string::<[u8; 3]>(),
+            Err(TRUNCATED)
         );
     }
 

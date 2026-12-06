@@ -66,6 +66,12 @@ fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Mldsa87P384PublicKey(Arc<[u8; PUBLIC_KEY_LENGTH]>);
 
+impl AsRef<[u8]> for Mldsa87P384PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0[..]
+    }
+}
+
 impl Mldsa87P384PublicKey {
     pub fn from_bytes(bytes: &[u8; PUBLIC_KEY_LENGTH]) -> Result<Self, CompositeError> {
         let key = Self(Arc::new(*bytes));

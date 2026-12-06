@@ -8,6 +8,9 @@ use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::armor;
+use crate::composite::mldsa87_p384::{
+    self, Mldsa87P384PublicKey, Mldsa87P384Secret, Mldsa87P384SigningKey,
+};
 use crate::composite::{self, CompositePublicKey, CompositeSeed, CompositeSigningKey};
 use crate::key::PublicKey;
 use crate::wire::{FormatError, Reader, Writer};
@@ -31,6 +34,9 @@ const TAG_LENGTH: usize = 16;
 const DEK_LENGTH: usize = 32;
 const WRAPPED_DEK_LENGTH: usize = DEK_LENGTH + TAG_LENGTH;
 const PAYLOAD_LENGTH: usize = composite::SEED_LENGTH + TAG_LENGTH;
+const MLDSA87_P384_PAYLOAD_LENGTH: usize = mldsa87_p384::SECRET_LENGTH + TAG_LENGTH;
+const UNSUPPORTED_ALGORITHM: FormatError =
+    FormatError("the key is not an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 key");
 
 pub const MAXIMUM_WRAPS: usize = 16;
 pub const MAXIMUM_COMMENT_LENGTH: usize = 1024;
@@ -377,9 +383,9 @@ pub struct PendingWrap {
 }
 
 impl Wrap {
-    fn associated_data(
+    fn associated_data<P: AsRef<[u8]> + ?Sized>(
         file_id: &[u8; FILE_ID_LENGTH],
-        public_key: &CompositePublicKey,
+        public_key: &P,
         credential: &Credential,
         salt_nonce: &[u8; SALT_NONCE_LENGTH],
         nonce: &[u8; NONCE_LENGTH],
@@ -387,7 +393,7 @@ impl Wrap {
         let mut data = Vec::new();
         data.put_bytes(WRAP_CONTEXT);
         data.put_bytes(file_id);
-        data.put_bytes(public_key.as_bytes());
+        data.put_bytes(public_key.as_ref());
         data.put_str(&credential.rp_id);
         data.put_string(&credential.credential_id);
         data.put_string(salt_nonce);
@@ -453,20 +459,179 @@ fn kek(
     XChaCha20Poly1305::new_from_slice(&kek[..]).expect("the KEK has the key length")
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+pub trait CompositeAlgorithm: sealed::Sealed {
+    const ALGORITHM: &'static str;
+    const COMPOSITE_SECRET_LENGTH: usize;
+    const WRONG_ALGORITHM: FormatError;
+    type PublicKey: Clone + PartialEq + Eq + fmt::Debug + AsRef<[u8]>;
+    type Secret;
+    type SecretBytes: AsRef<[u8]>;
+    type SigningKey;
+    type Payload: Copy
+        + PartialEq
+        + Eq
+        + fmt::Debug
+        + AsRef<[u8]>
+        + AsMut<[u8]>
+        + for<'a> TryFrom<&'a [u8]>;
+
+    fn empty_payload() -> Self::Payload;
+    fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey;
+    fn from_ssh_public_key(public_key: PublicKey) -> Option<Self::PublicKey>;
+    fn secret_from_bytes(bytes: &[u8]) -> Result<Self::Secret, KeyFileError>;
+    fn signing_key(secret: &Self::Secret) -> Self::SigningKey;
+    fn signing_public_key(signing_key: &Self::SigningKey) -> Self::PublicKey;
+}
+
+pub trait AlgorithmSecret: sealed::Sealed {
+    type Algorithm: CompositeAlgorithm<Secret = Self>;
+
+    fn secret_bytes(&self) -> &[u8];
+    fn secret_public_key(&self) -> <Self::Algorithm as CompositeAlgorithm>::PublicKey;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mldsa44Ed25519Algorithm;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mldsa87P384Algorithm;
+
+impl sealed::Sealed for Mldsa44Ed25519Algorithm {}
+impl sealed::Sealed for Mldsa87P384Algorithm {}
+impl sealed::Sealed for CompositeSeed {}
+impl sealed::Sealed for Mldsa87P384Secret {}
+
+impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
+    const ALGORITHM: &'static str = composite::ALGORITHM;
+    const COMPOSITE_SECRET_LENGTH: usize = composite::SEED_LENGTH;
+    const WRONG_ALGORITHM: FormatError = FormatError("the key is not an ssh-mldsa44-ed25519 key");
+    type PublicKey = CompositePublicKey;
+    type Secret = CompositeSeed;
+    type SecretBytes = [u8; composite::SEED_LENGTH];
+    type SigningKey = CompositeSigningKey;
+    type Payload = [u8; PAYLOAD_LENGTH];
+
+    fn empty_payload() -> Self::Payload {
+        [0; PAYLOAD_LENGTH]
+    }
+
+    fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey {
+        PublicKey::MlDsa44Ed25519(public_key.clone())
+    }
+
+    fn from_ssh_public_key(public_key: PublicKey) -> Option<Self::PublicKey> {
+        match public_key {
+            PublicKey::MlDsa44Ed25519(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    fn secret_from_bytes(bytes: &[u8]) -> Result<Self::Secret, KeyFileError> {
+        bytes
+            .try_into()
+            .map(CompositeSeed::from_bytes)
+            .map_err(|_| KeyFileError::DecryptionFailed)
+    }
+
+    fn signing_key(secret: &Self::Secret) -> Self::SigningKey {
+        secret.signing_key()
+    }
+
+    fn signing_public_key(signing_key: &Self::SigningKey) -> Self::PublicKey {
+        signing_key.public_key()
+    }
+}
+
+impl AlgorithmSecret for CompositeSeed {
+    type Algorithm = Mldsa44Ed25519Algorithm;
+
+    fn secret_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+
+    fn secret_public_key(&self) -> CompositePublicKey {
+        self.public_key()
+    }
+}
+
+impl CompositeAlgorithm for Mldsa87P384Algorithm {
+    const ALGORITHM: &'static str = mldsa87_p384::ALGORITHM;
+    const COMPOSITE_SECRET_LENGTH: usize = mldsa87_p384::SECRET_LENGTH;
+    const WRONG_ALGORITHM: FormatError = FormatError("the key is not an ssh-mldsa87-p384 key");
+    type PublicKey = Mldsa87P384PublicKey;
+    type Secret = Mldsa87P384Secret;
+    type SecretBytes = [u8; mldsa87_p384::SECRET_LENGTH];
+    type SigningKey = Mldsa87P384SigningKey;
+    type Payload = [u8; MLDSA87_P384_PAYLOAD_LENGTH];
+
+    fn empty_payload() -> Self::Payload {
+        [0; MLDSA87_P384_PAYLOAD_LENGTH]
+    }
+
+    fn ssh_public_key(public_key: &Self::PublicKey) -> PublicKey {
+        PublicKey::MlDsa87P384(public_key.clone())
+    }
+
+    fn from_ssh_public_key(public_key: PublicKey) -> Option<Self::PublicKey> {
+        match public_key {
+            PublicKey::MlDsa87P384(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    fn secret_from_bytes(bytes: &[u8]) -> Result<Self::Secret, KeyFileError> {
+        let bytes = bytes
+            .try_into()
+            .map_err(|_| KeyFileError::DecryptionFailed)?;
+        Mldsa87P384Secret::from_bytes(bytes).map_err(|_| KeyFileError::DecryptionFailed)
+    }
+
+    fn signing_key(secret: &Self::Secret) -> Self::SigningKey {
+        secret.signing_key()
+    }
+
+    fn signing_public_key(signing_key: &Self::SigningKey) -> Self::PublicKey {
+        signing_key.public_key()
+    }
+}
+
+impl AlgorithmSecret for Mldsa87P384Secret {
+    type Algorithm = Mldsa87P384Algorithm;
+
+    fn secret_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+
+    fn secret_public_key(&self) -> Mldsa87P384PublicKey {
+        self.public_key()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyFile {
-    public_key: CompositePublicKey,
+pub struct KeyFileOf<K: CompositeAlgorithm> {
+    public_key: K::PublicKey,
     comment: Box<str>,
     file_id: [u8; FILE_ID_LENGTH],
     salt_secret_id: [u8; SALT_SECRET_ID_LENGTH],
     wraps: Vec<Wrap>,
     payload_nonce: [u8; NONCE_LENGTH],
-    payload: [u8; PAYLOAD_LENGTH],
+    payload: K::Payload,
 }
 
-impl KeyFile {
-    pub const fn public_key(&self) -> &CompositePublicKey {
+pub type KeyFile = KeyFileOf<Mldsa44Ed25519Algorithm>;
+pub type Mldsa87P384KeyFile = KeyFileOf<Mldsa87P384Algorithm>;
+
+impl<K: CompositeAlgorithm> KeyFileOf<K> {
+    pub const fn public_key(&self) -> &K::PublicKey {
         &self.public_key
+    }
+
+    pub fn ssh_public_key(&self) -> PublicKey {
+        K::ssh_public_key(&self.public_key)
     }
 
     pub fn comment(&self) -> &str {
@@ -486,7 +651,7 @@ impl KeyFile {
         data.put_bytes(PAYLOAD_CONTEXT);
         data.put_bytes(&self.file_id);
         data.put_bytes(&self.salt_secret_id);
-        data.put_bytes(self.public_key.as_bytes());
+        data.put_bytes(self.public_key.as_ref());
         data.put_str(&self.comment);
         data
     }
@@ -540,44 +705,37 @@ impl KeyFile {
         Ok(dek)
     }
 
-    fn open_payload(
-        &self,
-        dek: &Dek,
-    ) -> Result<Zeroizing<[u8; composite::SEED_LENGTH]>, KeyFileError> {
+    fn open_payload(&self, dek: &Dek) -> Result<Zeroizing<Vec<u8>>, KeyFileError> {
         if dek.file_id != self.file_id {
             return Err(KeyFileError::OtherFile);
         }
-        let (ciphertext, tag) = self.payload.split_at(composite::SEED_LENGTH);
-        let mut seed = Zeroizing::new([0; composite::SEED_LENGTH]);
-        seed.copy_from_slice(ciphertext);
+        let (ciphertext, tag) = self.payload.as_ref().split_at(K::COMPOSITE_SECRET_LENGTH);
+        let mut secret = Zeroizing::new(ciphertext.to_vec());
         dek.cipher()
             .decrypt_inout_detached(
                 &XNonce::from(self.payload_nonce),
                 &self.payload_associated_data(),
-                (&mut seed[..]).into(),
+                (&mut secret[..]).into(),
                 &Tag::try_from(tag).expect("the payload has a tag"),
             )
             .map_err(|_| KeyFileError::DecryptionFailed)?;
-        Ok(seed)
+        Ok(secret)
     }
 
-    fn checked_signing_key(
-        &self,
-        seed: &CompositeSeed,
-    ) -> Result<CompositeSigningKey, KeyFileError> {
-        let signing_key = seed.signing_key();
-        if signing_key.public_key() == self.public_key {
+    fn checked_signing_key(&self, secret: &K::Secret) -> Result<K::SigningKey, KeyFileError> {
+        let signing_key = K::signing_key(secret);
+        if K::signing_public_key(&signing_key) == self.public_key {
             Ok(signing_key)
         } else {
             Err(KeyFileError::DecryptionFailed)
         }
     }
 
-    pub fn decrypt_seed(&self, dek: &Dek) -> Result<CompositeSeed, KeyFileError> {
+    pub fn decrypt_seed(&self, dek: &Dek) -> Result<K::Secret, KeyFileError> {
         let opened = self.open_payload(dek)?;
-        let seed = CompositeSeed::from_bytes(&opened);
-        self.checked_signing_key(&seed)?;
-        Ok(seed)
+        let secret = K::secret_from_bytes(&opened)?;
+        self.checked_signing_key(&secret)?;
+        Ok(secret)
     }
 
     pub fn check_wrap(&self, index: usize, output: &HmacSecretOutput) -> Result<(), KeyFileError> {
@@ -589,7 +747,7 @@ impl KeyFile {
         &self,
         index: usize,
         output: &HmacSecretOutput,
-    ) -> Result<CompositeSeed, KeyFileError> {
+    ) -> Result<K::Secret, KeyFileError> {
         self.decrypt_seed(&self.unwrap_dek(index, output)?)
     }
 
@@ -597,27 +755,27 @@ impl KeyFile {
         &self,
         index: usize,
         output: &HmacSecretOutput,
-    ) -> Result<CompositeSigningKey, KeyFileError> {
+    ) -> Result<K::SigningKey, KeyFileError> {
         let opened = self.open_payload(&self.unwrap_dek(index, output)?)?;
-        self.checked_signing_key(&CompositeSeed::from_bytes(&opened))
+        self.checked_signing_key(&K::secret_from_bytes(&opened)?)
     }
 
     pub fn decrypt_seed_and_key(
         &self,
         index: usize,
         output: &HmacSecretOutput,
-    ) -> Result<(CompositeSeed, CompositeSigningKey), KeyFileError> {
+    ) -> Result<(K::Secret, K::SigningKey), KeyFileError> {
         let opened = self.open_payload(&self.unwrap_dek(index, output)?)?;
-        let seed = CompositeSeed::from_bytes(&opened);
-        let signing_key = self.checked_signing_key(&seed)?;
-        Ok((seed, signing_key))
+        let secret = K::secret_from_bytes(&opened)?;
+        let signing_key = self.checked_signing_key(&secret)?;
+        Ok((secret, signing_key))
     }
 
     pub fn signing_key_from_seed(
         &self,
-        seed: &[u8; composite::SEED_LENGTH],
-    ) -> Result<CompositeSigningKey, KeyFileError> {
-        self.checked_signing_key(&CompositeSeed::from_bytes(seed))
+        secret: &K::SecretBytes,
+    ) -> Result<K::SigningKey, KeyFileError> {
+        self.checked_signing_key(&K::secret_from_bytes(secret.as_ref())?)
     }
 
     pub fn add_wrap(
@@ -685,7 +843,7 @@ impl KeyFile {
     pub fn encode(&self) -> Vec<u8> {
         let mut body = Vec::new();
         body.put_str(MAGIC);
-        body.put_string(&PublicKey::MlDsa44Ed25519(self.public_key.clone()).to_blob());
+        body.put_string(&self.ssh_public_key().to_blob());
         body.put_str(&self.comment);
         body.put_string(&self.file_id);
         body.put_string(&self.salt_secret_id);
@@ -694,7 +852,7 @@ impl KeyFile {
             wrap.write(&mut body);
         }
         body.put_string(&self.payload_nonce);
-        body.put_string(&self.payload);
+        body.put_string(self.payload.as_ref());
         body
     }
 
@@ -707,8 +865,9 @@ impl KeyFile {
         if reader.str()? != MAGIC {
             return Err(FormatError("the file is not an agent-crabs key").into());
         }
-        let PublicKey::MlDsa44Ed25519(public_key) = PublicKey::from_blob(reader.string()?)? else {
-            return Err(FormatError("the key is not an ssh-mldsa44-ed25519 key").into());
+        let Some(public_key) = K::from_ssh_public_key(PublicKey::from_blob(reader.string()?)?)
+        else {
+            return Err(K::WRONG_ALGORITHM.into());
         };
         let comment = reader.str()?;
         check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")?;
@@ -733,7 +892,7 @@ impl KeyFile {
             wraps.push(wrap);
         }
         let payload_nonce = *reader.fixed_string()?;
-        let payload = *reader.fixed_string()?;
+        let payload = reader.sized_string()?;
         reader.finish()?;
         Ok(Self {
             public_key,
@@ -748,6 +907,87 @@ impl KeyFile {
 
     pub fn from_armored(text: &str) -> Result<Self, KeyFileError> {
         Self::decode(&armor::decode(text, ARMOR_LABEL)?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnyKeyFile {
+    MlDsa44Ed25519(KeyFile),
+    MlDsa87P384(Mldsa87P384KeyFile),
+}
+
+impl AnyKeyFile {
+    fn algorithm(body: &[u8]) -> Option<&str> {
+        let mut reader = Reader::new(body);
+        reader.str().ok()?;
+        Reader::new(reader.string().ok()?).str().ok()
+    }
+
+    pub fn decode(body: &[u8]) -> Result<Self, KeyFileError> {
+        match Self::algorithm(body) {
+            Some(Mldsa87P384Algorithm::ALGORITHM) => {
+                Mldsa87P384KeyFile::decode(body).map(Self::MlDsa87P384)
+            }
+            Some(Mldsa44Ed25519Algorithm::ALGORITHM) | None => {
+                KeyFile::decode(body).map(Self::MlDsa44Ed25519)
+            }
+            Some(_) => Err(UNSUPPORTED_ALGORITHM.into()),
+        }
+    }
+
+    pub fn from_armored(text: &str) -> Result<Self, KeyFileError> {
+        Self::decode(&armor::decode(text, ARMOR_LABEL)?)
+    }
+
+    pub fn ssh_public_key(&self) -> PublicKey {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.ssh_public_key(),
+            Self::MlDsa87P384(file) => file.ssh_public_key(),
+        }
+    }
+
+    pub fn comment(&self) -> &str {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.comment(),
+            Self::MlDsa87P384(file) => file.comment(),
+        }
+    }
+
+    pub fn wraps(&self) -> &[Wrap] {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.wraps(),
+            Self::MlDsa87P384(file) => file.wraps(),
+        }
+    }
+
+    pub fn salt_secret_id(&self) -> &[u8; SALT_SECRET_ID_LENGTH] {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.salt_secret_id(),
+            Self::MlDsa87P384(file) => file.salt_secret_id(),
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::MlDsa44Ed25519(file) => file.encode(),
+            Self::MlDsa87P384(file) => file.encode(),
+        }
+    }
+
+    pub fn to_armored(&self) -> String {
+        armor::encode(&self.encode(), ARMOR_LABEL)
+    }
+}
+
+impl From<KeyFile> for AnyKeyFile {
+    fn from(file: KeyFile) -> Self {
+        Self::MlDsa44Ed25519(file)
+    }
+}
+
+impl From<Mldsa87P384KeyFile> for AnyKeyFile {
+    fn from(file: Mldsa87P384KeyFile) -> Self {
+        Self::MlDsa87P384(file)
     }
 }
 
@@ -786,12 +1026,12 @@ impl NewKeyFile {
         prepare_wrap(salt_secret, &self.file_id)
     }
 
-    pub fn finish(
+    pub fn finish<S: AlgorithmSecret>(
         self,
-        seed: &CompositeSeed,
+        secret: &S,
         comment: &str,
         wraps: Vec<(Credential, PendingWrap, HmacSecretOutput)>,
-    ) -> Result<KeyFile, KeyFileError> {
+    ) -> Result<KeyFileOf<S::Algorithm>, KeyFileError> {
         check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")?;
         if wraps.is_empty() {
             return Err(KeyFileError::NoSecurityKeys);
@@ -799,18 +1039,21 @@ impl NewKeyFile {
         if wraps.len() > MAXIMUM_WRAPS {
             return Err(KeyFileError::TooManyWraps);
         }
-        let mut file = KeyFile {
-            public_key: seed.public_key(),
+        let mut file = KeyFileOf::<S::Algorithm> {
+            public_key: secret.secret_public_key(),
             comment: comment.into(),
             file_id: self.file_id,
             salt_secret_id: self.salt_secret_id,
             wraps: Vec::with_capacity(wraps.len()),
             payload_nonce: random()?,
-            payload: [0; PAYLOAD_LENGTH],
+            payload: S::Algorithm::empty_payload(),
         };
         let associated_data = file.payload_associated_data();
-        let (ciphertext, tag) = file.payload.split_at_mut(composite::SEED_LENGTH);
-        ciphertext.copy_from_slice(seed.as_bytes());
+        let (ciphertext, tag) = file
+            .payload
+            .as_mut()
+            .split_at_mut(<S::Algorithm as CompositeAlgorithm>::COMPOSITE_SECRET_LENGTH);
+        ciphertext.copy_from_slice(secret.secret_bytes());
         let computed_tag = self
             .dek
             .cipher()
@@ -819,7 +1062,7 @@ impl NewKeyFile {
                 &associated_data,
                 ciphertext.into(),
             )
-            .expect("XChaCha20-Poly1305 encrypts a seed");
+            .expect("XChaCha20-Poly1305 encrypts a secret");
         tag.copy_from_slice(&computed_tag);
         for (credential, pending, output) in wraps {
             file.add_wrap(&self.dek, credential, pending, &output)?;
@@ -919,6 +1162,148 @@ mod tests {
         let salt = file.salt(salt_secret, 0).unwrap();
         let output = device.0.hmac_secret(&device.1, &salt).unwrap();
         (file.unwrap_dek(0, &output).unwrap(), output)
+    }
+
+    fn make_mldsa87_p384_file(
+        salt_secret: &SaltSecret,
+        devices: &mut [(SoftDevice, Credential)],
+    ) -> (Mldsa87P384Secret, Mldsa87P384KeyFile) {
+        let secret = Mldsa87P384Secret::generate().unwrap();
+        let new = NewKeyFile::new(salt_secret).unwrap();
+        let mut wraps = Vec::new();
+        for (device, credential) in devices.iter_mut() {
+            let pending = new.prepare_wrap(salt_secret).unwrap();
+            let output = device.hmac_secret(credential, &pending.salt).unwrap();
+            wraps.push((credential.clone(), pending, output));
+        }
+        let file = new.finish(&secret, "user@host", wraps).unwrap();
+        (secret, file)
+    }
+
+    #[test]
+    fn mldsa87_p384_files_decrypt_and_sign() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let mut devices = two_devices();
+        let (secret, file) = make_mldsa87_p384_file(&salt_secret, &mut devices);
+        assert_eq!(file.payload.len(), mldsa87_p384::SECRET_LENGTH + TAG_LENGTH);
+        assert_eq!(
+            file.ssh_public_key(),
+            PublicKey::MlDsa87P384(secret.public_key())
+        );
+        let decoded = Mldsa87P384KeyFile::decode(&file.encode()).unwrap();
+        assert_eq!(decoded, file);
+        for (index, device) in devices.iter_mut().enumerate() {
+            let salt = file.salt(&salt_secret, index).unwrap();
+            let output = device.0.hmac_secret(&device.1, &salt).unwrap();
+            let decrypted = decoded.decrypt(index, &output).unwrap();
+            assert_eq!(decrypted.as_bytes(), secret.as_bytes());
+            let (_, signing_key) = decoded.decrypt_seed_and_key(index, &output).unwrap();
+            let signature = signing_key.sign(b"message").unwrap();
+            secret.public_key().verify(b"message", &signature).unwrap();
+        }
+        let salt = file.salt(&salt_secret, 0).unwrap();
+        let first = devices[0].1.clone();
+        let wrong = devices[1].0.hmac_secret(&first, &salt).unwrap();
+        assert_eq!(
+            file.decrypt_signing_key(0, &wrong).err(),
+            Some(KeyFileError::DecryptionFailed)
+        );
+        let right = devices[0].0.hmac_secret(&first, &salt).unwrap();
+        file.check_wrap(0, &right).unwrap();
+    }
+
+    #[test]
+    fn mldsa87_p384_secrets_are_checked_against_the_public_key() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let (secret, file) = make_mldsa87_p384_file(&salt_secret, &mut two_devices());
+        file.signing_key_from_seed(secret.as_bytes()).unwrap();
+        let other = Mldsa87P384Secret::generate().unwrap();
+        assert_eq!(
+            file.signing_key_from_seed(other.as_bytes()).err(),
+            Some(KeyFileError::DecryptionFailed)
+        );
+        let mut invalid = *secret.as_bytes();
+        invalid[mldsa87_p384::MLDSA87_SEED_LENGTH..].fill(0);
+        assert_eq!(
+            file.signing_key_from_seed(&invalid).err(),
+            Some(KeyFileError::DecryptionFailed)
+        );
+    }
+
+    #[test]
+    fn each_kind_of_key_file_needs_its_own_algorithm() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let (_, mldsa44) = make_file(&salt_secret, &mut two_devices());
+        let (_, mldsa87) = make_mldsa87_p384_file(&salt_secret, &mut two_devices());
+        assert_eq!(
+            KeyFile::decode(&mldsa87.encode()).err(),
+            Some(KeyFileError::Format(
+                Mldsa44Ed25519Algorithm::WRONG_ALGORITHM
+            ))
+        );
+        assert_eq!(
+            Mldsa87P384KeyFile::decode(&mldsa44.encode()).err(),
+            Some(KeyFileError::Format(Mldsa87P384Algorithm::WRONG_ALGORITHM))
+        );
+        assert_eq!(
+            AnyKeyFile::from_armored(&mldsa44.to_armored()),
+            Ok(AnyKeyFile::MlDsa44Ed25519(mldsa44.clone()))
+        );
+        let any = AnyKeyFile::from_armored(&mldsa87.to_armored()).unwrap();
+        assert_eq!(any, AnyKeyFile::MlDsa87P384(mldsa87.clone()));
+        assert_eq!(any.ssh_public_key(), mldsa87.ssh_public_key());
+        assert_eq!(any.comment(), "user@host");
+        assert_eq!(any.wraps().len(), 2);
+        assert_eq!(any.salt_secret_id(), &salt_secret.id());
+        assert_eq!(any.to_armored(), mldsa87.to_armored());
+        assert_eq!(AnyKeyFile::from(mldsa87.clone()), any);
+        assert!(AnyKeyFile::decode(b"not a key file").is_err());
+        let mut other_algorithm = Vec::new();
+        other_algorithm.put_str(MAGIC);
+        other_algorithm.put_string(&PublicKey::Ed25519([1; 32]).to_blob());
+        assert_eq!(
+            AnyKeyFile::decode(&other_algorithm).err(),
+            Some(KeyFileError::Format(UNSUPPORTED_ALGORITHM))
+        );
+
+        let mut short_payload = mldsa87.encode();
+        let payload_length = mldsa87.payload.len();
+        let length_offset = short_payload.len() - payload_length - size_of::<u32>();
+        short_payload[length_offset..length_offset + size_of::<u32>()]
+            .copy_from_slice(&u32::try_from(payload_length - 1).unwrap().to_be_bytes());
+        short_payload.pop();
+        assert_eq!(
+            Mldsa87P384KeyFile::decode(&short_payload).err(),
+            Some(KeyFileError::Format(FormatError(
+                "a string has the wrong length"
+            )))
+        );
+    }
+
+    #[test]
+    fn mldsa87_p384_files_take_more_security_keys() {
+        let salt_secret = SaltSecret::generate().unwrap();
+        let mut devices = two_devices();
+        let (secret, mut file) = make_mldsa87_p384_file(&salt_secret, &mut devices[..1]);
+        let salt = file.salt(&salt_secret, 0).unwrap();
+        let (first_device, first) = &mut devices[0];
+        let output = first_device.hmac_secret(first, &salt).unwrap();
+        let dek = file.unwrap_dek(0, &output).unwrap();
+        let pending = file.prepare_wrap(&salt_secret).unwrap();
+        let (second_device, second_credential) = &mut devices[1];
+        let second = second_device
+            .hmac_secret(second_credential, &pending.salt)
+            .unwrap();
+        file.add_wrap(&dek, second_credential.clone(), pending, &second)
+            .unwrap();
+        assert_eq!(
+            file.decrypt(1, &second).unwrap().as_bytes(),
+            secret.as_bytes()
+        );
+        assert_eq!(
+            file.decrypt_seed(&dek).unwrap().as_bytes(),
+            secret.as_bytes()
+        );
     }
 
     #[test]

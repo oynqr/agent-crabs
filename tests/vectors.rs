@@ -8,6 +8,7 @@ use agent_crabs::composite::mldsa87_p384;
 use agent_crabs::composite::{CompositePublicKey, CompositeSeed};
 use agent_crabs::hostkey::HostKey;
 use agent_crabs::key::{PublicKey, signature_blob};
+use agent_crabs::keyfile::{AnyKeyFile, Mldsa87P384KeyFile};
 use agent_crabs::keyfile::{HmacSecretOutput, KeyFile, SaltSecret, WrapFlags};
 use agent_crabs::openssh_key::{self, PrivateKey};
 use agent_crabs::sshsig::Signature;
@@ -27,6 +28,7 @@ const SK_SIGNATURE: &str = include_str!("data/openssh/sshsig-ed25519_sk.sig");
 const COMPOSITE_SIGNATURE: &str = include_str!("data/openssh/sshsig-mldsa44-ed25519.sig");
 const KEY_FILE_VECTOR: &str = include_str!("data/keyfile/vector-1");
 const MLDSA87_KEY: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1");
+const MLDSA87_KEY_FILE_VECTOR: &str = include_str!("data/keyfile/vector-2");
 const MLDSA87_PUBLIC: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1.pub");
 const MLDSA87_CERTIFICATE: &str = include_str!("data/openssh/sshkey-mldsa87_p384_1-cert.pub");
 const MLDSA87_CERTIFICATE_FINGERPRINT: &str =
@@ -431,4 +433,45 @@ fn an_independently_written_key_file_decrypts() {
         file.decrypt(0, &HmacSecretOutput::from_bytes(&other_output))
             .is_err()
     );
+}
+
+#[test]
+fn an_independently_written_mldsa87_p384_key_file_decrypts() {
+    let file = Mldsa87P384KeyFile::from_armored(MLDSA87_KEY_FILE_VECTOR).unwrap();
+    assert_eq!(file.to_armored(), MLDSA87_KEY_FILE_VECTOR);
+    assert_eq!(file.comment(), "vector@agent-crabs");
+    assert_eq!(file.ssh_public_key(), public_key(MLDSA87_PUBLIC));
+    let wrap = &file.wraps()[0];
+    assert_eq!(&*wrap.credential.credential_id, b"vector credential");
+    assert_eq!(&*wrap.credential.label, "Vector Key");
+    let salt_secret =
+        SaltSecret::from_bytes(&std::array::from_fn(|index| u8::try_from(index).unwrap()));
+    assert_eq!(hex(file.salt_secret_id()), VECTOR_SALT_SECRET_ID);
+    let salt = file.salt(&salt_secret, 0).unwrap();
+    assert_eq!(hex(salt.as_bytes()), VECTOR_HMAC_SECRET_SALT);
+    let secret = file
+        .decrypt(0, &HmacSecretOutput::from_bytes(&VECTOR_DEVICE_OUTPUT))
+        .unwrap();
+    let PrivateKey::MlDsa87P384(expected) = openssh_key::parse(MLDSA87_KEY).unwrap().private_key
+    else {
+        panic!("the OpenSSH vector is an ML-DSA-87 and P-384 key");
+    };
+    assert_eq!(secret.as_bytes(), expected.as_bytes());
+    let mut other_output = VECTOR_DEVICE_OUTPUT;
+    other_output[0] ^= 1;
+    assert!(
+        file.decrypt(0, &HmacSecretOutput::from_bytes(&other_output))
+            .is_err()
+    );
+
+    assert_eq!(
+        AnyKeyFile::from_armored(MLDSA87_KEY_FILE_VECTOR),
+        Ok(AnyKeyFile::MlDsa87P384(file))
+    );
+    assert!(KeyFile::from_armored(MLDSA87_KEY_FILE_VECTOR).is_err());
+    assert!(Mldsa87P384KeyFile::from_armored(KEY_FILE_VECTOR).is_err());
+    assert!(matches!(
+        AnyKeyFile::from_armored(KEY_FILE_VECTOR),
+        Ok(AnyKeyFile::MlDsa44Ed25519(_))
+    ));
 }
