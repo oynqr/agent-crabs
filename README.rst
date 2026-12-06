@@ -1,178 +1,130 @@
 agent-crabs
 ===========
 
-agent-crabs is an SSH agent. It replaces ``ssh-agent``.
+agent-crabs is an SSH agent for NixOS. It replaces ``ssh-agent``.
 
-agent-crabs keeps post-quantum SSH keys (``ssh-mldsa44-ed25519`` and
-``ssh-mldsa87-p384``) encrypted.
-A FIDO2 security key is necessary to decrypt a key.
+It keeps post-quantum SSH keys (``ssh-mldsa44-ed25519`` and
+``ssh-mldsa87-p384``) encrypted. To use a key, you touch a FIDO2 security key.
+You can log in with ``ssh`` and sign git commits. The agent holds OpenSSH FIDO2
+keys (``sk-ssh-ed25519``) too.
 
-Build
+Terms
 -----
 
-Use Nix to build the executable:
+security key
+  A FIDO2 device with the hmac-secret extension. ``agent-crabs list`` shows
+  the security keys that can decrypt a key.
 
-.. code-block:: bash
+key file
+  The encrypted file of a key.
 
-  nix build
-  ./result/bin/agent-crabs --help
+stored key
+  A key that ``keygen`` or ``import`` made.
 
-The flake supports ``x86_64-linux`` and ``aarch64-linux``.
+declared key
+  A key whose key file is in the NixOS configuration.
 
-Configuration on NixOS
-----------------------
+``<key>``
+  The fingerprint of a key. ``agent-crabs list`` shows it.
 
-Add the module ``nixosModules.default`` of the flake to the configuration of
-the computer. Then give the users of the agent:
+salt secret
+  A secret that the security keys need, with the key files, to decrypt the
+  keys. Keep a backup (see `Back up and recover`_).
+
+ticket
+  After one touch, the programs in one terminal use a key without a touch for
+  some minutes (see `Tickets`_).
+
+Requirements
+------------
+
+- NixOS with flakes, on ``x86_64-linux`` or ``aarch64-linux``.
+- Two or more security keys. If you lose one security key, you can still use
+  your keys with the other security keys.
+- OpenSSH that accepts the key type, on your computer and on each server.
+  ``ssh-mldsa87-p384`` needs OpenSSH from the openssh-portable repository,
+  commit ``fc6f265`` or later, or a release that has this commit.
+
+Install
+-------
+
+The flake has the NixOS module ``nixosModules.default``. In this example,
+``agent-crabs`` is your flake input of this repository. Pass it to your modules
+with ``specialArgs``. Add the module to your system and give each user of the
+agent an entry:
 
 .. code-block:: nix
 
+  { agent-crabs, ... }:
   {
+    imports = [ agent-crabs.nixosModules.default ];
+
     services.agent-crabs = {
       enable = true;
-      users.alice = {
-        keys = [
-          {
-            file = ./alice.key;
-            certificate = ./alice-cert.pub;
-          }
-        ];
-        saltSecretFile = "/run/secrets/agent-crabs-salt";
-        constraints = [
-          {
-            key = "SHA256:...";
-            destinations = [ "host.example" ];
-          }
-        ];
-        knownHostsFiles = [ "/etc/ssh/ssh_known_hosts" ];
-      };
+      users.alice = { };
     };
   }
 
-For each user, the module starts one daemon with its own system user. The
-daemon uses the sockets ``/run/agent-crabs/<user>/agent.sock`` and
-``/run/agent-crabs/<user>/prompt.sock``. systemd starts the daemon when a
-program connects to a socket. The module sets ``SSH_AUTH_SOCK`` for the user
-in login shells. A user service starts ``agent-crabs prompt`` for the
-requests to the user.
+Switch to the new configuration. Then log out and log in again, so that your
+shell sets ``SSH_AUTH_SOCK``. Section `Options`_ lists all settings.
 
-Options of ``services.agent-crabs``:
+You do not start the agent. Each user gets a separate agent, which starts when
+a program uses it. The ``agent-crabs`` command is in your path.
 
-``restrictFidoDevices``
-  Remove the access of the logged-in users to FIDO security keys. Only
-  agent-crabs can then use the security keys. Web browsers cannot use them.
-  The default is ``false``.
-
-Options of ``services.agent-crabs.users.<user>``:
-
-``keys``
-  The declared post-quantum keys. ``file`` is an encrypted key file that
-  ``agent-crabs export`` shows. ``certificate`` is an optional OpenSSH user
-  certificate of the key.
-
-``skKeys``
-  The declared FIDO2 keys of OpenSSH (``sk-ssh-ed25519``). ``file`` is the
-  OpenSSH private key file. ``certificate`` is an optional OpenSSH user
-  certificate of the key.
-
-``saltSecretFile``
-  A file with the salt secret that ``agent-crabs salt-secret export`` writes.
-  The file must not be in the Nix store.
-
-``saltSecretCredential``
-  A file with the salt secret that ``systemd-creds encrypt
-  --name=salt-secret`` encrypted. Give ``saltSecretFile`` or
-  ``saltSecretCredential``, not both. Without the two options, the daemon
-  keeps the salt secret in its state directory.
-
-``constraints``
-  The constraints of the keys (see `Constraints of keys`_). ``key`` is the
-  fingerprint of the key. ``confirm`` and ``destinations`` are the
-  constraints.
-
-``knownHostsFiles``
-  Files in the ``known_hosts`` format with the host keys of the destinations.
-
-``ticketMinutes``, ``ticketPrograms``, ``ticketPurposes``
-  The options ``--ticket-minutes``, ``--ticket-program`` and
-  ``--ticket-purpose`` of the daemon command. Tickets need at least one
-  program.
-
-``allowForwardedTickets``
-  The option ``--allow-forwarded-tickets`` of the daemon command.
-
-``touchTimeoutSeconds``, ``deviceWaitSeconds`` and ``logLevel``
-  The options ``--touch-timeout``, ``--device-wait`` and ``--log-level`` of
-  the daemon command.
-
-systemd gives the files of these options to the daemon. Each file must exist
-and must be smaller than 1 MiB. If systemd cannot read a file, the daemon does
-not start, and the agent refuses all requests. Make sure that the files exist
-before the first request, for example the files of a secret manager.
-
-Before the computer goes to sleep, the module removes all tickets.
+The module refuses a configuration with another SSH agent:
+``programs.ssh.startAgent``, ``services.gnome.gcr-ssh-agent.enable``,
+``services.yubikey-agent.enable`` or ``programs.gnupg.agent.enableSSHSupport``.
+The module sets ``SSH_AUTH_SOCK`` only if it is empty, so remove other
+settings of this variable.
 
 First use
 ---------
 
-Do these steps one time for each user:
+Do the steps of `Install`_ first. Then do these steps one time for each user:
 
-1. After you add the user to the configuration, log out and log in again.
-   Then the login shell sets ``SSH_AUTH_SOCK``, and the user service of
-   ``agent-crabs prompt`` runs.
+1. Connect all your security keys.
 
-2. Connect all your security keys. Use a minimum of two security keys.
-
-3. Make a key. The command writes the public key and a line for the allowed
-   signers file for git:
+2. Make a key. This command writes the public key to a file and adds a line
+   to the allowed signers file for git:
 
    .. code-block:: bash
 
      agent-crabs keygen -o ~/.ssh/id_mldsa.pub \
        --allowed-signers ~/.ssh/allowed_signers
 
-   Touch each security key two times. If the agent asks for the PIN of a
-   security key, type the PIN. To make an ``ssh-mldsa87-p384`` key, also give
-   ``-t mldsa87-p384``.
+   Touch each security key two times. Type the PIN if the agent asks for it.
+   For an ``ssh-mldsa87-p384`` key, add ``-t mldsa87-p384``.
 
-4. If the command shows a note about the salt secret, export the salt secret
-   as root. Replace ``<user>`` with your user name. Keep the text in a safe
-   location:
+3. If the command shows a note about the salt secret, back up the salt secret.
+   Run this command as root. Root has no ``SSH_AUTH_SOCK``, so root gives the
+   socket of the user. Replace ``<user>`` with your user name:
 
    .. code-block:: bash
 
      sudo agent-crabs salt-secret export \
        --socket /run/agent-crabs/<user>/agent.sock
 
-5. Add the public key to the file ``~/.ssh/authorized_keys`` on each server.
-   OpenSSH on the servers and on your computer must accept the public key
-   type: ``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384``.
+   Keep the output in a safe place.
 
-   No release of OpenSSH knows ``ssh-mldsa87-p384`` at this time. Only
-   OpenSSH from the Git repository openssh-portable, commit ``fc6f265`` or
-   later, knows it. Each computer that uses an ``ssh-mldsa87-p384`` key must
-   have this OpenSSH. This is also necessary for git signatures. This OpenSSH
-   does not accept ``ssh-mldsa87-p384`` keys by default. Add this line to
-   ``sshd_config`` on each server and to ``ssh_config`` on each computer that
-   runs ``ssh``:
+4. Add the public key to ``~/.ssh/authorized_keys`` on each server.
+
+   OpenSSH does not accept ``ssh-mldsa87-p384`` by default. For this key type,
+   add this line to ``sshd_config`` on each server and to ``ssh_config`` on
+   each computer that runs ``ssh``:
 
    .. code-block:: text
 
      PubkeyAcceptedAlgorithms +ssh-mldsa87-p384,ssh-mldsa87-p384-cert
 
-   Do not add this line to an OpenSSH release. A release does not know the
-   key type, and ``sshd`` or ``ssh`` then does not start. On NixOS, set the
-   OpenSSH package in ``programs.ssh.package`` and the line in
+   Add this line only to an OpenSSH that knows the key type. Other versions of
+   OpenSSH do not start with it. On NixOS, set the package in
+   ``programs.ssh.package`` and the line in
    ``services.openssh.settings.PubkeyAcceptedAlgorithms``.
 
-When a program uses the key, touch a security key of the key. A window or the
-terminal of the program shows the key, the program and the purpose (see
-``agent-crabs prompt``). If no security key of the key is connected, the agent
-refuses the request immediately. Use ``deviceWaitSeconds`` to wait for a
-security key.
+5. Log in with ``ssh``. Touch the security key when the prompt asks for it.
 
-Signatures of git commits
--------------------------
+Sign git commits
+----------------
 
 Tell git to sign with the key:
 
@@ -183,365 +135,440 @@ Tell git to sign with the key:
   git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers
   git config --global commit.gpgSign true
 
-Then git sends each signature request to the agent. ``git verify-commit`` uses
-the allowed signers file.
+``git verify-commit`` uses the allowed signers file. To sign with an
+``ssh-mldsa87-p384`` key, the computer needs an OpenSSH that knows the key
+type.
 
-Agent forwarding
-----------------
+Prompts
+-------
 
-Use ``ssh -A`` to use the keys on a different computer. For a request that
-comes through a forwarded agent, the window or the terminal of the ``ssh``
-command on your computer shows the request. The terminal does not accept
-the PIN for such a request. Thus a request that needs a PIN needs the window.
-Tickets are not used for such requests, unless ``allowForwardedTickets`` is
-``true``.
+When a program uses a key, the agent asks you. A window opens if the program
+has a graphical display. Otherwise the prompt shows in the terminal of the
+program. The user service ``agent-crabs-prompt`` shows the prompts.
 
-Other SSH agents and keys
--------------------------
+To use your keys on another computer, log in with ``ssh -A``. The prompts for
+this forwarded agent show on your computer, in a window or in the terminal of
+``ssh``.
 
-The module refuses a configuration that starts a different SSH agent:
-``programs.ssh.startAgent``, ``services.gnome.gcr-ssh-agent.enable``,
-``services.yubikey-agent.enable`` and
-``programs.gnupg.agent.enableSSHSupport``. The module sets ``SSH_AUTH_SOCK``
-only if it has no value. Thus remove other settings of ``SSH_AUTH_SOCK``.
+Each prompt names the program, the key and the purpose: ``SSH login as
+<user>`` to a host, or ``a signature in the namespace <namespace>`` (git uses
+``git``).
 
-To use a FIDO2 key of OpenSSH (``sk-ssh-ed25519``) with the agent, declare it
-in ``skKeys`` or add it with ``ssh-add``. To move an
-``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384`` key that ``ssh-keygen`` made
-into the agent, use ``agent-crabs import``.
+``Touch the security key.``
+  The request fails after ``touchTimeoutSeconds``.
+
+``Type the PIN of the security key (N attempts remain).``
+  A terminal accepts the PIN only if the program runs in the foreground of the
+  terminal and the request is not forwarded. Otherwise, use the window.
+
+``Connect one of these security keys: ...``
+  No security key that can decrypt the key is connected.
+
+``Do you approve this use of the key?``
+  The key has ``confirm``.
+
+``agent-crabs: a key signed without a prompt``
+  A program used a ticket.
+
+Tickets
+-------
+
+After you touch the security key for a request, the agent keeps the key for
+``ticketMinutes`` minutes. In this time, the programs in that terminal use the
+key without a touch. Each use shows a notice.
+
+A ticket works for every purpose in ``ticketPurposes``, not only for the
+purpose of the first touch. With the default purposes, a touch for an ``ssh``
+login also permits git signatures. To narrow the tickets, set
+``ticketPurposes``.
+
+To turn tickets on, set ``ticketMinutes`` and ``ticketPrograms``:
+
+.. code-block:: nix
+
+  { pkgs, ... }:
+  {
+    services.agent-crabs.users.alice = {
+      ticketMinutes = 10;
+      ticketPrograms = [
+        "${pkgs.openssh}/bin/ssh"
+        "${pkgs.openssh}/bin/ssh-keygen"
+      ];
+      ticketPurposes = [
+        "userauth"
+        "sshsig:git"
+      ];
+    };
+  }
+
+A ticket ends after ``ticketMinutes`` minutes, when the terminal session ends,
+when you lock the agent or remove the key, and before the computer sleeps.
+``agent-crabs forget`` ends the tickets of a terminal earlier.
+
+The agent gives no ticket in these cases:
+
+- The key is not a post-quantum key, or it has ``confirm``.
+- The program is not in ``ticketPrograms``, has no terminal (for example a
+  graphical git client), or is not in the foreground of its terminal.
+- A debugger traces the program.
+- The request comes through a forwarded agent.
+- The prompt service does not run.
+
+Set ``logLevel`` to ``debug`` to see the reason in the log: a line that starts
+with ``no ticket for``.
+
+A program in a terminal with a ticket can pass the agent socket to another
+computer, for example with ``ssh -R``. That computer can then use the ticket
+for every purpose that ``ticketPurposes`` permits. If ``ticketPurposes`` is
+``userauth:<host key fingerprint>``, tickets work only for logins to that host.
+
+Declare keys
+------------
+
+To keep your keys in the configuration, declare them. Run ``agent-crabs
+export <key>``, save the file with your configuration, and add it to ``keys``:
+
+.. code-block:: nix
+
+  {
+    services.agent-crabs.users.alice = {
+      keys = [
+        {
+          file = ./alice.key;
+          certificate = ./alice-cert.pub;
+        }
+      ];
+      saltSecretFile = "/run/secrets/agent-crabs-salt";
+    };
+  }
+
+To remove a declared key, remove it from the configuration. ``delete`` removes
+only the copies in the agent.
+
+After ``enroll`` or ``unenroll`` on a declared key, run ``agent-crabs export
+<key> -o <path>`` and replace the declared key file with the new file. Then,
+as root, remove the file that the note of ``enroll`` or ``unenroll`` names.
+Until you remove it, the agent refuses ``enroll`` and ``unenroll`` for this
+key.
+
+If you declare the salt secret, change it in the configuration. ``salt-secret
+import`` and ``generate`` do not work.
+
+Add and remove security keys
+----------------------------
+
+To add a security key that can decrypt ``<key>``, connect the security key and
+run ``agent-crabs enroll <key>``. Touch one of the security keys that can
+decrypt the key. If more than one new security key is connected, touch the one
+to add. Then touch the new security key two times.
+
+To remove a security key, run ``agent-crabs unenroll <key> <security key>``.
+Give the name of the security key or its number in the output of ``list``.
+Touch one of the other security keys that can decrypt the key. ``unenroll``
+refuses to remove the last security key that can decrypt the key. Old copies
+of the key file still work with a removed security key.
+
+For a declared key, there is one more step (see `Declare keys`_).
+
+Limit a key
+-----------
+
+Set ``constraints`` to limit a key:
+
+.. code-block:: nix
+
+  {
+    services.agent-crabs.users.alice = {
+      constraints = [
+        {
+          key = "SHA256:...";
+          confirm = true;
+        }
+        {
+          key = "SHA256:...";
+          destinations = [ "host.example" ];
+        }
+      ];
+      knownHostsFiles = [ "/etc/ssh/ssh_known_hosts" ];
+    };
+  }
+
+``confirm``
+  The agent asks you before each use of the key.
+
+``destinations``
+  The agent uses the key only to log in to these destinations. Use the
+  destination format of ``ssh-add -h``, for example ``host.example`` or
+  ``jump.example>alice@host.example``.
+
+Each host of a destination needs a host key in ``knownHostsFiles``. Without
+it, the agent does not use the key, and ``agent-crabs list`` shows a problem.
+The agent uses ``@cert-authority`` lines for host certificates. It does not use
+``@revoked`` lines or hashed host names.
+
+The limits apply to the certificates of the key too. ``ssh-add`` cannot remove
+them, and ``ssh-add -h`` cannot add a key that has configured destinations. If
+the configuration and ``ssh-add -h`` both give destinations for the same key,
+the agent removes the key from its list. Add the key again with ``ssh-add``
+without ``-h``.
+
+Keys with destinations and tickets do not work for a connection with an
+``ssh-rsa`` (SHA-1) host key signature.
+
+Other keys and ssh-add
+----------------------
+
+To use an ``sk-ssh-ed25519`` key, declare it in ``skKeys`` or add it with
+``ssh-add``. The agent keeps a key from ``ssh-add`` until the agent stops. To
+move an ``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384`` key that
+``ssh-keygen`` made into the agent, run ``agent-crabs import <path>``. Then
+remove the private key file.
+
+``ssh-add`` accepts only ``sk-ssh-ed25519`` keys. It adds the file
+``<file>-cert.pub``, if it exists, too. The options ``-t``, ``-c`` and ``-h``
+work as in OpenSSH. A key with ``-h`` logs in only to the given destinations
+and does not sign git commits. ``-d`` and ``-D`` remove keys from the list,
+but stored and declared keys come back when the agent starts again. To remove
+a stored key, use ``agent-crabs delete``. ``-x`` and ``-X`` lock and unlock
+the agent. A locked agent shows no keys, signs nothing and runs only
+``agent-crabs status``.
+
+Back up and recover
+-------------------
+
+Keep two backups in a safe place:
+
+- The salt secret. Export it as root (see `First use`_).
+- The key file of each key. Run ``agent-crabs export <key>``.
+
+Root has no ``SSH_AUTH_SOCK``. For each ``agent-crabs`` command that root runs
+in this section, add ``--socket /run/agent-crabs/<user>/agent.sock``.
+
+If you lose a security key, add a new one with ``enroll`` and remove the lost
+one with ``unenroll``. If you lose all security keys that can decrypt a key,
+root can run ``agent-crabs delete <key>``. Then make a new key.
+
+To restore the salt secret, run ``agent-crabs salt-secret import`` as root and
+give the backup on the standard input. Until you restore it, only
+``sk-ssh-ed25519`` keys work.
+
+If you lose the salt secret and have no backup, the agent cannot decrypt the
+keys. To start again, do these steps and then make new keys:
+
+1. Remove the declared keys from the configuration.
+2. As root, remove the files in the directories ``keys`` and ``exports`` in
+   ``/var/lib/private/agent-crabs/<user>``.
+3. As root, run ``agent-crabs salt-secret generate``.
+
+Troubleshooting
+---------------
+
+``agent-crabs list`` shows lines that start with ``problem:``. They name key
+files and constraints that the agent cannot use.
+
+``ssh`` does not find the agent.
+  Check ``echo $SSH_AUTH_SOCK``. If it is empty, log out and log in again. If
+  it names another agent, remove the setting that makes it.
+
+No prompt shows.
+  Run ``systemctl --user status agent-crabs-prompt.service``.
+
+A request fails at once.
+  No security key that can decrypt the key is connected. Connect one, or set
+  ``deviceWaitSeconds`` to wait for it.
+
+The agent does not start, or refuses all requests.
+  Read the log: ``journalctl -u agent-crabs-<user>.service``. A file that an
+  option names can be missing.
+
+Security
+--------
+
+To use a key, a person needs the key file, the salt secret, one of its
+security keys and a touch, and the PIN or the fingerprint if the key asks for
+user verification.
+
+The agent runs as its own system user, without network access. Only you and
+root can connect to the agent.
+
+The agent does not protect against these things:
+
+- A program that you run can send requests. Each request needs a touch,
+  unless a ticket permits it. An ``sk-ssh-ed25519`` key made with
+  ``no-touch-required`` signs without a touch.
+- A different program can start ``ssh`` and send a request at the same time as
+  a request that you expect. Each prompt shows the program, the purpose and the
+  host.
+- With a ticket, each program in the foreground of that terminal can sign
+  without a touch, for each purpose in ``ticketPurposes``, until the ticket
+  ends.
+- A computer that gets your forwarded agent can send requests while the
+  connection exists.
+- Root can read the memory of the agent.
+
+Options
+-------
+
+The options are in ``services.agent-crabs``:
+
+``enable``
+  Default: ``false``. Turn the agent on.
+
+``package``
+  Default: the package of this flake.
+
+``restrictFidoDevices``
+  Default: ``false``. Only agent-crabs can use the FIDO security keys of the
+  computer. Web browsers cannot use them.
+
+``users.<user>``
+  One entry for each user of the agent. The user must exist. The name has at
+  most 19 characters. It starts with ``a-z`` or ``_`` and has only ``a-z``,
+  ``0-9``, ``_`` and ``-``. The name ``forget`` is not permitted.
+
+The options of ``users.<user>`` are:
+
+``keys``
+  Default: ``[ ]``. The declared post-quantum keys (see `Declare keys`_). Each
+  entry has a key ``file`` and an optional OpenSSH user ``certificate``.
+
+``skKeys``
+  Default: ``[ ]``. The declared ``sk-ssh-ed25519`` keys. Each entry has an
+  OpenSSH private key ``file`` and an optional ``certificate``.
+
+``saltSecretFile``
+  Default: ``null``. The path of a file with the salt secret, in the format
+  that ``agent-crabs salt-secret export`` writes. The file must not be in the
+  Nix store.
+
+``saltSecretCredential``
+  Default: ``null``. The path of a file with the salt secret that
+  ``systemd-creds encrypt --name=salt-secret`` encrypted. The file must not be
+  in the Nix store. Give this option or ``saltSecretFile``, not both. With
+  neither option, the agent makes a salt secret and keeps it.
+
+``constraints``
+  Default: ``[ ]``. Limits for keys (see `Limit a key`_). Each entry has
+  ``key`` (a fingerprint), ``confirm`` (default ``false``) and
+  ``destinations`` (default ``[ ]``).
+
+``knownHostsFiles``
+  Default: ``[ ]``. Files in the ``known_hosts`` format. They give the host
+  keys for ``destinations``.
+
+``ticketMinutes``
+  Default: ``0``. From ``0`` to ``60``. The time of a ticket in minutes (see
+  `Tickets`_). ``0`` turns tickets off.
+
+``ticketPrograms``
+  Default: ``[ ]``. The programs that can get tickets, as absolute paths.
+  Tickets need at least one program.
+
+``ticketPurposes``
+  Default: ``[ ]``, which means ``userauth`` and ``sshsig``. The purposes
+  that can get tickets: ``userauth``, ``userauth:<host key fingerprint>``,
+  ``sshsig`` or ``sshsig:<namespace>``.
+
+``allowForwardedTickets``
+  Default: ``false``. Give tickets for requests through a forwarded agent.
+
+``touchTimeoutSeconds``
+  Default: ``30``. From ``1`` to ``3600``. Wait this number of seconds for a
+  touch.
+
+``deviceWaitSeconds``
+  Default: ``0``. From ``0`` to ``3600``. Wait this number of seconds for a
+  security key that is not connected.
+
+``logLevel``
+  Default: ``null``, which means ``info``. Write only the messages of this
+  level or of a higher level: ``error``, ``warning``, ``notice``, ``info`` or
+  ``debug``.
+
+The files that these options name must exist when the agent starts, and must
+be smaller than 1 MiB. If a file is missing, the agent does not start. Make
+sure that files from a secret manager exist before the first request.
 
 Commands
 --------
 
-``agent-crabs daemon``
-  Start the agent. Usually, systemd starts this command. Without the two
-  socket options, the daemon command uses the sockets that it gets from
-  systemd.
-
-  ``--agent-socket <path>``
-    Make the agent socket at this path.
-
-  ``--prompt-socket <path>``
-    Make the prompt socket at this path.
-
-  ``--state-directory <path>``
-    Keep the keys and the salt secret in this directory.
-
-  ``--touch-timeout <seconds>``
-    Wait this number of seconds for a touch on the security key. The default
-    is 30. The maximum is 3600.
-
-  ``--device-wait <seconds>``
-    Wait this number of seconds for a security key that is not connected.
-    The default is 0. The maximum is 3600.
-
-  ``--log-level <level>``
-    Write only the messages of this level or of a higher level: error,
-    warning, notice, info or debug.
-
-  ``--ticket-minutes <minutes>``
-    After a touch, keep the decrypted key for this number of minutes for the
-    terminal of the program. This is a ticket. The programs in that terminal
-    can then use the key without a touch. The default is 0 (no tickets). The
-    maximum is 60.
-
-  ``--ticket-program <path>``
-    Give tickets only to the connections that this program opens, for example
-    the ssh program of OpenSSH. Tickets need at least one program. You can give
-    this option more than one time.
-
-  ``--ticket-purpose <purpose>``
-    Give tickets only for this purpose: userauth, userauth:<host key
-    fingerprint>, sshsig or sshsig:<namespace>. You can give this option more
-    than one time. The default is userauth and sshsig.
-
-  ``--allow-forwarded-tickets``
-    Give tickets also for requests that come through a forwarded agent.
-
-  A ticket is only for the programs in the same terminal session. When the
-  first process of that session stops, the agent removes the ticket. The agent
-  gives no ticket to a program that a debugger traces, and no ticket for a key
-  that needs a confirmation. Each use of a ticket shows a notification. The
-  agent keeps the decrypted key of a ticket in the kernel keyring of the
-  daemon. When you lock the agent or remove the keys, the agent removes all
-  tickets. Each program that you start in the foreground of that terminal can
-  use the ticket. The agent refuses programs in the background, for example a
-  program that you start with ``&``. This stops background programs that send
-  requests by accident. It does not stop a program that wants to get the
-  ticket, because such a program can move to the foreground. A ticket is for
-  all purposes that the ticket options permit, not only for the purpose of the
-  first request.
-
-  If a program in that terminal sends the agent socket to a different
-  computer, for example ``ssh -R <path>:$SSH_AUTH_SOCK``, the agent cannot see
-  this. Then the other computer can use the ticket while the program runs,
-  also for signatures with ``ssh-keygen -Y sign``. Do not send the agent
-  socket from a terminal that has a ticket. Use ``--ticket-purpose
-  userauth:<host key fingerprint>`` to limit the tickets to known hosts and to
-  user authentication.
-
-``agent-crabs prompt``
-  Show the requests of the agent to the user. Usually, a systemd user service
-  starts this command. If the requesting program has a graphical display and
-  the desktop session is available, the prompt command shows a window.
-  Otherwise, if the requesting program has a terminal, the prompt command
-  writes the request to that terminal. If the window does not open, the prompt
-  command uses the terminal. You can type the PIN of the security key in the
-  terminal only if the request does not come through a forwarded agent, the
-  program is in the foreground of the terminal and the terminal is in line
-  mode. If the connection to the agent stops, the prompt command connects
-  again.
-
-  ``--socket <path>``
-    Connect to the prompt socket at this path. The default is
-    ``/run/agent-crabs/<user>/prompt.sock``.
-
-``agent-crabs prompt-window``
-  Show one request in a window. Only the prompt command starts this command.
+All commands that use the agent accept ``--socket <path>``. The default is the
+value of ``SSH_AUTH_SOCK``. Root gives the socket of the user (see
+`First use`_).
 
 ``agent-crabs keygen``
-  Make a new key in the agent. Each usable connected security key can decrypt
-  the new key. The command shows these security keys. Connect all your
-  security keys before you use this command. Use a minimum of two security
-  keys. Then you can use the key if you lose one security key. Touch each
-  security key two times. The agent writes the encrypted key in its state
-  directory and shows the public key. If the agent cannot write the file of
-  ``--output``, it shows the public key.
+  Make a new key. Each connected security key can decrypt it.
 
   ``-C, --comment <text>``
-    Give this comment to the key. The default is ``<user>@<host>``.
+    The comment of the key. The default is ``<user>@<host>``.
 
   ``-o, --output <path>``
-    Write the public key to this new file. The default is the standard output.
+    Write the public key to this new file. The default is the standard
+    output. If the command cannot write the file, it shows the key.
 
   ``--allowed-signers <path>``
-    Add a line for the key to this allowed signers file for git. The comment is
-    the principal.
+    Add a line for the key to this allowed signers file for git. The comment
+    is the principal. It must not have spaces, commas, quotes, ``*``, ``?`` or
+    ``!``, and it must not start with ``#``.
 
   ``--min-devices <number>``
-    Make the key only if this number of usable security keys is connected. The
-    default is 1. The maximum is 16.
+    Make the key only if this number of security keys is connected. The
+    default is ``1``. The maximum is ``16``.
 
   ``--user-verification``
     Ask for the PIN or the fingerprint at each use of the key.
 
   ``-t, --type <type>``
-    Make a key of this type: ``mldsa44-ed25519`` or ``mldsa87-p384``. The
-    default is ``mldsa44-ed25519``.
-
-  ``--socket <path>``
-    Use the agent socket at this path. The default is the value of
-    ``SSH_AUTH_SOCK``.
-
-  A security key is usable if it has the hmac-secret extension. If the salt
-  secret has no backup, the command shows a note. Then export the salt secret
-  as root and keep the text in a safe location.
+    The key type: ``mldsa44-ed25519`` (default) or ``mldsa87-p384``.
 
 ``agent-crabs import <path>``
-  Encrypt an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key file of
-  OpenSSH in the agent. Each usable connected security key can decrypt the
-  key. The file must not have a passphrase. Use this command for keys that
-  ``ssh-keygen`` made. The command accepts the same options as
-  ``agent-crabs keygen``. Only the keygen command accepts ``-t, --type``. The
-  default comment is the comment in the file. With ``--allowed-signers``, also
-  give ``--comment``. After the import, remove the private key file.
+  Move an ``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384`` private key file of
+  OpenSSH into the agent. The file must not have a passphrase. It accepts the
+  options of ``keygen`` except ``-t``. The default comment is the comment in
+  the file. With ``--allowed-signers``, give ``--comment`` too.
 
 ``agent-crabs enroll <key>``
-  Add a connected security key to a key of the agent. Give the fingerprint of
-  the key. The list command shows it. First, touch a security key that the key
-  uses now. If you connect more than one new security key, touch the security
-  key to add. Then touch the new security key two times. If the configuration
-  declares the key, the agent writes the changed key file to the ``exports``
-  directory in its state directory. Then replace the declared key file with
-  that file.
-
-  ``--user-verification``
-    Ask for the PIN or the fingerprint at each use of the key with the new
-    security key. If each security key of the key asks for it, the new
-    security key also asks for it.
-
-  ``--socket <path>``
-    Use the agent socket at this path. The default is the value of
-    ``SSH_AUTH_SOCK``.
+  Add a security key that can decrypt ``<key>``. Touch one of the security keys
+  that can decrypt the key, then touch the new security key two times (see
+  `Add and remove security keys`_). ``--user-verification`` asks for the PIN or
+  the fingerprint at each use of the key with the new security key.
 
 ``agent-crabs unenroll <key> <security key>``
-  Remove a security key from a key of the agent. Give the fingerprint of the
-  key and the name of the security key or its number in the output of the
-  list command. Touch one of the other security keys of the key. Then the
-  agent knows that the key stays usable. The agent does not remove the last
-  security key of a key. Old copies of the key file can still use the removed
-  security key. If the configuration declares the key, the agent writes the
-  changed key file to the ``exports`` directory in its state directory.
+  Remove ``<security key>`` from ``<key>``. The command refuses to remove the
+  last security key that can decrypt the key.
 
 ``agent-crabs delete <key>``
-  Remove a key from the state directory of the agent. Touch a security key of
-  the key. Root does not touch a security key. Thus root can remove a key if
-  all its security keys are lost. The agent also removes the certificate of
-  the key, the file of the key in the ``exports`` directory and the tickets of
-  the key. To remove a key that the configuration declares, change the
-  configuration. For such a key, the command removes only the copies of the
-  key file in the state directory of the agent.
+  Remove a stored key. Touch one of its security keys. Root needs no touch.
 
 ``agent-crabs export <key>``
-  Show the encrypted key file of a key. You can declare this file in the
-  configuration. If the ``exports`` directory has a changed file of the key,
-  the command shows that file.
-
-  ``-o, --output <path>``
-    Write the key file to this file. The file must not exist.
-
-  The unenroll, delete, export, certify and uncertify commands also accept
-  ``--socket <path>``.
+  Show the key file of a key. ``-o, --output <path>`` writes it to a new file.
 
 ``agent-crabs certify <path>``
-  Add an OpenSSH user certificate to a key in the state directory. The agent
-  shows the certificate as one more key and signs with the key. The agent
-  keeps the certificate in a file next to the key file. The name of this file
-  is the name of the key file without ``.key`` and with ``-cert.pub``. To add
-  a certificate to a key that the configuration declares, declare the
-  certificate in the configuration.
+  Add an OpenSSH user certificate to a stored key. The agent shows the
+  certificate as one more key. For a declared key, set ``certificate`` in the
+  configuration.
 
 ``agent-crabs uncertify <key>``
-  Remove the certificate of a key from the state directory. Give the
-  fingerprint of the key.
-
-``agent-crabs forget``
-  Remove the tickets of this terminal from the agent.
-
-  ``--all``
-    Remove all tickets.
-
-  ``--user <name>``
-    Use the agent socket of this user. Root uses this option, for example
-    before the computer goes to sleep.
-
-  ``--socket <path>``
-    Use the agent socket at this path. The default is the value of
-    ``SSH_AUTH_SOCK``.
+  Remove the certificate of a stored key.
 
 ``agent-crabs list``
-  Show the keys of the agent, their fingerprints and the security keys that can
-  decrypt each key.
-  The command also shows the key files that the agent cannot use.
-
-  ``--socket <path>``
-    Use the agent socket at this path. The default is the value of
-    ``SSH_AUTH_SOCK``.
+  Show each key (declared, stored or added with ``ssh-add``), its fingerprint
+  and its security keys. Show problems with key files and constraints.
 
 ``agent-crabs status``
-  Show the state of the agent: locked or unlocked, the number of keys, the
-  number of tickets and the salt secret.
+  Show if the agent is locked, the number of keys and tickets, and the salt
+  secret, with a note if you did not export a backup.
 
-  ``--socket <path>``
-    Use the agent socket at this path. The default is the value of
-    ``SSH_AUTH_SOCK``.
+``agent-crabs forget``
+  Remove the tickets of this terminal. ``--all`` removes all tickets.
+  ``--user <name>`` uses the agent of this user, for root. Do not give
+  ``--socket`` too.
 
-``agent-crabs salt-secret export``
-  Write the salt secret as text. Keep this text in a safe location. Only root
-  can use this command. Without the salt secret, the security keys cannot
-  decrypt the keys.
+``agent-crabs salt-secret export``, ``import`` and ``generate``
+  Export, import or generate the salt secret. Only root can use these
+  commands. ``import`` reads the text from the standard input. ``import`` and
+  ``generate`` work only if no key uses the current salt secret. If the salt
+  secret is missing, ``generate`` works only if no key file exists.
 
-``agent-crabs salt-secret import``
-  Read the text of a salt secret from the standard input and use that salt
-  secret. Only root can use this command. This is possible only if no key uses
-  the current salt secret. If the configuration declares a salt secret, change
-  the configuration instead.
-
-``agent-crabs salt-secret generate``
-  Make a new salt secret. Only root can use this command. This is possible only
-  if no key uses the current salt secret. If the salt secret is missing, this
-  is possible only if no key file exists. Then import the backup instead. If
-  the configuration declares a salt secret, change the configuration instead.
-
-  The three salt-secret commands also accept ``--socket <path>``.
-
-``agent-crabs version``
-  Show the version.
-
-``agent-crabs help``
-  Show the help text.
-
-Constraints of keys
--------------------
-
-The configuration can give constraints to keys. The daemon reads them from
-the file ``constraints`` in its credentials directory (the systemd
-``CREDENTIALS_DIRECTORY``). Each line of this file gives one constraint to
-one key. The line starts with the fingerprint of the key. A line that starts
-with ``#`` is a comment:
-
-``<key> confirm``
-  The agent asks you before each use of the key.
-
-``<key> destination <destination>``
-  The agent uses the key only for the user authentication to this
-  destination. Use the destination format of ``ssh-add -h``. You can give
-  more than one destination for a key. If the configuration gives
-  destinations for a key, ``ssh-add -h`` cannot add this key.
-
-The agent finds the host keys of the destinations in the files of the
-credentials directory with a name that starts with ``known-hosts``. These
-files have the format of the ``known_hosts`` file of OpenSSH. The agent uses
-the lines with ``@cert-authority`` for host certificates. The agent does not
-use the lines with ``@revoked`` and the lines with hashed host names.
-
-The constraints also apply to the certificates of the key, and to the key
-and its certificates when you add them with ``ssh-add``. ``ssh-add`` cannot
-remove these constraints from a key.
-
-The agent reads the file when the daemon starts. The agent also reads the
-file when a command changes the keys, for example ``agent-crabs certify``.
-Then the agent uses the new constraints and keeps the constraints that you
-gave with ``ssh-add``. If the configuration and ``ssh-add -h`` give
-destinations for the same key, the agent removes the key from its list. To
-use the key again, add it with ``ssh-add`` without ``-h``.
-
-If a line is not correct, the agent does not use the key of the line, and
-``ssh-add`` cannot add this key. If a line does not start with a
-fingerprint, the agent does not use the keys of the state directory and of
-the configuration. Then ``ssh-add`` cannot add a key. The agent also removes
-the keys from ``ssh-add`` that the problem affects. The ``agent-crabs list``
-command shows the problem.
-
-Use with ssh-add
-----------------
-
-``ssh-add <file>``
-  Add a key for a security key (``sk-ssh-ed25519``) from an OpenSSH file. The
-  agent keeps the key until the daemon stops. The agent does not add other
-  keys. It does not add a post-quantum key that is not encrypted. If a user
-  certificate for the key is in the file ``<file>-cert.pub``, ``ssh-add`` also
-  adds the certificate. The agent shows the certificate as one more key and
-  signs with the same security key.
-
-``ssh-add -t <seconds> <file>``
-  Add a key for a security key for this number of seconds.
-
-``ssh-add -c <file>``
-  Add a key for a security key. The agent asks you before each use of the key.
-
-``ssh-add -h <destination> <file>``
-  Add a key for a security key that the agent uses only for the given
-  destinations. Use the destination format of ``ssh-add``. You can give
-  ``-h`` more than one time. The agent does not show the key to SSH
-  connections to other hosts. The agent uses the key only for the user
-  authentication to the given hosts. The agent does not use the key for other
-  signatures, for example for signatures of Git commits.
-
-``ssh-add -d <file>`` and ``ssh-add -D``
-  Remove one key or all keys from the list of the agent. A key from the state
-  directory or from the configuration stays in its file. The agent shows the
-  key again when the daemon starts again.
-
-``ssh-add -x`` and ``ssh-add -X``
-  Lock and unlock the agent with a password. A locked agent shows no keys and
-  signs nothing. After each wrong password, the agent waits longer before it
-  examines the next password.
-
-Host keys
----------
-
-``ssh`` sends the host key of each SSH connection to the agent. The agent
-examines the signature of the host key. The agent refuses a host key with an
-RSA signature that uses SHA-1 (``ssh-rsa``). If the agent refuses a host key,
-the agent does not use the host key for the connection.
+``agent-crabs version``, ``agent-crabs help``
+  Show the version or the help text.

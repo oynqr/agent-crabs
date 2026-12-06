@@ -19,88 +19,67 @@ pub const HELP: &str = "\
 Usage: agent-crabs <command>
 
 agent-crabs is an SSH agent. It keeps post-quantum SSH keys encrypted.
-A FIDO2 security key is necessary to decrypt a key.
+To use a key, you touch a FIDO2 security key.
 
 Commands:
-  daemon         Start the agent. Usually, systemd starts this command.
-  prompt         Show the requests of the agent to the user. Usually, a
-                 systemd user service starts this command.
-  prompt-window  Show one request in a window. Only the prompt command
-                 starts this command.
-  keygen         Make a new key in the agent. Each usable connected
-                 security key can decrypt the new key. The command shows
-                 these security keys.
-  import <path>  Encrypt an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private
-                 key file of OpenSSH in the agent. Each usable connected
-                 security key can decrypt the key. The file must not have a
-                 passphrase. With --allowed-signers, also give --comment.
-  enroll <key>   Add a connected security key to a key of the agent. Give
-                 the fingerprint of the key. The list command shows it.
+  keygen         Make a new key. Each connected security key can decrypt the
+                 new key. Connect two or more security keys. Touch each
+                 security key two times.
+  import <path>  Move an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key
+                 file of OpenSSH into the agent. The file must not have a
+                 passphrase.
+  enroll <key>   Add a security key that can decrypt <key>. Connect the
+                 security key. Touch one of the security keys that can decrypt
+                 the key, then touch the new security key two times.
   unenroll <key> <security key>
-                 Remove a security key from a key of the agent. Give the
-                 fingerprint of the key and the name of the security key or
-                 its number in the output of the list command. Touch one of
-                 the other security keys of the key.
-  delete <key>   Remove a key from the state directory of the agent. Touch a
-                 security key of the key. Root does not touch a security key.
-  export <key>   Show the encrypted key file of a key. You can declare this
-                 file in the configuration.
-  certify <path> Add an OpenSSH user certificate to a key in the state
-                 directory. The agent shows the certificate as one more key.
+                 Remove <security key> from <key>. Give the name of the
+                 security key or its number in the output of the list
+                 command. Touch one of the other security keys that can
+                 decrypt the key. The command refuses to remove the last
+                 security key that can decrypt the key.
+  delete <key>   Remove a stored key. Touch one of its security keys. Root
+                 needs no touch.
+  export <key>   Show the key file of a key.
+  certify <path> Add an OpenSSH user certificate to a stored key.
   uncertify <key>
-                 Remove the certificate of a key from the state directory.
-                 Give the fingerprint of the key.
-  forget         Remove the tickets of this terminal from the agent.
-  list           Show the keys of the agent, their fingerprints and the
-                 security keys that can decrypt each key.
-  status         Show the state of the agent.
-  salt-secret    Export, import or make the salt secret. Only root can use
+                 Remove the certificate of a stored key.
+  list           Show each key (declared, stored or added with ssh-add), its
+                 fingerprint and the security keys that can decrypt it. Show
+                 problems with key files and constraints.
+  status         Show if the agent is locked, the number of keys and tickets,
+                 and the state of the salt secret.
+  forget         Remove the tickets of this terminal.
+  salt-secret    Export, import or generate the salt secret. Only root can use
                  this command.
   version        Show the version.
   help           Show this help text.
+
+The NixOS module runs these commands. You do not run them:
+  daemon         Start the agent.
+  prompt         Show the requests of the agent to you.
+  prompt-window  Show one request in a window.
+
+Terms:
+  security key   A FIDO2 device with the hmac-secret extension. The list
+                 command shows the security keys that can decrypt a key.
+  key file       The encrypted file of a key.
+  stored key     A key that the keygen or import command made.
+  declared key   A key whose key file is in the NixOS configuration.
+  <key>          The fingerprint of a key. The list command shows it.
+  salt secret    A secret that the security keys need, with the key files, to
+                 decrypt the keys. Keep a backup: run the salt-secret export
+                 command as root.
+  ticket         After one touch, the programs in one terminal use a key
+                 without a touch for some minutes.
 
 Options:
   -h, --help     Show this help text.
   -V, --version  Show the version.
 
-Options of the daemon command:
-  --agent-socket <path>      Make the agent socket at this path.
-  --prompt-socket <path>     Make the prompt socket at this path.
-  --state-directory <path>   Keep the keys and the salt secret in this
-                             directory.
-  --touch-timeout <seconds>  Wait this number of seconds for a touch on the
-                             security key. The default is 30. The maximum
-                             is 3600.
-  --device-wait <seconds>    Wait this number of seconds for a security key
-                             that is not connected. The default is 0. The
-                             maximum is 3600.
-  --log-level <level>        Write only the messages of this level or of a
-                             higher level: error, warning, notice, info or
-                             debug.
-  --ticket-minutes <minutes> After a touch, keep the decrypted key for this
-                             number of minutes for the terminal of the
-                             program. This is a ticket. The programs in that
-                             terminal can then use the key without a touch.
-                             The default is 0 (no tickets). The maximum is
-                             60.
-  --ticket-program <path>    Give tickets only to the connections that this
-                             program opens, for example the ssh program of
-                             OpenSSH. Tickets need at least one program. You
-                             can give this option more than one time.
-  --ticket-purpose <purpose> Give tickets only for this purpose: userauth,
-                             userauth:<host key fingerprint>, sshsig or
-                             sshsig:<namespace>. You can give this option
-                             more than one time. The default is userauth and
-                             sshsig.
-  --allow-forwarded-tickets  Give tickets also for requests that come
-                             through a forwarded agent.
-
-Without the two socket options, the daemon command uses the sockets that it
-gets from systemd.
-
-Options of the prompt command:
-  --socket <path>            Connect to the prompt socket at this path. The
-                             default is /run/agent-crabs/<user>/prompt.sock.
+Options of all commands that use the agent:
+  --socket <path>            Use the agent socket at this path. The default
+                             is the value of SSH_AUTH_SOCK. Root gives the
+                             socket of the user (see the examples).
 
 Options of the keygen and import commands:
   -C, --comment <text>       Give this comment to the key. The default is
@@ -109,10 +88,11 @@ Options of the keygen and import commands:
   -o, --output <path>        Write the public key to this new file. The
                              default is the standard output.
   --allowed-signers <path>   Add a line for the key to this allowed signers
-                             file for git. The comment is the principal.
-  --min-devices <number>     Make the key only if this number of usable
-                             security keys is connected. The default is 1.
-                             The maximum is 16.
+                             file for git. The comment is the principal. The
+                             import command needs the --comment option too.
+  --min-devices <number>     Make the key only if this number of security
+                             keys is connected. The default is 1. The
+                             maximum is 16.
   --user-verification        Ask for the PIN or the fingerprint at each use
                              of the key.
   -t, --type <type>          Make a key of this type: mldsa44-ed25519 or
@@ -121,36 +101,34 @@ Options of the keygen and import commands:
 
 Options of the enroll command:
   --user-verification        Ask for the PIN or the fingerprint at each use
-                             of the key with the new security key. If each
-                             security key of the key asks for it, the new
-                             security key also asks for it.
+                             of the key with the new security key.
 
 Options of the export command:
-  -o, --output <path>        Write the key file to this file. The file must
-                             not exist.
+  -o, --output <path>        Write the key file to this new file.
 
 Options of the forget command:
   --all                      Remove all tickets.
-  --user <name>              Use the agent socket of this user. Root uses
-                             this option, for example before the computer
-                             goes to sleep.
-
-Options of the forget, keygen, import, enroll, unenroll, delete, export,
-certify, uncertify, list, status and salt-secret commands:
-  --socket <path>            Use the agent socket at this path. The default
-                             is the value of SSH_AUTH_SOCK.
+  --user <name>              Use the agent of this user. Root uses this
+                             option. Do not give --socket too.
 
 Subcommands of the salt-secret command:
-  export                     Write the salt secret as text. Keep this text
-                             in a safe location.
+  export                     Write the salt secret as text.
   import                     Read the text of a salt secret from the
-                             standard input and use that salt secret. This
-                             is possible only if no key uses the current
-                             salt secret.
-  generate                   Make a new salt secret. This is possible only
-                             if no key uses the current salt secret. If the
-                             salt secret is missing, this is possible only
-                             if no key file exists.
+                             standard input and use it. This works only if
+                             no key uses the current salt secret.
+  generate                   Make a new salt secret. This works only if no
+                             key uses the current salt secret. If the salt
+                             secret is missing, it works only if no key file
+                             exists.
+
+The options of the NixOS module in services.agent-crabs set the timeouts,
+the tickets and the log level of the agent. README.rst lists them.
+
+Examples:
+  agent-crabs keygen -o ~/.ssh/id_mldsa.pub
+  agent-crabs export SHA256:...
+  sudo agent-crabs salt-secret export \\
+    --socket /run/agent-crabs/<user>/agent.sock
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
