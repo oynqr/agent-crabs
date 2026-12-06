@@ -240,15 +240,15 @@ in
         machine.send_key("spc")
 
     steps = [
-        ("alpha", "Type the PIN", "pin-light", lambda: machine.send_chars(pin + "\n")),
+        ("alpha", "Enter the PIN", "pin-light", lambda: machine.send_chars(pin + "\n")),
         ("india", "approve this use", None, None),
-        ("bravo", "Type the PIN", "pin-second", lambda: machine.send_key("esc")),
+        ("bravo", "Enter the PIN", "pin-second", lambda: machine.send_key("esc")),
         ("charlie", "approve this use", "confirm-light", lambda: confirm(1)),
         ("delta", "approve this use", None, lambda: confirm(2)),
         ("echo", "The key was used", "notice-light", lambda: machine.send_key("ret")),
         ("foxtrot", "Touch the security key", "touch-light", lambda: machine.send_key("esc")),
         ("golf", "Connect one of these", "missing-light", lambda: machine.send_key("esc")),
-        ("hotel", "Type the PIN", "pin-dark", lambda: machine.send_chars(pin + "\n")),
+        ("hotel", "Enter the PIN", "pin-dark", lambda: machine.send_chars(pin + "\n")),
     ]
     light_step = 0
     dark_step = len(steps) - 1

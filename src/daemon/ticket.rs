@@ -148,19 +148,19 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::NotEncrypted => "the key is not a post-quantum key",
+            Self::NotEncrypted => "the key isn't a post-quantum key",
             Self::Confirm => "the key needs a confirmation",
             Self::FailedBind => "a session bind of the connection failed",
             Self::Forwarded => "the request comes through a forwarded agent",
             Self::NoBind => "the connection has no session bind for this login",
-            Self::Purpose => "the purpose is not permitted",
+            Self::Purpose => "the purpose isn't allowed",
             Self::NoTerminal => "the program has no terminal",
             Self::Traced => "a debugger traces the program",
             Self::Gone => "the program or its terminal session stopped",
-            Self::NoBroker => "the prompt broker did not describe the program",
-            Self::Program => "the program is not permitted",
-            Self::OtherTerminal => "the prompt broker cannot see the terminal",
-            Self::Background => "the program is not in the foreground of its terminal",
+            Self::NoBroker => "the prompt service didn't describe the program",
+            Self::Program => "the program isn't allowed",
+            Self::OtherTerminal => "the prompt service can't see the terminal",
+            Self::Background => "the program isn't in the foreground of its terminal",
         })
     }
 }
@@ -481,7 +481,7 @@ impl Tickets {
         {
             Ok(serial) => serial,
             Err(error) => {
-                log::warning(format_args!("a ticket cannot be kept: {error}"));
+                log::warning(format_args!("a ticket can't be kept: {error}"));
                 return false;
             }
         };

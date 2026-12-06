@@ -9,16 +9,16 @@ const MAGIC: &[u8] = b"openssh-key-v1\0";
 const NONE: &str = "none";
 const UNENCRYPTED_BLOCK_SIZE: usize = 8;
 
-const NOT_OPENSSH: FormatError = FormatError("the file is not an OpenSSH private key");
+const NOT_OPENSSH: FormatError = FormatError("the file isn't an OpenSSH private key");
 const ENCRYPTED: FormatError =
-    FormatError("the private key is encrypted; remove the passphrase with ssh-keygen -p first");
+    FormatError("the private key is encrypted. Remove the passphrase with ssh-keygen -p first");
 const NOT_ONE_KEY: FormatError = FormatError("the file must have exactly one key");
-const CHECK_MISMATCH: FormatError = FormatError("the private key check values are not equal");
+const CHECK_MISMATCH: FormatError = FormatError("the private key check values aren't equal");
 const PUBLIC_MISMATCH: FormatError =
-    FormatError("the public key does not agree with the private key");
-const BAD_PADDING: FormatError = FormatError("the private key padding is not correct");
-const UNSUPPORTED: FormatError = FormatError("this private key type is not supported");
-const BAD_PRIVATE_KEY: FormatError = FormatError("the private key is not valid");
+    FormatError("the public key doesn't agree with the private key");
+const BAD_PADDING: FormatError = FormatError("the private key padding isn't correct");
+const UNSUPPORTED: FormatError = FormatError("this private key type isn't supported");
+const BAD_PRIVATE_KEY: FormatError = FormatError("the private key isn't valid");
 
 #[derive(Debug)]
 pub enum PrivateKey {

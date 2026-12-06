@@ -104,13 +104,13 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Unbound => "the connection has no session bind",
-            Self::NotUserAuthentication => "the data is not a user authentication request",
-            Self::BadUser => "the user name is not valid text",
+            Self::NotUserAuthentication => "the data isn't a user authentication request",
+            Self::BadUser => "the user name isn't valid text",
             Self::UserTooLong => "the user name is too long",
-            Self::NotPermitted => "the destination constraints do not permit this host or user",
-            Self::OtherSession => "the session is not the last bound session",
+            Self::NotPermitted => "the destination constraints don't allow this host or user",
+            Self::OtherSession => "the session isn't the last bound session",
             Self::NoHostKey => "the request of a forwarded connection has no host key",
-            Self::OtherHostKey => "the host key is not the last bound host key",
+            Self::OtherHostKey => "the host key isn't the last bound host key",
         })
     }
 }

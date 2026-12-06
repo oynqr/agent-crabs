@@ -44,7 +44,7 @@ pub fn socket_owner(listener: &UnixListener) -> io::Result<u32> {
     let path = address.as_pathname().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the socket does not have a path in the file system",
+            "the socket doesn't have a path in the file system",
         )
     })?;
     Ok(fs::metadata(path)?.uid())

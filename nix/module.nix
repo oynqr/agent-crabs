@@ -54,7 +54,7 @@ let
       confirm = mkOption {
         type = types.bool;
         default = false;
-        description = "Ask the user before each use of the key.";
+        description = "Whether the agent asks the user before each use of the key.";
       };
       destinations = mkOption {
         type = types.listOf (types.strMatching "[^[:space:]]+");
@@ -64,9 +64,9 @@ let
           "jump.example>alice@host.example"
         ];
         description = ''
-          Use the key only for the user authentication to these destinations.
-          Use the destination format of ssh-add -h. The agent finds the host
-          keys in the known hosts files.
+          The destinations for which the agent uses the key to authenticate
+          the user. Use the destination format of ssh-add -h. The agent reads
+          the host keys from the known hosts files.
         '';
       };
     };
@@ -76,7 +76,7 @@ let
     options = {
       keys = mkOption {
         type = types.listOf (
-          types.submodule (keyOptions "An encrypted key file that agent-crabs export shows.")
+          types.submodule (keyOptions "An encrypted key file, as printed by agent-crabs export.")
         );
         default = [ ];
         description = "The declared post-quantum keys of the user.";
@@ -86,71 +86,73 @@ let
           types.submodule (keyOptions "An OpenSSH private key file of a FIDO2 key (sk-ssh-ed25519).")
         );
         default = [ ];
-        description = "The declared FIDO2 keys of OpenSSH of the user.";
+        description = "The declared sk-ssh-ed25519 keys of the user.";
       };
       saltSecretFile = mkOption {
         type = types.nullOr types.str;
         default = null;
         description = ''
-          The path of a file with the salt secret: the text that
-          agent-crabs salt-secret export writes. The file must not be in the
-          Nix store. Without this option and without saltSecretCredential,
-          the agent keeps the salt secret in its state directory.
+          The path of a file that contains the salt secret, in the format
+          that agent-crabs salt-secret export writes. The file must be
+          outside the Nix store. If you set neither this option nor
+          saltSecretCredential, the agent stores the salt secret in its state
+          directory.
         '';
       };
       saltSecretCredential = mkOption {
         type = types.nullOr types.str;
         default = null;
         description = ''
-          The path of a file with the salt secret that
-          systemd-creds encrypt --name=salt-secret encrypted. The file must
-          not be in the Nix store.
+          The path of a file that contains the salt secret, encrypted with
+          systemd-creds encrypt --name=salt-secret. The file must be outside
+          the Nix store.
         '';
       };
       constraints = mkOption {
         type = types.listOf (types.submodule constraintOptions);
         default = [ ];
-        description = "Constraints of the keys. ssh-add cannot remove them.";
+        description = "Constraints for keys. Only the configuration can remove them.";
       };
       knownHostsFiles = mkOption {
         type = types.listOf (types.either types.path types.str);
         default = [ ];
         example = [ "/etc/ssh/ssh_known_hosts" ];
-        description = "Files in the known_hosts format with the host keys of the destinations.";
+        description = "Files in the known_hosts format that contain the host keys of the destinations.";
       };
       ticketMinutes = mkOption {
         type = types.ints.between 0 60;
         default = 0;
         description = ''
-          After a touch, keep the decrypted key for this number of minutes for
-          the terminal of the program. 0 gives no tickets.
+          The number of minutes that the agent retains the decrypted key for
+          the terminal of the program after a touch. The value 0 turns tickets
+          off.
         '';
       };
       ticketPrograms = mkOption {
         type = types.listOf (types.strMatching "/.+");
         default = [ ];
         example = lib.literalExpression ''[ "''${pkgs.openssh}/bin/ssh" ]'';
-        description = "Give tickets only to the connections of these programs.";
+        description = "The programs that can receive tickets, as absolute paths.";
       };
       ticketPurposes = mkOption {
         type = types.listOf (types.strMatching "(userauth|sshsig)(:.+)?");
         default = [ ];
-        description = "Give tickets only for these purposes. The default is userauth and sshsig.";
+        description = "The purposes that can receive tickets. If the list is empty, tickets work for userauth and sshsig.";
       };
       allowForwardedTickets = mkOption {
         type = types.bool;
         default = false;
-        description = "Give tickets also for requests through a forwarded agent.";
+        description = "Whether tickets work for requests through a forwarded agent.";
       };
       touchTimeoutSeconds = mkOption {
         type = types.ints.between 1 3600;
         default = 30;
-        description = "Wait this number of seconds for a touch on the security key.";
+        description = "The number of seconds to wait for a touch on the security key.";
       };
       deviceWaitSeconds = mkOption {
         type = types.ints.between 0 3600;
         default = 0;
-        description = "Wait this number of seconds for a security key that is not connected.";
+        description = "The number of seconds to wait for a security key to connect.";
       };
       logLevel = mkOption {
         type = types.nullOr (
@@ -163,7 +165,7 @@ let
           ]
         );
         default = null;
-        description = "Write only the messages of this level or of a higher level.";
+        description = "The minimum level of the messages that the agent logs. If null, the level is info.";
       };
     };
   };
@@ -346,16 +348,16 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Remove the access of the logged-in users to FIDO security keys. Only
-        agent-crabs can then use the security keys. Web browsers cannot use
-        them.
+        Whether to restrict access to the FIDO security keys of the computer
+        to agent-crabs. If true, web browsers have no access to the security
+        keys.
       '';
     };
 
     users = mkOption {
       type = types.attrsOf (types.submodule userOptions);
       default = { };
-      description = "The users that use the agent. Each user gets an own daemon.";
+      description = "The users of the agent. Each user has a separate agent.";
     };
   };
 
@@ -363,7 +365,7 @@ in
     assertions = [
       {
         assertion = !config.programs.ssh.startAgent;
-        message = "agent-crabs replaces ssh-agent; set programs.ssh.startAgent = false.";
+        message = "agent-crabs replaces ssh-agent. Set programs.ssh.startAgent to false.";
       }
       {
         assertion =
@@ -373,7 +375,7 @@ in
             "gcr-ssh-agent"
             "enable"
           ]);
-        message = "agent-crabs replaces the SSH agent of gcr; set services.gnome.gcr-ssh-agent.enable = false.";
+        message = "agent-crabs replaces the SSH agent of gcr. Set services.gnome.gcr-ssh-agent.enable to false.";
       }
       {
         assertion =
@@ -382,27 +384,27 @@ in
             "yubikey-agent"
             "enable"
           ]);
-        message = "agent-crabs replaces yubikey-agent; set services.yubikey-agent.enable = false.";
+        message = "agent-crabs replaces yubikey-agent. Set services.yubikey-agent.enable to false.";
       }
       {
         assertion = !config.programs.gnupg.agent.enableSSHSupport;
-        message = "agent-crabs replaces the SSH agent of GnuPG; set programs.gnupg.agent.enableSSHSupport = false.";
+        message = "agent-crabs replaces the SSH agent of GnuPG. Set programs.gnupg.agent.enableSSHSupport to false.";
       }
     ]
     ++ concatMap (name: [
       {
         assertion = config.users.users ? ${name};
-        message = "services.agent-crabs.users.${name}: the user does not exist.";
+        message = "services.agent-crabs.users.${name}: users.users has no user with this name.";
       }
       {
         assertion =
           builtins.stringLength name <= maximumUserNameLength
           && builtins.match "[a-z_][a-z0-9_-]*" name != null;
-        message = "services.agent-crabs.users.${name}: the user name must have at most ${toString maximumUserNameLength} characters, and only a-z, 0-9, _ and -.";
+        message = "services.agent-crabs.users.${name}: the user name must have at most ${toString maximumUserNameLength} characters, and only a-z, 0-9, _, and -.";
       }
       {
         assertion = name != forgetName;
-        message = "services.agent-crabs.users.${name}: the service agent-crabs-${forgetName} has this name; agent-crabs cannot use this user.";
+        message = "services.agent-crabs.users.${name}: the service agent-crabs-${forgetName} has this name. Choose a different user name.";
       }
       {
         assertion = cfg.users.${name}.ticketMinutes == 0 || cfg.users.${name}.ticketPrograms != [ ];
@@ -413,12 +415,12 @@ in
           cfg.users.${name}.saltSecretFile
           cfg.users.${name}.saltSecretCredential
         ];
-        message = "services.agent-crabs.users.${name}: the salt secret file must not be in the Nix store.";
+        message = "services.agent-crabs.users.${name}: the salt secret file must be outside the Nix store.";
       }
       {
         assertion =
           cfg.users.${name}.saltSecretFile == null || cfg.users.${name}.saltSecretCredential == null;
-        message = "services.agent-crabs.users.${name}: give saltSecretFile or saltSecretCredential, not both.";
+        message = "services.agent-crabs.users.${name}: set saltSecretFile or saltSecretCredential, but not both.";
       }
     ]) (builtins.attrNames cfg.users);
 
@@ -448,7 +450,7 @@ in
         (mapAttrs' (name: user: nameValuePair (daemonService name) (daemonUnit name user)) cfg.users)
         (mkIf (cfg.users != { }) {
           "agent-crabs-${forgetName}" = {
-            description = "Remove the tickets of agent-crabs before the system sleeps";
+            description = "End the tickets of agent-crabs before the system sleeps";
             before = [ "sleep.target" ];
             wantedBy = [ "sleep.target" ];
             serviceConfig = {
@@ -460,7 +462,7 @@ in
       ];
 
       user.services.agent-crabs-prompt = {
-        description = "Prompts of the agent-crabs SSH agent";
+        description = "Prompt service of the agent-crabs SSH agent";
         wantedBy = [ "default.target" ];
         unitConfig.ConditionPathExists = "${socketDirectory}/%u/prompt.sock";
         serviceConfig = {

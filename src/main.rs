@@ -18,7 +18,7 @@ fn main() -> ExitCode {
     match cli::execute(command, &mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "{}: {error}", cli::NAME);
+            let _ = writeln!(io::stderr(), "error: {error}");
             ExitCode::FAILURE
         }
     }

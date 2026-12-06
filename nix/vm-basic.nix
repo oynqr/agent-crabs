@@ -114,7 +114,7 @@ let
     set timeout 60
     spawn su - alice -c "script -qec '[lindex $argv 0]' /dev/null"
     expect {
-      "Type the PIN of the security key" { send "${pin}\r"; exp_continue }
+      "Enter the PIN for the security key" { send "${pin}\r"; exp_continue }
       eof
     }
     catch wait result
@@ -237,11 +237,11 @@ in
     client.wait_until_succeeds("test -c /dev/hidraw0")
     client.succeed("loginctl enable-linger alice")
     client.wait_until_succeeds("systemctl --user -M alice@ is-active agent-crabs-prompt.service")
-    client.wait_until_succeeds("journalctl -u agent-crabs-alice.service --grep 'prompt broker .* is registered'")
+    client.wait_until_succeeds("journalctl -u agent-crabs-alice.service --grep 'prompt service .* is registered'")
 
     with subtest("keygen makes a key in the agent"):
         keygen_output = alice("agent-crabs keygen -C alice@client -o /home/alice/id.pub --allowed-signers /home/alice/allowed_signers")
-        assert "asks to use the key" in keygen_output and "make a new key" in keygen_output, keygen_output
+        assert "asks to use the key" in keygen_output and "create a new key" in keygen_output, keygen_output
         public_key = client.succeed("cat /home/alice/id.pub").strip()
         assert public_key.startswith("ssh-mldsa44-ed25519 "), public_key
         listed = alice("ssh-add -L")
@@ -319,7 +319,7 @@ in
         alice("ssh-keygen -q -t mldsa87-p384 -N ''' -C imported87 -f /home/alice/plain87")
         cursor = journal_cursor()
         client.fail(in_terminal("ssh-add /home/alice/plain87"))
-        wait_for_journal("agent-crabs-alice.service", "not encrypted; use agent-crabs import", cursor)
+        wait_for_journal("agent-crabs-alice.service", "isn.t encrypted. To add it, run agent-crabs import", cursor)
         alice("agent-crabs import /home/alice/plain87")
         imported_87 = client.succeed("cat /home/alice/plain87.pub").split()[1]
         listed = alice("ssh-add -L")
@@ -359,11 +359,11 @@ in
         status, output = client.execute(
             f"${withPin} {shlex.quote('agent-crabs keygen --user-verification -C verified -o /home/alice/verified.pub')}"
         )
-        assert status == 0 and "Type the PIN" in output, output
+        assert status == 0 and "Enter the PIN" in output, output
         status, output = client.execute(
             f"${withPin} {shlex.quote('echo verified > /home/alice/verified && ssh-keygen -Y sign -q -n file -f /home/alice/verified.pub /home/alice/verified')}"
         )
-        assert status == 0 and "Type the PIN" in output, output
+        assert status == 0 and "Enter the PIN" in output, output
         client.succeed("test -s /home/alice/verified.sig")
 
     with subtest("a second security key is enrolled"):
@@ -420,7 +420,7 @@ in
         wait_for_journal("canokey-usbip.service", "Cancelled by host", cursor)
         wait_for_journal(
             "agent-crabs-alice.service",
-            "refused to sign .*: the security key failed: the security key did not answer in time",
+            "refused to sign .*: The security key failed: the security key didn't answer in time",
             cursor,
         )
         detach_usbip()
@@ -445,7 +445,7 @@ in
         elapsed = time.monotonic() - started
         print(f"failed after {elapsed:.1f} seconds")
         assert elapsed < maximum_failure_seconds, elapsed
-        wait_for_journal("agent-crabs-alice.service", "no connected security key has this key", cursor)
+        wait_for_journal("agent-crabs-alice.service", "None of the connected security keys can decrypt this key", cursor)
   '';
 }).overrideTestDerivation
   (old: {

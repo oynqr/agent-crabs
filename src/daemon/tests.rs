@@ -342,6 +342,11 @@ fn keys_are_loaded_from_the_state_and_the_credentials() {
             .any(|problem| problem.contains("salt secret"))
     );
     assert!(problems.iter().any(|problem| problem.contains("plaintext")));
+    for problem in &problems {
+        assert!(problem.ends_with('.'), "{problem}");
+        assert!(!problem.ends_with(".."), "{problem}");
+        assert!(!problem.contains("os error"), "{problem}");
+    }
 }
 
 #[test]
@@ -1380,7 +1385,7 @@ fn salt_secret_commands_are_only_for_root() {
         SaltOrigin::Stored,
     );
     let refused = management_call(&daemon, own_peer(), SALT_EXPORT_EXTENSION, &[]).unwrap_err();
-    assert!(refused.contains("only root"), "{refused}");
+    assert!(refused.contains("Only root"), "{refused}");
     assert!(management_call(&daemon, own_peer(), SALT_GENERATE_EXTENSION, &[]).is_err());
     let stranger = Peer {
         uid: current_uid() + 1,
@@ -1456,7 +1461,7 @@ fn the_salt_secret_is_kept_while_keys_use_it() {
         &salt_request("short"),
     )
     .unwrap_err();
-    assert!(bad.contains("not a backup"), "{bad}");
+    assert!(bad.contains("isn't a backup"), "{bad}");
     let mut long = salt_request(&same);
     long.push(0);
     assert_eq!(
@@ -1478,7 +1483,7 @@ fn an_imported_salt_secret_makes_the_waiting_keys_usable() {
         manage::decode_list(&management_call(&daemon, own_peer(), LIST_EXTENSION, &[]).unwrap())
             .unwrap();
     assert_eq!(before.keys, Vec::new());
-    assert!(before.problems[0].contains(keys::MISSING_SALT_SECRET));
+    assert!(before.problems[0].contains("the salt secret is missing"));
     let status = status_of(&daemon);
     assert_eq!(status.salt, SaltOrigin::Missing);
     assert_eq!(status.salt_id, None);
@@ -2084,7 +2089,7 @@ fn keygen_writes_the_key_file_and_shows_the_public_key() {
     assert!(made.notes[1].contains(SKIPPED_DEVICE));
     assert_eq!(
         made.notes[2],
-        "1 security keys can decrypt the key: Test Key"
+        "This security key can decrypt the key: Test Key."
     );
     let path = directory
         .path("state/keys")
@@ -2273,7 +2278,7 @@ fn import_encrypts_a_plaintext_key_one_time() {
         &import_request("", "not a key"),
     )
     .unwrap_err();
-    assert!(broken.contains("not usable"), "{broken}");
+    assert!(broken.contains("isn't usable"), "{broken}");
     assert_eq!(signer.created.load(Ordering::SeqCst), 1);
 }
 
@@ -2711,7 +2716,7 @@ fn delete_removes_a_key_after_a_proof() {
         .unwrap(),
     )
     .unwrap();
-    assert!(made.notes[0].contains("removed"), "{:?}", made.notes);
+    assert!(made.notes[0].contains("Deleted"), "{:?}", made.notes);
     assert!(!enrolling.path.exists());
     assert_eq!(*enrolling.signer.proved.lock().unwrap(), [1, 1, 1]);
     let list = manage::decode_list(
@@ -3271,10 +3276,10 @@ fn a_failed_removal_names_the_removed_files_and_still_reloads() {
     .unwrap_err();
     fs::set_permissions(&exports, fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
     assert!(
-        refused.contains(&format!("removed the file {}", enrolling.path.display())),
+        refused.contains(&format!("Deleted the file {}.", enrolling.path.display())),
         "{refused}"
     );
-    assert!(refused.contains("cannot be removed"), "{refused}");
+    assert!(refused.contains("Can't delete the file"), "{refused}");
     assert!(!enrolling.path.exists());
     assert!(export.exists());
     assert_eq!(
@@ -3354,7 +3359,7 @@ fn delete_names_an_exported_file_that_it_keeps() {
     .unwrap();
     assert!(
         String::from_utf8_lossy(&reply).contains(&format!(
-            "kept the file {}, because it does not contain this key",
+            "Kept the file {} because it doesn't contain this key.",
             export.display()
         )),
         "{}",
@@ -3701,9 +3706,8 @@ fn declared_keys_take_certificates_from_the_credentials() {
     assert_eq!(
         problems,
         [format!(
-            "ignored {}: {}",
-            certificate_file.display(),
-            keys::NOT_A_CERTIFICATE_OF_THE_KEY
+            "Ignored {}: the file isn't a user certificate of the key.",
+            certificate_file.display()
         )]
     );
 }

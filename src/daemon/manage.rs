@@ -24,37 +24,36 @@ use crate::manage::{
     UnenrollRequest,
 };
 use crate::openssh_key::{self, PrivateKey};
-use crate::storage::write_atomically;
+use crate::storage::{reason, sentence, write_atomically};
 
 pub const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-const NO_BACKUP_NOTE: &str = "the salt secret has no backup; as root, run \"agent-crabs salt-secret export --socket /run/agent-crabs/<user>/agent.sock\" and keep the text in a safe location";
-const NOT_COMPOSITE: &str = "the file has no ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key";
-const ALREADY_KNOWN: &str = "the agent has this key already";
-const NO_SUCH_KEY: &str = "the agent has no encrypted key with this fingerprint";
-const NOT_A_CERTIFICATE: &str = "the file is not an OpenSSH user certificate";
-const DECLARED_CERTIFICATE: &str =
-    "the configuration declares this key; declare its certificate in the configuration";
+const NO_BACKUP_NOTE: &str = "The salt secret has no backup. As root, replace <user> with your user name and run \"agent-crabs salt-secret export --socket /run/agent-crabs/<user>/agent.sock\". Store the output in a secure location.";
+const NOT_COMPOSITE: &str = "The file has no ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key.";
+const ALREADY_KNOWN: &str = "The agent already has this key.";
+const NO_SUCH_KEY: &str = "The agent has no encrypted key with this fingerprint.";
+const NOT_A_CERTIFICATE: &str = "The file isn't an OpenSSH user certificate.";
+const DECLARED_CERTIFICATE: &str = "The configuration declares this key, so you must declare its certificate in the configuration.";
 const KEY_CHANGED: &str =
-    "the key file changed; the agent loaded the keys again, so try the request again";
+    "The key file changed, so the agent reloaded the keys. Try the request again.";
 const LOCKED_DURING_CREATION: &str =
-    "the agent was locked during the request; the key was not saved";
+    "The agent was locked during the request, so it didn't save the key.";
 const LOCKED_DURING_CHANGE: &str =
-    "the agent was locked during the request; the key file was not changed";
-const NO_SUCH_SECURITY_KEY: &str = "the key does not use a security key with this name or number";
+    "The agent was locked during the request, so it didn't change the key file.";
+const NO_SUCH_SECURITY_KEY: &str = "The key doesn't use a security key with this name or number.";
 const SAME_NAMES: &str =
-    "the key uses two security keys with this name; give the number from the list command";
+    "The key uses two security keys with this name. Specify the number from the list command.";
 const LAST_SECURITY_KEY: &str =
-    "the key uses only this security key; use the delete command to remove the key";
+    "The key uses only this security key. To delete the key, run the delete command.";
 const DELETE_OPERATION: &str = "delete the key";
 const EXPORT_OPERATION: &str = "export the key file";
 const DECLARED_DELETE: &str =
-    "the configuration declares this key; remove it from the configuration";
-const SALT_CHANGED: &str = "the salt secret changed while the key was made; make the key again";
+    "The configuration declares this key. Delete it from the configuration.";
+const SALT_CHANGED: &str = "The salt secret changed during the request, so the agent didn't save the key. Create the key again.";
 const SALT_CHANGED_DURING_CHANGE: &str =
-    "the salt secret changed during the request; the key file was not changed";
+    "The salt secret changed during the request, so the agent didn't change the key file.";
 const DECLARED_REFUSAL: &str =
-    "the salt secret is declared in the configuration; change the configuration instead";
+    "The salt secret is declared in the configuration. Change it in the configuration instead.";
 
 enum NewSecret {
     MlDsa44Ed25519(CompositeSeed),
@@ -82,7 +81,7 @@ const fn source(source: KeySource) -> Source {
 }
 
 fn failure(action: &str) -> impl Fn(io::Error) -> String + '_ {
-    move |error| format!("{action}: {error}")
+    move |error| format!("{action}: {}.", reason(&error))
 }
 
 fn key_files(directory: &Path, prefix: &str) -> Vec<PathBuf> {
@@ -135,8 +134,9 @@ fn private_directory(directory: &Path) -> Result<(), String> {
         .create(directory)
     {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(format!(
-            "the directory {} cannot be made: {error}",
-            directory.display()
+            "Can't create the directory {}: {}.",
+            directory.display(),
+            reason(&error)
         )),
         _ => Ok(()),
     }
@@ -148,11 +148,15 @@ fn used_devices_note(file: &AnyKeyFile) -> String {
         .iter()
         .map(|wrap| &*wrap.credential.label)
         .collect();
-    format!(
-        "{} security keys can decrypt the key: {}",
-        labels.len(),
-        labels.join(", ")
-    )
+    if labels.len() == 1 {
+        format!("This security key can decrypt the key: {}.", labels[0])
+    } else {
+        format!(
+            "These {} security keys can decrypt the key: {}.",
+            labels.len(),
+            labels.join(", ")
+        )
+    }
 }
 
 fn unchanged(key: &LoadedKey, original: &AnyKeyFile) -> bool {
@@ -227,7 +231,7 @@ fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, String> {
 
 fn export_exists(path: &Path) -> String {
     format!(
-        "the file {} exists; replace the declared key file with it, then remove it",
+        "The file {} already exists. Replace the declared key file with it, and then delete it.",
         path.display()
     )
 }
@@ -243,14 +247,16 @@ fn remove_synced(path: &Path) -> Result<bool, String> {
     match fs::remove_file(path) {
         Ok(()) => sync_parent(path).map(|()| true).map_err(|error| {
             format!(
-                "removed the file {}, but its directory cannot be written: {error}",
-                path.display()
+                "Deleted the file {}, but can't write its directory: {}.",
+                path.display(),
+                reason(&error)
             )
         }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!(
-            "the file {} cannot be removed: {error}",
-            path.display()
+            "Can't delete the file {}: {}.",
+            path.display(),
+            reason(&error)
         )),
     }
 }
@@ -342,7 +348,7 @@ impl Management {
             .current()
             .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
         salt::write_marker(&self.state, &secret.id())
-            .map_err(failure("the backup marker cannot be written"))?;
+            .map_err(failure("Can't write the backup marker"))?;
         Ok(salt::to_text(&secret))
     }
 
@@ -351,7 +357,7 @@ impl Management {
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
         }
-        let secret = salt::from_text(text).ok_or("the text is not a backup of a salt secret")?;
+        let secret = salt::from_text(text).ok_or("The text isn't a backup of a salt secret.")?;
         let id = secret.id();
         if self
             .salt
@@ -359,15 +365,17 @@ impl Management {
             .is_some_and(|current| current.id() == id)
         {
             salt::write_marker(&self.state, &id)
-                .map_err(failure("the backup marker cannot be written"))?;
-            return Ok("the salt secret is already in use".into());
+                .map_err(failure("Can't write the backup marker"))?;
+            return Ok("The salt secret is already in use.".into());
         }
         self.refuse_dependents(false)?;
         self.store_secret(&secret)?;
-        let mut message = String::from("the salt secret is imported");
+        let mut message = String::from("The agent imported the salt secret.");
         if let Err(error) = salt::write_marker(&self.state, &id) {
-            log::warning(format_args!("the backup marker cannot be written: {error}"));
-            message.push_str("; the backup marker cannot be written, export the salt secret");
+            log::warning(format_args!("can't write the backup marker: {error}"));
+            message.push_str(
+                " The agent can't write the backup marker. Export the salt secret to mark it as backed up.",
+            );
         }
         self.replace(&mut store, secret, SaltOrigin::Stored, keys);
         Ok(message)
@@ -379,21 +387,19 @@ impl Management {
             return Err(DECLARED_REFUSAL.into());
         }
         self.refuse_dependents(true)?;
-        let secret = salt::generate().map_err(failure("no salt secret can be made"))?;
+        let secret = salt::generate().map_err(failure("Can't generate a salt secret"))?;
         self.store_secret(&secret)?;
         if let Err(error) = salt::remove_marker(&self.state) {
-            log::warning(format_args!(
-                "the old backup marker cannot be removed: {error}"
-            ));
+            log::warning(format_args!("can't delete the old backup marker: {error}"));
         }
         self.replace(&mut store, secret, SaltOrigin::Generated, keys);
-        Ok("a new salt secret is made; export it and keep a backup".into())
+        Ok("The agent generated a new salt secret. Export it and store a backup in a secure location.".into())
     }
 
     pub fn keygen(&self, caller: &Caller<'_>, request: &KeygenRequest) -> Result<Made, String> {
-        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let seed =
-            CompositeSeed::generate().map_err(|error| format!("no key can be made: {error}"))?;
+            CompositeSeed::generate().map_err(|error| format!("Can't generate a key: {error}."))?;
         self.make(caller, NewSecret::MlDsa44Ed25519(seed), request)
     }
 
@@ -402,9 +408,9 @@ impl Management {
         caller: &Caller<'_>,
         request: &KeygenRequest,
     ) -> Result<Made, String> {
-        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let secret = Mldsa87P384Secret::generate()
-            .map_err(|error| format!("no key can be made: {error}"))?;
+            .map_err(|error| format!("Can't generate a key: {error}."))?;
         self.make(caller, NewSecret::MlDsa87P384(secret), request)
     }
 
@@ -415,7 +421,7 @@ impl Management {
         private_key: &str,
     ) -> Result<Made, String> {
         let parsed = openssh_key::parse(private_key)
-            .map_err(|error| format!("the private key file is not usable: {}", error.0))?;
+            .map_err(|error| format!("The private key file isn't usable: {}.", error.0))?;
         let secret = match parsed.private_key {
             PrivateKey::MlDsa44Ed25519(seed) => NewSecret::MlDsa44Ed25519(seed),
             PrivateKey::MlDsa87P384(secret) => NewSecret::MlDsa87P384(secret),
@@ -429,7 +435,7 @@ impl Management {
             },
             ..request.clone()
         };
-        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let blob = parsed.public_key.to_blob();
         if read_keys(caller.keys)
             .entries()
@@ -478,7 +484,7 @@ impl Management {
         };
         for skipped in &skipped_devices {
             notes.push(format!(
-                "the security key {} has no hmac-secret extension; the key does not use it",
+                "The security key {} doesn't support the hmac-secret extension, so the key doesn't use it.",
                 label(skipped)
             ));
         }
@@ -523,20 +529,20 @@ impl Management {
         };
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(id) {
-            return Err(SALT_CHANGED.into());
+            return Err(SALT_CHANGED_DURING_CHANGE.into());
         }
         if caller.lock.is_locked() {
             return Err(LOCKED_DURING_CHANGE.into());
         }
         self.refuse_changed(&mut store, caller.keys, &key, &original, Some(&id))?;
         let mut notes = vec![if key.source == KeySource::Declared {
-            format!("the new key file uses the security key {added_label}")
+            format!("The new key file uses the security key {added_label}.")
         } else {
-            format!("the key now uses the security key {added_label}")
+            format!("The key uses the security key {added_label}.")
         }];
         let (directory, name) = self.replacement(&key, &mut notes)?;
         write_atomically(&directory, &name, added_file.to_armored().as_bytes())
-            .map_err(failure("the key file cannot be written"))?;
+            .map_err(failure("Can't write the key file"))?;
         self.reload(&mut store, caller.keys, Some(&id));
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),
@@ -573,7 +579,7 @@ impl Management {
                 return Err(export_exists(&path));
             }
             notes.push(format!(
-                "the configuration declares this key; replace the declared key file with {}",
+                "The configuration declares this key. Replace the declared key file with {}.",
                 path.display()
             ));
             return Ok((directory, name));
@@ -619,15 +625,15 @@ impl Management {
         }
         self.refuse_changed(&mut store, caller.keys, &key, &original, Some(&id))?;
         let mut notes = vec![if key.source == KeySource::Declared {
-            format!("the new key file does not use the security key {label}")
+            format!("The new key file doesn't use the security key {label}.")
         } else {
             format!(
-                "the key does not use the security key {label} now; old copies of the key file can still use it"
+                "The key no longer uses the security key {label}. Old copies of the key file can still use it."
             )
         }];
         let (directory, name) = self.replacement(&key, &mut notes)?;
         write_atomically(&directory, &name, remaining.to_armored().as_bytes())
-            .map_err(failure("the key file cannot be written"))?;
+            .map_err(failure("Can't write the key file"))?;
         self.reload(&mut store, caller.keys, Some(&id));
         caller
             .signer
@@ -672,14 +678,14 @@ impl Management {
         let export = self.export_path(&key);
         if !paths.contains(&export) && export.symlink_metadata().is_ok() {
             notes.push(format!(
-                "kept the file {}, because it does not contain this key",
+                "Kept the file {} because it doesn't contain this key.",
                 export.display()
             ));
         }
         let mut failures = Vec::new();
         for path in &paths {
             match remove_synced(path) {
-                Ok(true) => notes.push(format!("removed the file {}", path.display())),
+                Ok(true) => notes.push(format!("Deleted the file {}.", path.display())),
                 Ok(false) => {}
                 Err(failure) => failures.push(failure),
             }
@@ -690,7 +696,7 @@ impl Management {
             .forget(Forget::Key(key.public_key.fingerprint()));
         if !failures.is_empty() {
             notes.extend(failures);
-            return Err(notes.join("; "));
+            return Err(notes.join(" "));
         }
         if key.source == KeySource::Declared {
             notes.push(DECLARED_DELETE.into());
@@ -739,18 +745,19 @@ impl Management {
         let file = match read_bounded(&path) {
             Ok(text) => {
                 let file = AnyKeyFile::from_armored(&text).map_err(|error| {
-                    format!("the file {} is not valid: {error}", path.display())
+                    format!("The file {} isn't valid: {error}.", path.display())
                 })?;
                 if file.ssh_public_key() != original.ssh_public_key() {
-                    return Err(format!("the file {} has another key", path.display()));
+                    return Err(format!("The file {} contains another key.", path.display()));
                 }
                 file
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => original,
             Err(error) => {
                 return Err(format!(
-                    "the file {} cannot be read: {error}",
-                    path.display()
+                    "Can't read the file {}: {}.",
+                    path.display(),
+                    reason(&error)
                 ));
             }
         };
@@ -769,7 +776,7 @@ impl Management {
 
     pub fn certify(&self, caller: &Caller<'_>, text: &str) -> Result<Made, String> {
         let (certificate, comment) = PublicKey::from_openssh_line(text)
-            .map_err(|error| format!("the certificate is not valid: {error}"))?;
+            .map_err(|error| format!("The certificate isn't valid: {error}."))?;
         if !matches!(certificate, PublicKey::Certificate(_)) {
             return Err(NOT_A_CERTIFICATE.into());
         }
@@ -793,11 +800,11 @@ impl Management {
             &name.to_string_lossy(),
             format!("{line}\n").as_bytes(),
         )
-        .map_err(failure("the certificate file cannot be written"))?;
+        .map_err(failure("Can't write the certificate file"))?;
         self.reload(&mut store, caller.keys, id.as_ref());
         Ok(Made {
             line,
-            notes: vec![format!("wrote the file {}", path.display())],
+            notes: vec![format!("Wrote the file {}.", path.display())],
         })
     }
 
@@ -812,14 +819,14 @@ impl Management {
         let path = keys::certificate_path(&key.path);
         if !remove_synced(&path)? {
             return Err(format!(
-                "the key has no certificate file {}",
+                "The key has no certificate file {}.",
                 path.display()
             ));
         }
         self.reload(&mut store, caller.keys, id.as_ref());
         Ok(Made {
             line: key.public_key.to_openssh_line(&key.comment),
-            notes: vec![format!("removed the file {}", path.display())],
+            notes: vec![format!("Deleted the file {}.", path.display())],
         })
     }
 
@@ -829,10 +836,10 @@ impl Management {
         let public_key = file.ssh_public_key();
         let name = keys::key_file_name(&public_key.fingerprint());
         if directory.join(&name).symlink_metadata().is_ok() {
-            return Err("a key file with this public key exists".into());
+            return Err("A key file with this public key already exists.".into());
         }
         write_atomically(&directory, &name, file.to_armored().as_bytes())
-            .map_err(failure("the key file cannot be written"))?;
+            .map_err(failure("Can't write the key file"))?;
         Ok(public_key.to_openssh_line(file.comment()))
     }
 
@@ -841,20 +848,20 @@ impl Management {
             Ok(()) => Ok(()),
             Err(error) if salt::stored_id(&self.state) == Some(secret.id()) => {
                 log::warning(format_args!(
-                    "the salt secret is written, but an error occurred: {error}"
+                    "the agent wrote the salt secret, but an error occurred: {error}"
                 ));
                 Ok(())
             }
-            Err(error) => Err(format!("the salt secret cannot be written: {error}")),
+            Err(error) => Err(format!("Can't write the salt secret: {}.", reason(&error))),
         }
     }
 
     fn refuse_dependents(&self, missing_has_dependents: bool) -> Result<(), String> {
         let current = self.salt.current();
         let reason = match &current {
-            Some(_) => "these keys use the current salt secret",
+            Some(_) => "These keys use the current salt secret",
             None if missing_has_dependents => {
-                "these keys use a salt secret that is missing; import its backup"
+                "These keys use a salt secret that is missing. Import its backup, or delete the keys"
             }
             None => return Ok(()),
         };
@@ -863,7 +870,7 @@ impl Management {
         if dependents.is_empty() {
             Ok(())
         } else {
-            Err(format!("{reason}: {}", dependents.join(", ")))
+            Err(format!("{reason}: {}.", dependents.join(", ")))
         }
     }
 
@@ -893,7 +900,7 @@ impl Management {
         store.problems = problems;
         let mut keys = keys.write().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = keys.reload(loaded) {
-            log::error(format_args!("the keys cannot be loaded again: {error}"));
+            log::error(format_args!("can't reload the keys: {error}"));
         }
     }
 }

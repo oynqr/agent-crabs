@@ -604,7 +604,7 @@ fn only_the_foreground_process_group_is_in_the_foreground() {
     assert!(!in_foreground(&background));
     assert_eq!(
         Refusal::Background.to_string(),
-        "the program is not in the foreground of its terminal"
+        "the program isn't in the foreground of its terminal"
     );
 }
 

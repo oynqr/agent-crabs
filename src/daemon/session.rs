@@ -7,7 +7,7 @@ use crate::wire::{FormatError, Reader};
 pub const MAXIMUM_SESSION_BINDS: usize = 16;
 pub const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
 pub const MAXIMUM_HOST_KEY_LENGTH: usize = 32 * 1024;
-pub const UNVERIFIED_HOST: &str = "a host that the agent did not verify";
+pub const UNVERIFIED_HOST: &str = "a host that the agent didn't verify";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
@@ -24,11 +24,11 @@ pub enum BindError {
 impl fmt::Display for BindError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Format(error) => write!(formatter, "the session bind is not valid: {error}"),
+            Self::Format(error) => write!(formatter, "the session bind isn't valid: {error}"),
             Self::SessionIdTooLong => formatter.write_str("the session identifier is too long"),
             Self::HostKeyTooLong => formatter.write_str("the host key is too long"),
-            Self::HostKey(error) => write!(formatter, "the host key is not usable: {error}"),
-            Self::Signature => formatter.write_str("the host key signature is not valid"),
+            Self::HostKey(error) => write!(formatter, "the host key isn't usable: {error}"),
+            Self::Signature => formatter.write_str("the host key signature isn't valid"),
             Self::AfterAuthentication => formatter
                 .write_str("the connection is already bound to a session for authentication"),
             Self::OtherHostKey => {

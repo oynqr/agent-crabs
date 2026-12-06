@@ -15,9 +15,10 @@ use crate::requester::is_alive;
 pub const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(30);
 const NAME: &str = "agent-crabs";
-pub const TICKET_SUMMARY: &str = "agent-crabs: a key signed without a prompt";
-pub const PIN_IN_WINDOW: &str = "agent-crabs: type the PIN in the window, not in this terminal.";
-pub const WINDOW_FAILED: &str = "agent-crabs: the window did not open.";
+pub const TICKET_SUMMARY: &str = "Key signed without a prompt";
+pub const PIN_IN_WINDOW: &str =
+    "agent-crabs: To enter the PIN, use the prompt window instead of this terminal.";
+pub const WINDOW_FAILED: &str = "agent-crabs: The prompt window didn't open.";
 pub const MAXIMUM_PENDING_LINES: usize = 16;
 
 pub trait Window: Send + Sync {
@@ -323,7 +324,7 @@ impl Presenter {
         }
         if let Some(refusal) = tty::input_refusal(prompt, &terminal) {
             let refused = format!(
-                "{request}\n{NAME}: input is not possible on this terminal: {}.",
+                "{request}\n{NAME}: This terminal can't accept input because {}.",
                 refusal.reason()
             );
             if window_available {
@@ -386,11 +387,11 @@ impl Presenter {
 
 pub fn ticket_text(ticket: &TicketUse) -> String {
     format!(
-        "the key {} ({}) signed without a prompt for the program {} (process {}), for {}.",
+        "The key {} ({}) signed without a prompt for {}. The program was {} (process {}).",
         quoted(&ticket.key.comment),
         clean(&ticket.key.fingerprint),
+        tty::purpose_text(&ticket.purpose),
         quoted(&ticket.requester.comm),
         ticket.requester.pid,
-        tty::purpose_text(&ticket.purpose),
     )
 }

@@ -108,7 +108,7 @@ fn too_few_security_keys_stop_the_key_before_a_touch() {
         .unwrap_err();
     assert_eq!(
         error,
-        "1 usable security keys are connected, but the key needs 2"
+        "The request needs at least 2 usable security keys, but 1 usable security key is connected."
     );
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(prompt_kinds(&broker), Vec::<String>::new());

@@ -154,7 +154,7 @@ fn the_daemon_lists_its_keys_to_openssh() {
         .read_to_string(&mut log)
         .unwrap();
     assert!(log.contains("started for uid"), "{log}");
-    assert!(log.contains("1 keys"), "{log}");
+    assert!(log.contains("keys: 1"), "{log}");
     assert!(log.contains("<4>refused to sign"), "{log}");
 }
 

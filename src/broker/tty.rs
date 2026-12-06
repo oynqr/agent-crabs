@@ -49,12 +49,12 @@ pub enum InputRefusal {
 impl InputRefusal {
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::Forwarded => "the request comes through a forwarded connection",
+            Self::Forwarded => "the request comes from a forwarded connection",
             Self::NotForeground => {
-                "the requesting program is not in the foreground of the terminal"
+                "the requesting program isn't running in the foreground of the terminal"
             }
-            Self::NotCanonical => "the terminal is not in line mode",
-            Self::OtherTerminal => "the requesting program does not use this terminal",
+            Self::NotCanonical => "the terminal isn't waiting for a full line of input",
+            Self::OtherTerminal => "the requesting program doesn't use this terminal",
         }
     }
 }
@@ -66,7 +66,7 @@ pub fn open(path: &str) -> io::Result<File> {
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the path is not a terminal",
+            "The path isn't a terminal.",
         ));
     }
     let descriptor = rustix::fs::open(
@@ -81,7 +81,7 @@ pub fn open(path: &str) -> io::Result<File> {
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the terminal does not belong to this user",
+            "The terminal doesn't belong to this user.",
         ));
     }
     Ok(terminal)
@@ -99,7 +99,7 @@ pub fn open_for(pid: u32, path: &str) -> io::Result<File> {
     if !held {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the requesting program does not hold this terminal",
+            "The requesting program doesn't hold this terminal.",
         ));
     }
     Ok(terminal)
@@ -297,11 +297,11 @@ pub fn purpose_text(purpose: &Purpose) -> String {
         Purpose::Unknown => "an unknown purpose".into(),
         Purpose::UserAuthentication { user, host_key } => match host_key {
             Some(host_key) => format!(
-                "SSH login as {} to the host with the key {}",
+                "an SSH login as {} to the host with the host key {}",
                 quoted(user),
                 clean(host_key)
             ),
-            None => format!("SSH login as {}", quoted(user)),
+            None => format!("an SSH login as {}", quoted(user)),
         },
         Purpose::Signature { namespace } => {
             format!("a signature in the namespace {}", quoted(namespace))
@@ -344,7 +344,7 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
             let _ = write!(line, " {}", quoted(argument));
         }
         if requester.arguments_truncated {
-            line.push_str(" (the list of arguments is not complete)");
+            line.push_str(" (the list of arguments is truncated)");
         }
         push_detail(&mut text, "Command", &line);
     }
@@ -366,16 +366,21 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
     text
 }
 
+pub fn pin_request(retries: Option<u32>) -> String {
+    match retries {
+        Some(1) => "Enter the PIN for the security key (1 attempt remains)".into(),
+        Some(retries) => {
+            format!("Enter the PIN for the security key ({retries} attempts remain)")
+        }
+        None => "Enter the PIN for the security key".into(),
+    }
+}
+
 pub fn instruction(kind: &PromptKind) -> String {
     match kind {
         PromptKind::Touch => "Touch the security key.".into(),
         PromptKind::Select => "Touch the security key that you want to use next.".into(),
-        PromptKind::Pin {
-            retries: Some(retries),
-        } => {
-            format!("Type the PIN of the security key ({retries} attempts remain): ")
-        }
-        PromptKind::Pin { retries: None } => "Type the PIN of the security key: ".into(),
+        PromptKind::Pin { retries } => format!("{}: ", pin_request(*retries)),
         PromptKind::NoDevice { labels } => {
             let labels: Vec<String> = labels.iter().map(|label| quoted(label)).collect();
             if labels.is_empty() {

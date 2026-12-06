@@ -18,6 +18,7 @@ use crate::manage::{
     LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
     STATUS_EXTENSION, Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
 };
+use crate::storage::reason;
 use crate::wire::{Reader, Writer as _};
 
 pub const AGENT_SOCKET_VARIABLE: &str = "SSH_AUTH_SOCK";
@@ -35,7 +36,10 @@ const UNKNOWN_HOST: &str = "localhost";
 const GIT_NAMESPACE: &str = "git";
 const MAXIMUM_SALT_TEXT_LENGTH: usize = 1024;
 const SALT_REQUEST_CAPACITY: usize = MAXIMUM_SALT_TEXT_LENGTH + 64;
-const NOT_PERMITTED: &str = "the agent refused the request: the agent is locked, the connection is bound to an SSH session, the user may not manage the agent, or the agent is older than this command";
+const NO_ANSWER: &str = "The agent didn't answer in time.";
+const CONNECTION_CLOSED: &str = "The agent closed the connection before it answered.";
+const EXCHANGE_FAILED: &str = "Can't communicate with the agent";
+const NOT_PERMITTED: &str = "The agent rejected the request. The agent might be locked, the connection might be forwarded through SSH, you might not be allowed to manage the agent, or the agent might be older than this command. To check if the agent is locked, run agent-crabs status.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientOptions {
@@ -108,6 +112,20 @@ pub fn forget_request(all: bool) -> Vec<u8> {
     frame
 }
 
+fn explain(error: &io::Error, action: &str) -> io::Error {
+    io::Error::new(error.kind(), format!("{action}: {}.", reason(error)))
+}
+
+fn exchange_error(error: &io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            io::Error::new(error.kind(), NO_ANSWER)
+        }
+        io::ErrorKind::UnexpectedEof => io::Error::new(error.kind(), CONNECTION_CLOSED),
+        _ => explain(error, EXCHANGE_FAILED),
+    }
+}
+
 fn connect(socket: Option<&Path>) -> io::Result<UnixStream> {
     connect_waiting(socket, REPLY_TIMEOUT)
 }
@@ -119,10 +137,17 @@ fn connect_waiting(socket: Option<&Path>, timeout: Duration) -> io::Result<UnixS
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("give --socket or set {AGENT_SOCKET_VARIABLE}"),
+                format!(
+                    "Can't find the agent socket. Specify --socket or set {AGENT_SOCKET_VARIABLE}."
+                ),
             )
         })?;
-    let stream = UnixStream::connect(&socket)?;
+    let stream = UnixStream::connect(&socket).map_err(|error| {
+        explain(
+            &error,
+            &format!("Can't connect to the agent at {}", socket.display()),
+        )
+    })?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
     Ok(stream)
@@ -153,8 +178,12 @@ fn call_waiting(
     timeout: Duration,
 ) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut stream = connect_waiting(socket, timeout)?;
-    stream.write_all(&management_request(name, contents))?;
-    let reply = read_message(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    stream
+        .write_all(&management_request(name, contents))
+        .map_err(|error| exchange_error(&error))?;
+    let reply = read_message(&mut stream)
+        .and_then(|reply| reply.ok_or_else(|| io::ErrorKind::UnexpectedEof.into()))
+        .map_err(|error| exchange_error(&error))?;
     match reply.split_first() {
         Some((&SUCCESS, contents)) => match manage::parse_reply(contents) {
             Ok(Outcome::Done(payload)) => Ok(Zeroizing::new(payload.to_vec())),
@@ -195,7 +224,7 @@ pub fn format_list(list: &KeyList) -> String {
             let _ = write!(text, ", security keys: {}", labels.join(", "));
         }
         if key.hidden {
-            text.push_str(", removed with ssh-add until the agent starts again");
+            text.push_str(", hidden with ssh-add until the agent restarts");
         }
         text.push('\n');
         if let Ok((public_key, _)) = PublicKey::from_openssh_line(&key.line) {
@@ -225,16 +254,16 @@ pub fn format_status(status: &Status) -> String {
     let _ = writeln!(text, "agent: {state}");
     let _ = writeln!(
         text,
-        "keys: {} ({} removed with ssh-add)",
+        "keys: {} ({} hidden with ssh-add)",
         status.keys, status.hidden
     );
     let _ = writeln!(text, "tickets: {}", status.tickets);
     let _ = write!(text, "salt secret: {}", status.salt.name());
     if let Some(id) = &status.salt_id {
         let backup = if status.salt_exported {
-            "a backup was exported"
+            "backup exported"
         } else {
-            "no backup was exported"
+            "no backup exported"
         };
         let _ = write!(text, ", id {}, {backup}", hex(id));
     }
@@ -263,7 +292,9 @@ pub fn read_salt_text(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>
         if filled == buffer.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the salt secret text is too long",
+                format!(
+                    "The text of the salt secret is longer than {MAXIMUM_SALT_TEXT_LENGTH} bytes."
+                ),
             ));
         }
         match input.read(&mut buffer[filled..]) {
@@ -336,7 +367,7 @@ fn check_outputs(options: &KeygenOptions, principal: &str) -> io::Result<()> {
     if options.allowed_signers.is_some() && !is_principal(principal) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "with --allowed-signers, the comment must be one principal without spaces or commas",
+            "With --allowed-signers, the comment must be a valid principal. It can't contain spaces, commas, quotation marks, *, ?, or !, and can't start with #.",
         ));
     }
     if let Some(path) = &options.output
@@ -344,7 +375,10 @@ fn check_outputs(options: &KeygenOptions, principal: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("the file {} exists", path.display()),
+            format!(
+                "The file {} already exists. Specify a path that doesn't exist.",
+                path.display()
+            ),
         ));
     }
     Ok(())
@@ -376,8 +410,9 @@ fn write_made(
                 failure = Some(io::Error::new(
                     error.kind(),
                     format!(
-                        "the agent has the new key, but the file {} cannot be written: {error}",
-                        path.display()
+                        "The agent stored the key, but the command can't write the file {}: {}. The command printed the public key instead.",
+                        path.display(),
+                        reason(&error)
                     ),
                 ));
             }
@@ -388,7 +423,7 @@ fn write_made(
         let entry = allowed_signers_line(principal, &line).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the public key line is not valid",
+                "The agent returned a public key that isn't valid.",
             )
         })?;
         OpenOptions::new()
@@ -449,7 +484,7 @@ pub fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u
         if filled == buffer.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "the private key file is too long",
+                format!("The private key file is larger than {MAXIMUM_PRIVATE_KEY_LENGTH} bytes."),
             ));
         }
         match input.read(&mut buffer[filled..]) {
@@ -473,15 +508,21 @@ pub fn import(
     if options.allowed_signers.is_some() && comment.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "with --allowed-signers, give the principal with --comment",
+            "With --allowed-signers, you must also specify the principal with --comment.",
         ));
     }
     check_outputs(options, &comment)?;
-    let private_key = read_private_key(&mut File::open(source)?)?;
+    let mut file = File::open(source).map_err(|error| {
+        explain(
+            &error,
+            &format!("Can't read the private key file {}", source.display()),
+        )
+    })?;
+    let private_key = read_private_key(&mut file)?;
     let text = std::str::from_utf8(&private_key).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "the private key file is not text",
+            "The private key file isn't a text file.",
         )
     })?;
     let request = manage::encode_import(&keygen_request(options, comment.clone()), text);
@@ -494,7 +535,7 @@ pub fn import(
     write_made(options, &comment, &payload, output, notes)?;
     writeln!(
         notes,
-        "note: the agent keeps the key encrypted; remove the private key file {}",
+        "note: The agent stores the key in encrypted form. Delete the private key file {}.",
         printable(&source.display().to_string())
     )
 }
@@ -554,15 +595,18 @@ pub fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
 const MAXIMUM_CERTIFICATE_FILE_LENGTH: u64 = 64 * 1024;
 
 fn read_certificate(path: &Path) -> io::Result<String> {
+    let action = format!("Can't read the certificate file {}", path.display());
+    let file = File::open(path).map_err(|error| explain(&error, &action))?;
     let mut text = String::new();
     io::Read::read_to_string(
-        &mut io::Read::take(File::open(path)?, MAXIMUM_CERTIFICATE_FILE_LENGTH + 1),
+        &mut io::Read::take(file, MAXIMUM_CERTIFICATE_FILE_LENGTH + 1),
         &mut text,
-    )?;
+    )
+    .map_err(|error| explain(&error, &action))?;
     if text.len() as u64 > MAXIMUM_CERTIFICATE_FILE_LENGTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the certificate file is too large",
+            format!("The certificate file is larger than {MAXIMUM_CERTIFICATE_FILE_LENGTH} bytes."),
         ));
     }
     Ok(text)
@@ -598,7 +642,10 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("the file {} exists", path.display()),
+            format!(
+                "The file {} already exists. Specify a path that doesn't exist.",
+                path.display()
+            ),
         ));
     }
     let payload = call_waiting(
@@ -612,7 +659,7 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
     if !is_armored_text(&text) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the key file from the agent is not text",
+            "The key file from the agent isn't text.",
         ));
     }
     match &options.output {
@@ -621,7 +668,13 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
                 .write(true)
                 .create_new(true)
                 .mode(EXPORT_FILE_MODE)
-                .open(path)?;
+                .open(path)
+                .map_err(|error| {
+                    explain(
+                        &error,
+                        &format!("Can't write the key file {}", path.display()),
+                    )
+                })?;
             write_or_remove(path, &mut file, text.as_bytes())
         }
         None => output.write_all(text.as_bytes()),
@@ -641,7 +694,9 @@ pub fn forget(options: &ForgetOptions) -> io::Result<()> {
     if reply.first() == Some(&SUCCESS) {
         Ok(())
     } else {
-        Err(io::Error::other("the agent did not remove the tickets"))
+        Err(io::Error::other(
+            "The agent rejected the request to end the tickets.",
+        ))
     }
 }
 

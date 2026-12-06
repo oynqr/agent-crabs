@@ -318,6 +318,19 @@ fn a_missing_security_key_fails_fast_with_a_notice() {
 }
 
 #[test]
+fn the_security_key_count_in_the_too_few_message_agrees_with_the_number() {
+    let message = |found, needed| SignError::TooFewDevices { found, needed }.to_string();
+    assert_eq!(
+        message(0, 1),
+        "The request needs at least 1 usable security key, but 0 usable security keys are connected."
+    );
+    assert_eq!(
+        message(1, 2),
+        "The request needs at least 2 usable security keys, but 1 usable security key is connected."
+    );
+}
+
+#[test]
 fn a_second_security_key_is_found() {
     let enrolled = soft(Config::default());
     let salt_secret = SaltSecret::from_bytes(&SALT);

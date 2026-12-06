@@ -368,7 +368,7 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
         )
         .wait(soon(LONG));
     assert_eq!(answer, Answer::Unavailable);
-    let text = read_available(&mut pty.master, |text| text.contains("not possible"));
+    let text = read_available(&mut pty.master, |text| text.contains("can't accept input"));
     assert!(text.contains("forwarded"), "{text}");
     assert!(text.contains("SHA256:jump"), "{text}");
 
@@ -379,8 +379,8 @@ fn terminal_notices_and_refused_input_are_written_to_the_terminal() {
         )
         .wait(soon(LONG));
     assert_eq!(answer, Answer::Unavailable);
-    let text = read_available(&mut pty.master, |text| text.contains("not possible"));
-    assert!(text.contains("does not use this terminal"), "{text}");
+    let text = read_available(&mut pty.master, |text| text.contains("can't accept input"));
+    assert!(text.contains("doesn't use this terminal"), "{text}");
 }
 
 #[test]
@@ -683,7 +683,7 @@ fn a_ticket_use_is_a_notification_or_a_terminal_line() {
     )));
     let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
     assert!(
-        text.contains("agent-crabs: the key \"alice@laptop\""),
+        text.contains("agent-crabs: The key \"alice@laptop\""),
         "{text}"
     );
 }
@@ -701,7 +701,7 @@ fn a_pin_in_the_window_is_announced_on_the_terminal() {
         Some(holder.pidfd.as_fd()),
     );
     let text = read_available(&mut pty.master, |text| text.contains(PIN_IN_WINDOW));
-    assert!(!text.contains("Type the PIN"), "{text}");
+    assert!(!text.contains("Enter the PIN"), "{text}");
     let deadline = soon(LONG);
     while !window.shown.load(Ordering::SeqCst) {
         assert!(Instant::now() < deadline);
@@ -940,7 +940,7 @@ fn a_pin_is_typed_in_the_terminal_of_a_foreground_requester() {
         held_prompt(PromptKind::Pin { retries: Some(7) }, &pty, &holder, false),
         Some(holder.pidfd.as_fd()),
     );
-    let text = read_available(&mut pty.master, |text| text.contains("Type the PIN"));
+    let text = read_available(&mut pty.master, |text| text.contains("Enter the PIN"));
     assert!(text.contains("7 attempts remain"), "{text}");
     assert!(text.contains("Program file: \""), "{text}");
     pty.master.write_all(b"2468\r").unwrap();
@@ -960,8 +960,8 @@ fn a_pin_is_typed_in_the_terminal_of_a_foreground_requester() {
         )
         .wait(soon(LONG));
     assert_eq!(answer, Answer::Unavailable);
-    let text = read_available(&mut pty.master, |text| text.contains("not possible"));
-    assert!(text.contains("not in line mode"), "{text}");
+    let text = read_available(&mut pty.master, |text| text.contains("can't accept input"));
+    assert!(text.contains("isn't waiting for a full line"), "{text}");
 }
 
 #[test]
@@ -1051,7 +1051,7 @@ fn a_failed_window_falls_back_to_the_terminal(opens: bool) {
         held_prompt(PromptKind::Pin { retries: None }, &pty, &holder, false),
         Some(holder.pidfd.as_fd()),
     );
-    let text = read_available(&mut pty.master, |text| text.contains("Type the PIN"));
+    let text = read_available(&mut pty.master, |text| text.contains("Enter the PIN"));
     if opens {
         let announced = text.find(PIN_IN_WINDOW).expect(&text);
         let corrected = text.find(WINDOW_FAILED).expect(&text);
@@ -1183,7 +1183,7 @@ fn a_ticket_line_waits_for_a_busy_terminal_without_blocking() {
     drop(guard);
     shown.flush_pending(&pty.path);
     let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
-    assert!(text.contains("agent-crabs: the key"), "{text}");
+    assert!(text.contains("agent-crabs: The key"), "{text}");
 }
 
 #[test]
@@ -1313,7 +1313,7 @@ fn a_queued_ticket_line_arrives_after_the_program_ended() {
     drop(guard);
     shown.flush_pending(&pty.path);
     let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
-    assert!(text.contains("agent-crabs: the key"), "{text}");
+    assert!(text.contains("agent-crabs: The key"), "{text}");
 }
 
 #[test]
@@ -1333,7 +1333,7 @@ fn a_ticket_line_arrives_when_the_program_ended_before_the_notice() {
     }];
     shown.ticket_used(&used);
     let text = read_available(&mut pty.master, |text| text.contains("without a prompt"));
-    assert!(text.contains("agent-crabs: the key"), "{text}");
+    assert!(text.contains("agent-crabs: The key"), "{text}");
 }
 
 #[test]
@@ -1354,7 +1354,7 @@ fn queued_ticket_lines_have_a_limit() {
     let last = super::present::dropped_text(EXTRA_LINES);
     let text = read_available(&mut pty.master, |text| text.contains(&last));
     assert_eq!(
-        text.matches("agent-crabs: the key").count(),
+        text.matches("agent-crabs: The key").count(),
         super::present::MAXIMUM_PENDING_LINES,
         "{text}"
     );

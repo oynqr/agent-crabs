@@ -37,6 +37,7 @@ use crate::keyfile::{
 use crate::prompt::protocol::{KeyDescription, Purpose, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
 use crate::requester::Requester;
+use crate::storage::sentence;
 use crate::wire::Writer as _;
 
 pub const SK_USER_PRESENCE_REQUIRED: u8 = 0x01;
@@ -108,42 +109,55 @@ pub enum SignError {
 impl fmt::Display for SignError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoDevice => formatter.write_str("no connected security key has this key"),
-            Self::NotShown => formatter.write_str("the prompt broker cannot show the request"),
-            Self::Declined => formatter.write_str("the user cancelled the request"),
+            Self::NoDevice => {
+                formatter.write_str("None of the connected security keys can decrypt this key.")
+            }
+            Self::NotShown => formatter.write_str("The prompt service can't display the request."),
+            Self::Declined => formatter.write_str("The user canceled the request."),
             Self::PinBlocked => formatter
-                .write_str("the PIN of the security key is blocked; reset the security key"),
+                .write_str("The PIN of the security key is blocked. Reset the security key."),
             Self::PinAuthBlocked => formatter.write_str(
-                "the security key refuses PINs for now; remove and insert the security key",
+                "The security key doesn't accept PINs until you remove it and insert it again.",
             ),
-            Self::TimedOut => formatter.write_str("the request did not end in time"),
-            Self::PinAttempts => formatter.write_str("the PIN was wrong too many times"),
-            Self::NoHmacSecret => formatter.write_str("the security key did not give a secret"),
-            Self::NotPresent => formatter.write_str("the security key did not confirm a touch"),
-            Self::NotVerified => formatter.write_str("the security key did not verify the user"),
-            Self::BadSignature => formatter.write_str("the security key gave a bad signature"),
-            Self::Excluded => formatter.write_str("the key already uses this security key"),
+            Self::TimedOut => formatter.write_str("The request timed out."),
+            Self::PinAttempts => formatter.write_str("The PIN was wrong too many times."),
+            Self::NoHmacSecret => formatter.write_str("The security key didn't return a secret."),
+            Self::NotPresent => formatter.write_str("The security key didn't confirm a touch."),
+            Self::NotVerified => formatter.write_str("The security key didn't verify the user."),
+            Self::BadSignature => {
+                formatter.write_str("The security key returned an invalid signature.")
+            }
+            Self::Excluded => formatter.write_str("The key already uses this security key."),
             Self::NotFoundWithoutVerification => formatter.write_str(
-                "the security key does not find the new credential without user verification",
+                "The security key can't use the new credential without user verification.",
             ),
             Self::TooFewDevices { found, needed } => write!(
                 formatter,
-                "{found} usable security keys are connected, but the key needs {needed}"
+                "The request needs at least {needed} usable security {}, but {found} {}.",
+                if *needed == 1 { "key" } else { "keys" },
+                if *found == 1 {
+                    "usable security key is connected"
+                } else {
+                    "usable security keys are connected"
+                }
             ),
-            Self::TooManyDevices => formatter.write_str("too many security keys are connected"),
+            Self::TooManyDevices => write!(
+                formatter,
+                "More than {} usable security keys are connected.",
+                crate::keyfile::MAXIMUM_WRAPS
+            ),
             Self::MissingSaltSecret => formatter.write_str(MISSING_SALT_SECRET),
-            Self::NoNewDevice => {
-                formatter.write_str("connect a usable security key that the key does not use yet")
-            }
+            Self::NoNewDevice => formatter
+                .write_str("Connect a usable security key that the key doesn't use."),
             Self::NoVerifyingDevice => formatter.write_str(
-                "the new security key must ask for the PIN or the fingerprint; connect a security key that has a PIN or a fingerprint sensor",
+                "The new security key must ask for the PIN or the fingerprint. Connect a security key that has a PIN or a fingerprint sensor.",
             ),
             Self::NotEncrypted => {
-                formatter.write_str("the key is not an encrypted key of the agent")
+                formatter.write_str("The key isn't an encrypted key of the agent.")
             }
-            Self::Ctap(error) => write!(formatter, "the security key failed: {error}"),
-            Self::Plan(error) => error.fmt(formatter),
-            Self::KeyFile(error) => error.fmt(formatter),
+            Self::Ctap(error) => write!(formatter, "The security key failed: {error}."),
+            Self::Plan(error) => formatter.write_str(&sentence(&error.to_string())),
+            Self::KeyFile(error) => formatter.write_str(&sentence(&error.to_string())),
         }
     }
 }
@@ -614,7 +628,7 @@ impl Job {
                     Ok(None) => {}
                     Err(error) => {
                         log::info(format_args!(
-                            "the security key {} was not searched: {error}",
+                            "the security key {} wasn't searched: {error}",
                             candidate.label
                         ));
                     }
@@ -1003,7 +1017,7 @@ impl Signer for FidoSigner {
         let pid = request.peer.pid;
         if needs_prompt(request.key) && !self.registry.is_registered() {
             log::warning(format_args!(
-                "refused to sign with {fingerprint} for process {pid}: no prompt broker is registered"
+                "refused to sign with {fingerprint} for process {pid}: no prompt service is registered"
             ));
             return None;
         }
@@ -1058,7 +1072,7 @@ impl Signer for FidoSigner {
             }
             None => {
                 log::warning(format_args!(
-                    "refused to sign with {fingerprint} for process {pid}: the security key operation did not end in time"
+                    "refused to sign with {fingerprint} for process {pid}: the security key operation didn't end in time"
                 ));
                 None
             }

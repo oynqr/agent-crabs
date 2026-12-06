@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::cbor::{self, CborError, Value};
 use super::hid::{self, BROADCAST_CHANNEL, Command, FramingError, Packet, Reassembler};
+use crate::storage::reason;
 
 const NONCE_LENGTH: usize = 8;
 const INIT_RESPONSE_LENGTH: usize = 17;
@@ -66,9 +67,13 @@ pub enum CtapError {
 impl fmt::Display for CtapError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(formatter, "the security key cannot be used: {error}"),
-            Self::Timeout => formatter.write_str("the security key did not answer in time"),
-            Self::Cancelled => formatter.write_str("the request was cancelled"),
+            Self::Io(error) => write!(
+                formatter,
+                "the security key can't be used: {}",
+                reason(error)
+            ),
+            Self::Timeout => formatter.write_str("the security key didn't answer in time"),
+            Self::Cancelled => formatter.write_str("the request was canceled"),
             Self::Busy => formatter.write_str("the security key is busy with another program"),
             Self::Hid(code) => write!(formatter, "the security key sent the HID error {code:#04x}"),
             Self::Status(code) => match status_message(*code) {
@@ -82,9 +87,9 @@ impl fmt::Display for CtapError {
             Self::Cbor(error) => error.fmt(formatter),
             Self::Protocol(message) => write!(
                 formatter,
-                "the security key did not obey the protocol: {message}"
+                "the security key didn't follow the protocol: {message}"
             ),
-            Self::NoCbor => formatter.write_str("the security key does not support CTAP2"),
+            Self::NoCbor => formatter.write_str("the security key doesn't support CTAP2"),
         }
     }
 }
@@ -93,25 +98,25 @@ impl std::error::Error for CtapError {}
 
 const fn status_message(code: u8) -> Option<&'static str> {
     Some(match code {
-        STATUS_UNSUPPORTED_EXTENSION => "the security key does not support a necessary extension",
+        STATUS_UNSUPPORTED_EXTENSION => "the security key doesn't support a required extension",
         STATUS_CREDENTIAL_EXCLUDED => "the key already uses this security key",
-        STATUS_UNSUPPORTED_ALGORITHM => "the security key does not support the algorithm",
-        STATUS_OPERATION_DENIED => "the user refused the request on the security key",
-        STATUS_UNSUPPORTED_OPTION => "the security key does not support a necessary option",
-        STATUS_NO_CREDENTIALS => "the security key does not have the credential of the key",
-        STATUS_PIN_INVALID => "the PIN is not correct",
-        STATUS_PIN_BLOCKED => "the PIN is blocked; reset the security key",
-        STATUS_PIN_AUTH_INVALID => "the PIN authentication is not valid",
+        STATUS_UNSUPPORTED_ALGORITHM => "the security key doesn't support the algorithm",
+        STATUS_OPERATION_DENIED => "the user denied the request on the security key",
+        STATUS_UNSUPPORTED_OPTION => "the security key doesn't support a required option",
+        STATUS_NO_CREDENTIALS => "the security key doesn't have the credential of the key",
+        STATUS_PIN_INVALID => "the PIN isn't correct",
+        STATUS_PIN_BLOCKED => "the PIN is blocked. Reset the security key",
+        STATUS_PIN_AUTH_INVALID => "the PIN authentication isn't valid",
         STATUS_PIN_AUTH_BLOCKED => {
-            "too many incorrect PINs; remove the security key and insert it again"
+            "too many incorrect PINs. Remove the security key and insert it again"
         }
-        STATUS_PIN_NOT_SET => "the security key has no PIN; set a PIN first",
+        STATUS_PIN_NOT_SET => "the security key has no PIN. Set a PIN on the security key first",
         STATUS_PIN_REQUIRED => "the security key requires a PIN",
-        STATUS_PIN_POLICY_VIOLATION => "the PIN does not obey the policy of the security key",
-        STATUS_UV_BLOCKED => "user verification is blocked; use the PIN",
+        STATUS_PIN_POLICY_VIOLATION => "the PIN doesn't meet the policy of the security key",
+        STATUS_UV_BLOCKED => "user verification is blocked. Use the PIN",
         STATUS_UV_INVALID => "user verification failed",
         STATUS_ACTION_TIMEOUT | STATUS_USER_ACTION_TIMEOUT => {
-            "the security key was not touched in time"
+            "the security key wasn't touched in time"
         }
         _ => return None,
     })
@@ -229,7 +234,7 @@ impl<T: Transport> Device<T> {
             }
             let channel = u32::from_be_bytes(payload[8..12].try_into().expect("four bytes"));
             if channel == BROADCAST_CHANNEL || channel == 0 {
-                return Err(CtapError::Protocol("the channel is not valid"));
+                return Err(CtapError::Protocol("the channel isn't valid"));
             }
             let version = DeviceVersion {
                 protocol: payload[12],

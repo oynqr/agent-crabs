@@ -20,8 +20,7 @@ const MESSAGE: &[u8] = b"message for the signature test\n";
 const MLDSA87_P384_TYPE: &str = "mldsa87-p384";
 const SSH_KEYGEN: &str = "ssh-keygen";
 const UPSTREAM_SSH_KEYGEN: &str = "UPSTREAM_SSH_KEYGEN";
-const BAD_CERTIFICATE_SIGNATURE: FormatError =
-    FormatError("the certificate signature is not valid");
+const BAD_CERTIFICATE_SIGNATURE: FormatError = FormatError("the certificate signature isn't valid");
 const MLDSA87_SIGNATURE_BYTE_FROM_END: usize = 1000;
 
 struct Directory(PathBuf);

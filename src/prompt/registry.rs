@@ -33,16 +33,16 @@ pub enum RegisterError {
 impl fmt::Display for RegisterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlreadyRegistered => formatter.write_str("another prompt broker is registered"),
-            Self::Io(error) => write!(formatter, "the prompt broker connection failed: {error}"),
-            Self::Format(error) => write!(formatter, "the prompt broker sent bad data: {error}"),
+            Self::AlreadyRegistered => formatter.write_str("another prompt service is registered"),
+            Self::Io(error) => write!(formatter, "the prompt service connection failed: {error}"),
+            Self::Format(error) => write!(formatter, "the prompt service sent bad data: {error}"),
             Self::UnexpectedMessage => {
-                formatter.write_str("the prompt broker did not start with a hello message")
+                formatter.write_str("the prompt service didn't start with a hello message")
             }
             Self::Version(version) => {
                 write!(
                     formatter,
-                    "the prompt broker uses protocol version {version}"
+                    "the prompt service uses protocol version {version}"
                 )
             }
         }

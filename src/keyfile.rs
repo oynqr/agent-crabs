@@ -38,7 +38,7 @@ const WRAPPED_DEK_LENGTH: usize = DEK_LENGTH + TAG_LENGTH;
 const PAYLOAD_LENGTH: usize = composite::SEED_LENGTH + TAG_LENGTH;
 const MLDSA87_P384_PAYLOAD_LENGTH: usize = mldsa87_p384::SECRET_LENGTH + TAG_LENGTH;
 const UNSUPPORTED_ALGORITHM: FormatError =
-    FormatError("the key is not an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 key");
+    FormatError("the key isn't an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 key");
 
 pub const MAXIMUM_WRAPS: usize = 16;
 pub const MAXIMUM_COMMENT_LENGTH: usize = 1024;
@@ -67,12 +67,12 @@ impl fmt::Display for KeyFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format(error) => error.fmt(formatter),
-            Self::Randomness => formatter.write_str("the system did not supply random data"),
+            Self::Randomness => formatter.write_str("the system didn't supply random data"),
             Self::WrongSaltSecret => {
-                formatter.write_str("the key was made with a different salt secret")
+                formatter.write_str("the key was created with a different salt secret")
             }
             Self::DecryptionFailed => formatter.write_str(
-                "the key could not be decrypted; the file or the security key response is not correct",
+                "the key can't be decrypted because the key file or the response of the security key is wrong",
             ),
             Self::NoWrap(index) => write!(
                 formatter,
@@ -81,23 +81,23 @@ impl fmt::Display for KeyFileError {
             ),
             Self::TooManyWraps => write!(
                 formatter,
-                "a key can have a maximum of {MAXIMUM_WRAPS} security keys"
+                "a key can have at most {MAXIMUM_WRAPS} security keys"
             ),
             Self::LastWrap => {
-                formatter.write_str("the last security key of a key cannot be removed")
+                formatter.write_str("the last security key of a key can't be removed")
             }
             Self::NoSecurityKeys => formatter.write_str("a key needs at least one security key"),
             Self::OtherFile => {
-                formatter.write_str("the security key response belongs to another key")
+                formatter.write_str("the response of the security key belongs to another key")
             }
             Self::DuplicateCredential => {
                 formatter.write_str("the key already has this security key credential")
             }
             Self::WrongRelyingParty => write!(
                 formatter,
-                "the security key credential is not for the relying party {RP_ID}"
+                "the security key credential isn't for the relying party {RP_ID}"
             ),
-            Self::InvalidFlags => formatter.write_str("the security key flags are not valid"),
+            Self::InvalidFlags => formatter.write_str("the security key flags aren't valid"),
             Self::TooLong(field) => write!(formatter, "the {field} is too long"),
             Self::ControlCharacter(field) => {
                 write!(
@@ -513,7 +513,7 @@ impl sealed::Sealed for Mldsa87P384Secret {}
 impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
     const ALGORITHM: &'static str = composite::ALGORITHM;
     const COMPOSITE_SECRET_LENGTH: usize = composite::SEED_LENGTH;
-    const WRONG_ALGORITHM: FormatError = FormatError("the key is not an ssh-mldsa44-ed25519 key");
+    const WRONG_ALGORITHM: FormatError = FormatError("the key isn't an ssh-mldsa44-ed25519 key");
     type PublicKey = CompositePublicKey;
     type Secret = CompositeSeed;
     type SecretBytes = [u8; composite::SEED_LENGTH];
@@ -580,7 +580,7 @@ impl AlgorithmSecret for CompositeSeed {
 impl CompositeAlgorithm for Mldsa87P384Algorithm {
     const ALGORITHM: &'static str = mldsa87_p384::ALGORITHM;
     const COMPOSITE_SECRET_LENGTH: usize = mldsa87_p384::SECRET_LENGTH;
-    const WRONG_ALGORITHM: FormatError = FormatError("the key is not an ssh-mldsa87-p384 key");
+    const WRONG_ALGORITHM: FormatError = FormatError("the key isn't an ssh-mldsa87-p384 key");
     type PublicKey = Mldsa87P384PublicKey;
     type Secret = Mldsa87P384Secret;
     type SecretBytes = [u8; mldsa87_p384::SECRET_LENGTH];
@@ -894,7 +894,7 @@ impl<K: CompositeAlgorithm> KeyFileOf<K> {
     pub fn decode(body: &[u8]) -> Result<Self, KeyFileError> {
         let mut reader = Reader::new(body);
         if reader.str()? != MAGIC {
-            return Err(FormatError("the file is not an agent-crabs key").into());
+            return Err(FormatError("the file isn't an agent-crabs key").into());
         }
         let Some(public_key) = K::from_ssh_public_key(PublicKey::from_blob(reader.string()?)?)
         else {
@@ -1455,7 +1455,7 @@ mod tests {
                         && changed_file.payload_nonce == file.payload_nonce;
                     assert!(
                         changed_file.check_wrap(index, &output).is_err() || unchanged_path,
-                        "bit {bit} of byte {position} was not detected"
+                        "bit {bit} of byte {position} wasn't detected"
                     );
                 }
             }
@@ -1486,7 +1486,7 @@ mod tests {
                         && changed_file.payload_nonce == file.payload_nonce;
                     assert!(
                         result.is_err() || unchanged_path,
-                        "bit {bit} of byte {position} was not detected"
+                        "bit {bit} of byte {position} wasn't detected"
                     );
                 }
             }

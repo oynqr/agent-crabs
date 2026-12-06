@@ -184,7 +184,7 @@ pub fn parse_authenticator_data(
     } else {
         let extensions = take_cbor(&mut bytes)?;
         if extensions.as_map().is_none() {
-            return Err(CtapError::Protocol("the extensions are not a map"));
+            return Err(CtapError::Protocol("the extensions aren't a map"));
         }
         Some(extensions)
     };
@@ -280,11 +280,11 @@ fn check_verification(
     user_presence: bool,
 ) -> Result<(), CtapError> {
     if user_presence && !data.user_present() {
-        return Err(CtapError::Protocol("the security key was not touched"));
+        return Err(CtapError::Protocol("the security key wasn't touched"));
     }
     if verification.verifies_user() && !data.user_verified() {
         return Err(CtapError::Protocol(
-            "the security key did not verify the user",
+            "the security key didn't verify the user",
         ));
     }
     Ok(())
@@ -418,7 +418,7 @@ pub fn make_credential<T: Transport>(
     check_verification(&data, request.verification, true)?;
     if data.extension(EXTENSION_HMAC_SECRET) != Some(&Value::Bool(true)) {
         return Err(CtapError::Protocol(
-            "the security key did not enable hmac-secret",
+            "the security key didn't enable hmac-secret",
         ));
     }
     let cred_protect = data
@@ -426,7 +426,7 @@ pub fn make_credential<T: Transport>(
         .and_then(Value::as_unsigned);
     if request.cred_protect.is_some() && cred_protect != request.cred_protect {
         return Err(CtapError::Protocol(
-            "the security key did not apply the credential protection",
+            "the security key didn't apply the credential protection",
         ));
     }
     let hmac_secret_output = request

@@ -46,13 +46,13 @@ pub fn default_socket() -> io::Result<PathBuf> {
     let user = std::env::var("USER").map_err(|_| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "the USER variable is not set; give the socket with --socket",
+            "The USER variable isn't set. Specify the socket with --socket.",
         )
     })?;
     user_socket(&user, SOCKET_NAME).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the USER variable is not a valid user name",
+            "The USER variable isn't a valid user name.",
         )
     })
 }
@@ -171,15 +171,13 @@ pub fn serve(
         version: PROTOCOL_VERSION,
     })?;
     let hello =
-        receive_frame(&mut reader)?.ok_or_else(|| invalid("the daemon closed the connection"))?;
+        receive_frame(&mut reader)?.ok_or_else(|| invalid("the agent closed the connection"))?;
     match DaemonMessage::decode(&hello.payload) {
         Ok(DaemonMessage::Hello {
             version: PROTOCOL_VERSION,
         }) => {}
         _ => {
-            return Err(invalid(
-                "the daemon did not start with a known hello message",
-            ));
+            return Err(invalid("the agent didn't start with a known hello message"));
         }
     }
     let state = Arc::new(PromptState::default());
@@ -203,7 +201,7 @@ pub fn serve(
     let announcer_ended = announcer.join().is_ok();
     if !(presentation_ended && announcer_ended) {
         return Err(io::Error::other(
-            "a thread of the prompt broker stopped unexpectedly",
+            "a thread of the prompt service stopped unexpectedly",
         ));
     }
     result
@@ -222,7 +220,7 @@ fn read_messages(
     }) = receive_frame(reader)?
     {
         let message = DaemonMessage::decode(&payload)
-            .map_err(|_| invalid("the daemon sent a message with an unknown format"))?;
+            .map_err(|_| invalid("the agent sent a message with an unknown format"))?;
         let descriptor = descriptors.into_iter().next();
         match message {
             DaemonMessage::Describe { id } => {
@@ -254,7 +252,7 @@ fn read_messages(
                     return Err(io::Error::other("the notice thread stopped"));
                 }
             }
-            DaemonMessage::Hello { .. } => return Err(invalid("the daemon sent a second hello")),
+            DaemonMessage::Hello { .. } => return Err(invalid("the agent sent a second hello")),
         }
     }
     Ok(())
@@ -326,7 +324,11 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
             UnixStream::connect(&socket).map_err(|error| {
                 io::Error::new(
                     error.kind(),
-                    format!("cannot connect to {}: {error}", socket.display()),
+                    format!(
+                        "can't connect to {}: {}",
+                        socket.display(),
+                        crate::storage::reason(&error)
+                    ),
                 )
             })
         },

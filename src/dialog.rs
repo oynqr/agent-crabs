@@ -361,10 +361,7 @@ pub fn content(kind: &PromptKind) -> Content {
         PromptKind::Pin { retries } => Content {
             title: "Security Key PIN",
             icon: "dialog-password",
-            heading: retries.map_or_else(
-                || "Type the PIN of the security key.".into(),
-                |retries| format!("Type the PIN of the security key ({retries} attempts remain)."),
-            ),
+            heading: format!("{}.", tty::pin_request(*retries)),
             asks_pin: true,
             accept: OK,
             accept_icon: "dialog-ok",
@@ -476,7 +473,7 @@ fn show(request: &WindowRequest, ready: File) -> io::Result<Answer> {
     }
     if backend.ready.is_some() {
         return Err(io::Error::other(format!(
-            "the prompt window did not open (status {status})"
+            "The prompt window didn't open (status {status})."
         )));
     }
     Ok(backend.answer.take().unwrap_or(Answer::Cancelled))
@@ -487,7 +484,7 @@ pub fn run() -> io::Result<()> {
     let frame = read_frame(&mut io::stdin().lock())?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "the prompt command sent no request",
+            "The prompt window received no request.",
         )
     })?;
     let request = WindowRequest::decode(&frame)
@@ -513,7 +510,7 @@ mod tests {
         let pin = content(&PromptKind::Pin { retries: Some(4) });
         assert_eq!(
             pin.heading,
-            "Type the PIN of the security key (4 attempts remain)."
+            "Enter the PIN for the security key (4 attempts remain)."
         );
         assert!(pin.asks_pin);
         assert!(!pin.return_accepts);

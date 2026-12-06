@@ -111,9 +111,9 @@
         assert exposure < maximum_exposure, report
 
     def forget_count():
-        return int(machine.succeed(f"journalctl -u {daemon} --grep 'removed 0 tickets' -o cat | wc -l").strip())
+        return int(machine.succeed(f"journalctl -u {daemon} --grep 'ended 0 tickets' -o cat | wc -l").strip())
 
-    with subtest("root removes the tickets of a user"):
+    with subtest("root ends the tickets of a user"):
         machine.succeed("agent-crabs forget --all --user alice")
         assert forget_count() == 1
         machine.succeed("systemctl start agent-crabs-forget.service")

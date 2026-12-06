@@ -29,12 +29,12 @@ use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
 use crate::requester::Requester;
 
-pub const NO_KEY_CREATION: &str = "this agent cannot make keys";
+pub const NO_KEY_CREATION: &str = "This agent can't create keys.";
 pub const NO_PROMPT_BROKER: &str =
-    "no prompt program is running; log in to the desktop or start \"agent-crabs prompt\"";
+    "The prompt service isn't running. Log in to the desktop, or run \"agent-crabs prompt\".";
 const CREDENTIAL_USER_NAME: &str = "agent-crabs";
 const UNNAMED_LABEL: &str = "security key";
-const MAKE_OPERATION: &str = "make a new key";
+const MAKE_OPERATION: &str = "create a new key";
 const ADD_OPERATION: &str = "add a security key to the key";
 
 pub struct CreateRequest<'a> {
@@ -363,7 +363,7 @@ where
         .and_then(|steps| steps.checked_add(config.probe_timeout))
         .and_then(|duration| Instant::now().checked_add(duration))
     else {
-        return Err("the configured timeouts are too long".into());
+        return Err("The configured timeouts are too long.".into());
     };
     let public_key = S::Algorithm::ssh_public_key(&seed.secret_public_key());
     let fingerprint = public_key.fingerprint();
@@ -395,18 +395,18 @@ where
     match signer.run(deadline, move || job.run()) {
         Some(Ok(created)) => {
             log::notice(format_args!(
-                "made the key {fingerprint} with {} security keys for process {pid}",
+                "created the key {fingerprint} with {} security keys for process {pid}",
                 created.file.wraps().len()
             ));
             Ok(created)
         }
         Some(Err(error)) => {
             log::warning(format_args!(
-                "did not make a key for process {pid}: {error}"
+                "didn't create a key for process {pid}: {error}"
             ));
             Err(error.to_string())
         }
-        None => Err("the security key operation did not end in time".into()),
+        None => Err("The security key operation timed out.".into()),
     }
 }
 
@@ -501,7 +501,7 @@ impl Addition {
                     }
                     Err(error) => {
                         log::info(format_args!(
-                            "the security key {} was not searched: {error}",
+                            "the security key {} wasn't searched: {error}",
                             candidate.label
                         ));
                         can_verify_user(&candidate).then_some(candidate)
@@ -545,7 +545,7 @@ impl Addition {
         }
         drop(candidates);
         self.job.set_operation(format!(
-            "{ADD_OPERATION}: touch a security key that the key uses now"
+            "{ADD_OPERATION}: touch a security key that the key already uses"
         ));
         let (index, output) = self.job.unlock_any(&file)?;
         let dek = file.unwrap_dek(index, &output)?;
@@ -633,7 +633,7 @@ where
         .and_then(|steps| steps.checked_add(config.device_wait))
         .and_then(|duration| Instant::now().checked_add(duration))
     else {
-        return Err("the configured timeouts are too long".into());
+        return Err("The configured timeouts are too long.".into());
     };
     let fingerprint = request.key.public_key.fingerprint();
     let interaction = key_interaction(
@@ -664,11 +664,11 @@ where
         Some(Ok(())) => Ok(()),
         Some(Err(error)) => {
             log::warning(format_args!(
-                "did not {operation} for {fingerprint} and process {pid}: {error}"
+                "didn't {operation} for {fingerprint} and process {pid}: {error}"
             ));
             Err(error.to_string())
         }
-        None => Err("the security key operation did not end in time".into()),
+        None => Err("The security key operation timed out.".into()),
     }
 }
 
@@ -686,7 +686,7 @@ where
         .and_then(|steps| steps.checked_add(config.device_wait))
         .and_then(|duration| Instant::now().checked_add(duration))
     else {
-        return Err("the configured timeouts are too long".into());
+        return Err("The configured timeouts are too long.".into());
     };
     let fingerprint = request.key.public_key.fingerprint();
     let interaction = key_interaction(
@@ -717,11 +717,11 @@ where
         }
         Some(Err(error)) => {
             log::warning(format_args!(
-                "did not add a security key to {fingerprint} for process {pid}: {error}"
+                "didn't add a security key to {fingerprint} for process {pid}: {error}"
             ));
             Err(error.to_string())
         }
-        None => Err("the security key operation did not end in time".into()),
+        None => Err("The security key operation timed out.".into()),
     }
 }
 

@@ -143,7 +143,7 @@ pub struct UnavailableSigner;
 impl Signer for UnavailableSigner {
     fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>> {
         log::warning(format_args!(
-            "refused to sign with {}: signing is not available",
+            "refused to sign with {}: signing isn't available",
             request.key.public_key.fingerprint()
         ));
         None
@@ -500,7 +500,7 @@ impl Daemon {
             _ if name.ends_with(VENDOR_EXTENSION_SUFFIX) => {
                 if !self.vendor_extension_permitted(peer, session) {
                     log::warning(format_args!(
-                        "refused the extension {name} for process {}: the connection is bound to an SSH session or the process is not permitted",
+                        "refused the extension {name} for process {}: the connection is bound to an SSH session or the process isn't allowed",
                         peer.pid
                     ));
                     return status(false);
@@ -579,7 +579,7 @@ impl Daemon {
                 None => return status(false),
             },
             _ if peer.uid != ROOT_UID => {
-                Err("only root may show or change the salt secret".to_owned())
+                Err("Only root can print or change the salt secret.".to_owned())
             }
             SALT_EXPORT_EXTENSION => management.export_salt().map(|text| payload.put_str(&text)),
             SALT_IMPORT_EXTENSION => match salt_text(contents) {
@@ -629,7 +629,7 @@ impl Daemon {
                 },
                 _ => {
                     log::info(format_args!(
-                        "process {} asked to remove the tickets of its terminal, but it has no terminal",
+                        "process {} asked to end the tickets of its terminal, but it has no terminal",
                         peer.pid
                     ));
                     return false;
@@ -639,8 +639,9 @@ impl Daemon {
         };
         let forgotten = self.signer.forget(scope);
         log::notice(format_args!(
-            "process {} removed {forgotten} tickets",
-            peer.pid
+            "process {} ended {forgotten} {}",
+            peer.pid,
+            if forgotten == 1 { "ticket" } else { "tickets" }
         ));
         true
     }
@@ -658,7 +659,7 @@ impl Daemon {
             }
             Err(error) => {
                 log::info(format_args!(
-                    "process {} did not lock the agent: {error:?}",
+                    "process {} didn't lock the agent: {error:?}",
                     peer.pid
                 ));
                 false
@@ -682,7 +683,7 @@ impl Daemon {
             }
             Err(error) => {
                 log::info(format_args!(
-                    "process {} did not unlock the agent: {error:?}",
+                    "process {} didn't unlock the agent: {error:?}",
                     peer.pid
                 ));
                 false
@@ -708,7 +709,7 @@ impl Daemon {
         else {
             return match add.key {
                 AddedKey::PlaintextComposite => refuse(
-                    "the post-quantum key is not encrypted; use agent-crabs import to add it",
+                    "the post-quantum key isn't encrypted. To add it, run agent-crabs import",
                 ),
                 _ => refuse("only security key (sk-ssh-ed25519) keys can be added"),
             };
@@ -741,7 +742,7 @@ impl Daemon {
             Some(Ok(certificate)) if *certificate.key() == plain => {
                 PublicKey::Certificate(Arc::new(certificate))
             }
-            Some(Ok(_)) => return refuse("the certificate is not for this key"),
+            Some(Ok(_)) => return refuse("the certificate isn't for this key"),
             Some(Err(error)) => return refuse(&error.to_string()),
         };
         let fingerprint = public_key.fingerprint();
@@ -926,7 +927,7 @@ impl Daemon {
         let id = match self.table.insert(&stream) {
             Ok(id) => id,
             Err(error) => {
-                log::warning(format_args!("a client connection is not usable: {error}"));
+                log::warning(format_args!("a client connection isn't usable: {error}"));
                 return;
             }
         };
@@ -946,20 +947,20 @@ impl Daemon {
         let peer = match Peer::of(&stream) {
             Ok(peer) => peer,
             Err(error) => {
-                log::warning(format_args!("a prompt broker has no credentials: {error}"));
+                log::warning(format_args!("a prompt service has no credentials: {error}"));
                 return;
             }
         };
         if !is_permitted(SocketKind::Prompt, self.owner, peer.uid) {
             log::warning(format_args!(
-                "refused the prompt broker connection of process {} with uid {}",
+                "refused the prompt service connection of process {} with uid {}",
                 peer.pid, peer.uid
             ));
             return;
         }
         let Some(slot) = Slot::take(&self.pending_brokers, MAXIMUM_PENDING_BROKERS) else {
             log::warning(format_args!(
-                "refused the prompt broker of process {}: too many connections",
+                "refused the prompt service of process {}: too many connections",
                 peer.pid
             ));
             return;
@@ -974,17 +975,17 @@ impl Daemon {
                     .register(stream, Instant::now() + REGISTER_TIMEOUT)
                 {
                     Ok(()) => log::notice(format_args!(
-                        "the prompt broker of process {} is registered",
+                        "the prompt service of process {} is registered",
                         peer.pid
                     )),
                     Err(error) => log::warning(format_args!(
-                        "refused the prompt broker of process {}: {error}",
+                        "refused the prompt service of process {}: {error}",
                         peer.pid
                     )),
                 }
             });
         if let Err(error) = spawned {
-            log::error(format_args!("no thread for a prompt broker: {error}"));
+            log::error(format_args!("no thread for a prompt service: {error}"));
         }
     }
 
@@ -994,7 +995,7 @@ impl Daemon {
                 Ok(stream) => admit(stream),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    log::error(format_args!("a connection was not accepted: {error}"));
+                    log::error(format_args!("a connection wasn't accepted: {error}"));
                     thread::sleep(ACCEPT_RETRY_DELAY);
                 }
             }

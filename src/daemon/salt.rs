@@ -50,7 +50,7 @@ fn read_secret_as(path: &Path, text_permitted: bool) -> io::Result<Option<SaltSe
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the salt secret {} must be a file of exactly {SECRET_LENGTH} bytes",
+                "The salt secret file {} must have exactly {SECRET_LENGTH} bytes.",
                 path.display()
             ),
         ));
@@ -60,7 +60,7 @@ fn read_secret_as(path: &Path, text_permitted: bool) -> io::Result<Option<SaltSe
     if file.read(&mut [0])? != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the salt secret became longer while it was read",
+            "The salt secret file changed while the agent read it.",
         ));
     }
     Ok(Some(SaltSecret::from_bytes(&bytes)))
@@ -89,7 +89,7 @@ fn not_export_text(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!(
-            "the salt secret {} must be the text that agent-crabs salt-secret export writes",
+            "The salt secret file {} must contain the text that agent-crabs salt-secret export writes.",
             path.display()
         ),
     )
@@ -124,7 +124,7 @@ pub fn load(
     open(credentials, state, may_generate)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "there are keys but no salt secret; restore or declare the salt secret of these keys",
+            "The agent has keys but no salt secret. Restore the salt secret from a backup, or declare it in the configuration.",
         )
     })
 }

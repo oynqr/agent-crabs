@@ -26,21 +26,30 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HELP_WIDTH: usize = 79;
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
 
-const ABOUT: &str = "agent-crabs is an SSH agent. It keeps post-quantum SSH keys encrypted. \
-                     To use a key, you touch a FIDO2 security key.";
+const ABOUT: &str = "agent-crabs is an SSH agent that stores post-quantum SSH keys in encrypted \
+                     form. To use a key, you touch a FIDO2 security key.";
 const AFTER_HELP: &str = "\
-<key> is the fingerprint of a key. The list command shows it.
+<key> is the fingerprint of a key. Run the list command to display it.
 
 Examples:
-  agent-crabs keygen -o ~/.ssh/id_mldsa.pub
-  agent-crabs export SHA256:...
-  sudo agent-crabs salt-secret export \\
-    --socket /run/agent-crabs/<user>/agent.sock";
+  Create a key and write its public key to a file:
+    agent-crabs keygen -o ~/.ssh/id_mldsa.pub
+
+  Print the key file of a key:
+    agent-crabs export SHA256:...
+
+  Export the salt secret of a user. Run the command as root, and replace <user>
+  with the name of the user:
+    sudo agent-crabs salt-secret export \\
+      --socket /run/agent-crabs/<user>/agent.sock";
 const TEMPLATE: &str = "{usage-heading} {usage}\n\n{about-with-newline}\n{all-args}{after-help}";
-const USAGE: &str = "agent-crabs <command> [options]";
+const USAGE: &str = "agent-crabs <command> [OPTIONS]";
 const HELP: &str = "help";
 const SOCKET_HELP: &str = "Use the agent socket at this path. The default is the value of \
-                           SSH_AUTH_SOCK. Root gives the socket of the user (see agent-crabs --help).";
+                           SSH_AUTH_SOCK. As root, set this option to the socket of the user.";
+const PROMPT_SOCKET_HELP: &str = "Connect to the prompt socket of the agent at this path. The \
+                                  default is /run/agent-crabs/<user>/prompt.sock, where <user> is \
+                                  the value of USER.";
 const FINGERPRINT_HELP: &str = "The fingerprint of the key.";
 const DEFAULT_MINIMUM_DEVICES: &str = "1";
 const LOG_LEVELS: [&str; 5] = ["error", "warning", "notice", "info", "debug"];
@@ -141,16 +150,21 @@ enum KeyType {
 }
 
 fn ticket_purpose(text: &str) -> Result<TicketPurpose, String> {
-    TicketPurpose::parse(text).ok_or_else(|| format!("unknown ticket purpose \"{text}\""))
+    TicketPurpose::parse(text).ok_or_else(|| {
+        format!(
+            "\"{text}\" isn't a ticket purpose. Use userauth, userauth:<host key fingerprint>, sshsig, or sshsig:<namespace>."
+        )
+    })
 }
 
 fn log_level(name: &str) -> Result<Level, String> {
-    Level::from_name(name).ok_or_else(|| format!("unknown log level \"{name}\""))
+    Level::from_name(name).ok_or_else(|| format!("\"{name}\" isn't a log level."))
 }
 
 fn user_socket(name: &str) -> Result<PathBuf, String> {
-    broker::user_socket(name, broker::AGENT_SOCKET_FILE_NAME)
-        .ok_or_else(|| "the user name is not valid".to_owned())
+    broker::user_socket(name, broker::AGENT_SOCKET_FILE_NAME).ok_or_else(|| {
+        "the user name can't be empty, \".\", or \"..\", and it can't contain \"/\".".to_owned()
+    })
 }
 
 fn devices() -> RangedU64ValueParser<u32> {
@@ -178,6 +192,18 @@ struct Socket {
 }
 
 #[derive(Debug, Args)]
+struct PromptSocket {
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::AnyPath,
+        allow_hyphen_values = true,
+        help = PROMPT_SOCKET_HELP
+    )]
+    socket: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct KeyFlags {
     #[arg(
         short = 'o',
@@ -185,7 +211,8 @@ struct KeyFlags {
         value_name = "path",
         allow_hyphen_values = true,
         value_hint = ValueHint::FilePath,
-        help = "Write the public key to this new file. The default is the standard output."
+        help = "Write the public key to this new file. The default is the standard output. If the \
+                command can't write the file, it prints the key."
     )]
     output: Option<PathBuf>,
     #[arg(
@@ -193,8 +220,9 @@ struct KeyFlags {
         value_name = "path",
         value_hint = ValueHint::FilePath,
         allow_hyphen_values = true,
-        help = "Add a line for the key to this allowed signers file for git. The comment is the \
-                principal."
+        help = "Add a line for the key to this allowed signers file for git. The comment of the \
+                key is the principal. It can't contain spaces, commas, quotation marks, *, ?, or \
+                !, and can't start with #."
     )]
     allowed_signers: Option<PathBuf>,
     #[arg(
@@ -202,7 +230,7 @@ struct KeyFlags {
         value_name = "number",
         value_parser = devices(),
         default_value = DEFAULT_MINIMUM_DEVICES,
-        help = "Make the key only if this number of security keys is connected."
+        help = "Create the key only if at least this number of security keys is connected."
     )]
     minimum_devices: u32,
     #[arg(
@@ -221,7 +249,7 @@ struct Keygen {
         long,
         value_name = "text",
         allow_hyphen_values = true,
-        help = "Give this comment to the key. The default is <user>@<host>."
+        help = "Set the comment of the key. The default is <user>@<host>."
     )]
     comment: Option<String>,
     #[arg(
@@ -230,7 +258,7 @@ struct Keygen {
         value_name = "type",
         value_enum,
         default_value_t = KeyType::MlDsa44Ed25519,
-        help = "Make a key of this type."
+        help = "Set the type of the key."
     )]
     key_type: KeyType,
     #[command(flatten)]
@@ -242,7 +270,7 @@ struct Import {
     #[arg(
         value_name = "path",
         value_hint = ValueHint::FilePath,
-        help = "The private key file."
+        help = "The OpenSSH private key file."
     )]
     path: PathBuf,
     #[arg(
@@ -250,8 +278,8 @@ struct Import {
         long,
         value_name = "text",
         allow_hyphen_values = true,
-        help = "Give this comment to the key. The default is the comment in the file. The \
-                --allowed-signers option needs this option."
+        help = "Set the comment of the key. The default is the comment in the file. If you use \
+                --allowed-signers, also specify this option."
     )]
     comment: Option<String>,
     #[command(flatten)]
@@ -278,7 +306,7 @@ struct Unenroll {
     key: String,
     #[arg(
         value_name = "security key",
-        help = "The name of the security key or its number in the output of the list command."
+        help = "The name of the security key, or its number in the output of the list command."
     )]
     security_key: String,
     #[command(flatten)]
@@ -303,7 +331,7 @@ struct Export {
         value_name = "path",
         allow_hyphen_values = true,
         value_hint = ValueHint::FilePath,
-        help = "Write the key file to this new file."
+        help = "Write the key file to this new file. The default is the standard output."
     )]
     output: Option<PathBuf>,
     #[command(flatten)]
@@ -315,7 +343,7 @@ struct Certify {
     #[arg(
         value_name = "path",
         value_hint = ValueHint::FilePath,
-        help = "The certificate file."
+        help = "The OpenSSH user certificate file."
     )]
     path: String,
     #[command(flatten)]
@@ -324,7 +352,7 @@ struct Certify {
 
 #[derive(Debug, Args)]
 struct Forget {
-    #[arg(long, help = "Remove all tickets.")]
+    #[arg(long, help = "End all tickets.")]
     all: bool,
     #[arg(
         long,
@@ -332,7 +360,7 @@ struct Forget {
         value_parser = user_socket,
         value_hint = ValueHint::Username,
         conflicts_with = "socket",
-        help = "Use the agent of this user. Root uses this option."
+        help = "Use the agent of this user. As root, use this option instead of --socket."
     )]
     user: Option<PathBuf>,
     #[command(flatten)]
@@ -341,59 +369,62 @@ struct Forget {
 
 #[derive(Debug, Subcommand)]
 enum Salt {
-    #[command(about = "Write the salt secret as text.")]
+    #[command(about = "Print the salt secret as text.")]
     Export(Socket),
     #[command(
-        about = "Read the text of a salt secret from the standard input and use it. This works \
-                 only if no key uses the current salt secret."
+        about = "Read a salt secret from the standard input and use it.",
+        long_about = "Read a salt secret from the standard input and use it. The command works \
+                      only if no key uses the current salt secret."
     )]
     Import(Socket),
     #[command(
-        about = "Make a new salt secret. This works only if no key uses the current salt \
-                 secret. If the salt secret is missing, it works only if no key file exists."
+        about = "Generate a new salt secret.",
+        long_about = "Generate a new salt secret. The command works only if no key uses the \
+                      current salt secret. If the salt secret is missing, the command works \
+                      only if no key file exists."
     )]
     Generate(Socket),
 }
 
 #[derive(Debug, Args)]
 struct Daemon {
-    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "The agent socket.")]
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "Listen for agent connections on this socket.")]
     agent_socket: Option<PathBuf>,
-    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "The prompt socket.")]
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "Listen for the prompt service on this socket.")]
     prompt_socket: Option<PathBuf>,
-    #[arg(long, value_name = "path", value_hint = ValueHint::DirPath, help = "The state directory.")]
+    #[arg(long, value_name = "path", value_hint = ValueHint::DirPath, help = "Store keys and the salt secret in this directory.")]
     state_directory: Option<PathBuf>,
-    #[arg(long, value_name = "seconds", value_parser = seconds(), help = "The time to wait for a touch.")]
+    #[arg(long, value_name = "seconds", value_parser = seconds(), help = "Wait this number of seconds for a touch.")]
     touch_timeout: Option<u64>,
     #[arg(
         long,
         value_name = "seconds",
         value_parser = seconds(),
-        help = "The time to wait for a security key."
+        help = "Wait this number of seconds for a security key."
     )]
     device_wait: Option<u64>,
-    #[arg(long, value_name = "minutes", value_parser = minutes(), help = "The lifetime of a ticket.")]
+    #[arg(long, value_name = "minutes", value_parser = minutes(), help = "Keep a ticket for this number of minutes.")]
     ticket_minutes: Option<u64>,
     #[arg(
         long = "ticket-program",
         value_name = "path",
-        help = "A program that can use tickets."
+        help = "Allow tickets for this program. Repeat the option to allow more programs."
     )]
     ticket_programs: Vec<String>,
     #[arg(
         long = "ticket-purpose",
         value_name = "purpose",
         value_parser = ticket_purpose,
-        help = "A purpose that tickets permit."
+        help = "Allow tickets for this purpose. Repeat the option to allow more purposes."
     )]
     ticket_purposes: Vec<TicketPurpose>,
-    #[arg(long, help = "Permit tickets for forwarded connections.")]
+    #[arg(long, help = "Allow tickets for forwarded connections.")]
     allow_forwarded_tickets: bool,
     #[arg(
         long,
         value_name = "level",
         value_parser = PossibleValuesParser::new(LOG_LEVELS).try_map(|name| log_level(&name)),
-        help = "The log level."
+        help = "Log only messages of this level or of a higher level."
     )]
     log_level: Option<Level>,
 }
@@ -401,38 +432,46 @@ struct Daemon {
 #[derive(Debug, Subcommand)]
 enum Selected {
     #[command(
-        about = "Make a new key. Each connected security key can decrypt the new key. Connect \
-                 two or more security keys. Touch each security key two times.",
+        about = "Create a key that every connected security key can decrypt.",
+        long_about = "Create a key that every connected security key can decrypt. Connect two or \
+                      more security keys, and touch each security key twice.",
         args_override_self = true
     )]
     Keygen(Keygen),
     #[command(
-        about = "Move an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key file of OpenSSH \
-                 into the agent. The file must not have a passphrase.",
+        about = "Move an OpenSSH private key file into the agent.",
+        long_about = "Move an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 OpenSSH private key \
+                      file into the agent. The file can't have a passphrase.",
         args_override_self = true
     )]
     Import(Import),
     #[command(
-        about = "Add a security key that can decrypt <key>. Connect the security key. Touch one \
-                 of the security keys that can decrypt the key, then touch the new security key \
-                 two times.",
+        about = "Add a security key that can decrypt a key.",
+        long_about = "Add a security key that can decrypt <key>. Connect the new security key. \
+                      Touch one of the security keys that can already decrypt the key, and then \
+                      touch the new security key twice.",
         args_override_self = true
     )]
     Enroll(Enroll),
     #[command(
-        about = "Remove <security key> from <key>. Touch one of the other security keys that can \
-                 decrypt the key. The command refuses to remove the last security key that can \
-                 decrypt the key.",
+        about = "Remove a security key from a key.",
+        long_about = "Remove <security key> from <key>. Touch one of the other security keys that \
+                      can decrypt the key. The command fails for the last security key that can \
+                      decrypt the key.",
         args_override_self = true
     )]
     Unenroll(Unenroll),
     #[command(
-        about = "Remove a stored key. Touch one of its security keys. Root needs no touch.",
+        about = "Delete a stored key.",
+        long_about = "Delete a stored key. Touch one of its security keys. Root doesn't need to \
+                      touch a security key.",
         args_override_self = true
     )]
     Delete(Key),
     #[command(
-        about = "Show the key file of a key. Touch one of its security keys. Root needs no touch.",
+        about = "Print the key file of a key.",
+        long_about = "Print the key file of a key. Touch one of its security keys. Root doesn't \
+                      need to touch a security key.",
         args_override_self = true
     )]
     Export(Export),
@@ -442,27 +481,29 @@ enum Selected {
     )]
     Certify(Certify),
     #[command(
-        about = "Remove the certificate of a stored key.",
+        about = "Delete the certificate of a stored key.",
         args_override_self = true
     )]
     Uncertify(Key),
     #[command(
-        about = "Show each key (declared, stored or added with ssh-add), its fingerprint and the \
-                 security keys that can decrypt it. Show problems with key files and \
-                 constraints.",
+        about = "List the keys of the agent and the problems with key files and constraints.",
+        long_about = "List each key with its source, its fingerprint, and the security keys that \
+                      can decrypt it. The source is declared (in the configuration), stored \
+                      (created or imported with agent-crabs), or added (with ssh-add). The \
+                      command also reports problems with key files and constraints.",
         args_override_self = true
     )]
     List(Socket),
     #[command(
-        about = "Show if the agent is locked, the number of keys and tickets, and the state of \
-                 the salt secret.",
+        about = "Print whether the agent is locked, the number of keys and tickets, and the \
+                 state of the salt secret.",
         args_override_self = true
     )]
     Status(Socket),
-    #[command(about = "Remove the tickets of this terminal.")]
+    #[command(about = "End the tickets of this terminal.")]
     Forget(Forget),
     #[command(
-        about = "Export, import or generate the salt secret. Only root can use this command.",
+        about = "Export, import, or generate the salt secret. Only root can run this command.",
         subcommand_value_name = "command",
         args_override_self = true
     )]
@@ -470,27 +511,35 @@ enum Selected {
         #[command(subcommand)]
         command: Salt,
     },
-    #[command(about = "Write the completion script for a shell.")]
+    #[command(about = "Print the completion script for a shell.")]
     Completions {
-        #[arg(value_name = "shell", value_enum, help = "The shell.")]
+        #[arg(
+            value_name = "shell",
+            value_enum,
+            help = "The shell to print the script for."
+        )]
         shell: CompletionShell,
     },
-    #[command(about = "Show the version.")]
+    #[command(about = "Print the version.")]
     Version,
-    #[command(about = "Show this help text or the help text of a command.")]
+    #[command(about = "Print this help text or the help text of a command.")]
     Help {
-        #[arg(value_name = "command", value_parser = PossibleValuesParser::new(HELP_TOPICS))]
+        #[arg(
+            value_name = "command",
+            value_parser = PossibleValuesParser::new(HELP_TOPICS),
+            help = "The command to print the help text of."
+        )]
         command: Option<String>,
     },
     #[command(about = "Start the agent.", hide = true, args_override_self = true)]
     Daemon(Daemon),
     #[command(
-        about = "Show the requests of the agent to you.",
+        about = "Start the prompt service, which displays the requests of the agent.",
         hide = true,
         args_override_self = true
     )]
-    Prompt(Socket),
-    #[command(about = "Show one request in a window.", hide = true)]
+    Prompt(PromptSocket),
+    #[command(about = "Display one request in a window.", hide = true)]
     PromptWindow,
 }
 
@@ -510,9 +559,9 @@ enum Selected {
     disable_help_subcommand = true
 )]
 struct Arguments {
-    #[arg(short = 'h', long, exclusive = true, help = "Show this help text.")]
+    #[arg(short = 'h', long, exclusive = true, help = "Print this help text.")]
     help: bool,
-    #[arg(short = 'V', long, exclusive = true, help = "Show the version.")]
+    #[arg(short = 'V', long, exclusive = true, help = "Print the version.")]
     version: bool,
     #[command(subcommand)]
     selected: Option<Selected>,
@@ -523,7 +572,7 @@ fn help_flag() -> Arg {
         .short('h')
         .long(HELP)
         .action(ArgAction::Help)
-        .help("Show this help text.")
+        .help("Print this help text.")
 }
 
 fn with_help(command: clap::Command) -> clap::Command {
@@ -677,7 +726,7 @@ where
     }
     match parsed.selected {
         Some(chosen) => selected(chosen),
-        None => Err(root.error(ErrorKind::MissingSubcommand, "a command is necessary")),
+        None => Err(root.error(ErrorKind::MissingSubcommand, "a command is required")),
     }
 }
 

@@ -50,19 +50,18 @@ const SK_COUNTER_LENGTH: usize = 4;
 const SK_SIGNED_DATA_LENGTH: usize =
     SHA256_LENGTH + SK_FLAGS_LENGTH + SK_COUNTER_LENGTH + SHA256_LENGTH;
 
-const UNKNOWN_TYPE: FormatError = FormatError("the host key type is not supported");
-const WRONG_CURVE: FormatError = FormatError("the curve name does not agree with the key type");
-const BAD_POINT: FormatError = FormatError("the host key is not a valid curve point");
-const BAD_RSA_KEY: FormatError = FormatError("the RSA host key is not valid");
+const UNKNOWN_TYPE: FormatError = FormatError("the host key type isn't supported");
+const WRONG_CURVE: FormatError = FormatError("the curve name doesn't agree with the key type");
+const BAD_POINT: FormatError = FormatError("the host key isn't a valid curve point");
+const BAD_RSA_KEY: FormatError = FormatError("the RSA host key isn't valid");
 const NESTED_CERTIFICATE: FormatError = FormatError("a certificate authority is a certificate");
-const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type is not known");
+const UNKNOWN_CERTIFICATE_TYPE: FormatError = FormatError("the certificate type isn't known");
 const TOO_MANY_PRINCIPALS: FormatError = FormatError("the certificate has too many principals");
-const BAD_PRINCIPAL: FormatError = FormatError("a certificate principal is not valid");
-const BAD_KEY_ID: FormatError = FormatError("the certificate key identifier is not valid");
+const BAD_PRINCIPAL: FormatError = FormatError("a certificate principal isn't valid");
+const BAD_KEY_ID: FormatError = FormatError("the certificate key identifier isn't valid");
 const NOT_USER_CERTIFICATE: FormatError =
-    FormatError("the key is not a user certificate of a supported key type");
-const BAD_CERTIFICATE_SIGNATURE: FormatError =
-    FormatError("the certificate signature is not valid");
+    FormatError("the key isn't a user certificate of a supported key type");
+const BAD_CERTIFICATE_SIGNATURE: FormatError = FormatError("the certificate signature isn't valid");
 
 #[derive(Debug, Clone)]
 enum Plain {

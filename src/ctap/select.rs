@@ -229,7 +229,7 @@ fn lookup_batch<T: Transport>(
                 (Some(id), _) if batch.contains(&id) => Ok(Some(id.to_vec())),
                 (None, [only]) => Ok(Some(only.to_vec())),
                 _ => Err(CtapError::Protocol(
-                    "getAssertion returned a credential that was not requested",
+                    "getAssertion returned a credential that wasn't requested",
                 )),
             }
         }
@@ -296,14 +296,14 @@ impl fmt::Display for PlanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::AlwaysUvEnabled => {
-                "the security key now always verifies the user; enroll it again for this key"
+                "the security key now always verifies the user. Enroll it again for this key"
             }
             Self::NoUserVerification => {
-                "the security key cannot verify the user; set a PIN on the security key"
+                "the security key can't verify the user. Set a PIN on the security key"
             }
             Self::NoPinProtocol => "the security key has no PIN protocol that the agent supports",
             Self::PinNotPermitted => {
-                "the security key does not permit the PIN for this operation; use its built-in user verification"
+                "the security key doesn't allow the PIN for this operation. Use the built-in user verification of the security key"
             }
         })
     }

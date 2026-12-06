@@ -106,7 +106,7 @@ pub enum ScriptJob {
 async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus::Result<()> {
     let path = path
         .to_str()
-        .ok_or_else(|| zbus::Error::Failure("the script path is not UTF-8".into()))?;
+        .ok_or_else(|| zbus::Error::Failure("the script path isn't UTF-8".into()))?;
     let reply = connection
         .call_method(
             Some(KWIN_SERVICE),
@@ -118,7 +118,7 @@ async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus:
         .await?;
     let id: i32 = reply.body().deserialize()?;
     if id < 0 {
-        return Err(zbus::Error::Failure("KWin did not load the script".into()));
+        return Err(zbus::Error::Failure("KWin didn't load the script".into()));
     }
     connection
         .call_method(

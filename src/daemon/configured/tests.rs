@@ -167,24 +167,21 @@ fn a_bad_rule_hides_its_key_and_a_bad_line_hides_all_keys() {
     for (rules, problem) in [
         (
             format!("{fingerprint} destination c.example"),
-            "no key for c.example",
+            "no host key for c.example",
         ),
         (
             format!("{fingerprint} destination alice@a.example>a.example"),
-            "cannot have a user",
+            "can't have a user",
         ),
         (format!("{fingerprint} destination alice@"), "has no host"),
-        (format!("{fingerprint} lifetime 5"), "the rule is not known"),
-        (
-            format!("{fingerprint} destination"),
-            "the rule is not known",
-        ),
+        (format!("{fingerprint} lifetime 5"), "the rule isn't known"),
+        (format!("{fingerprint} destination"), "the rule isn't known"),
         (
             format!(
                 "{fingerprint} destination {}",
                 "u".repeat(300) + "@a.example"
             ),
-            "not valid",
+            "aren't valid",
         ),
     ] {
         directory.write(CONSTRAINTS_NAME, &format!("{other} confirm\n{rules}\n"));
@@ -609,7 +606,7 @@ fn comments_and_odd_known_hosts_lines_are_handled_like_openssh() {
     );
     let mut problems = Vec::new();
     let configured = Configured::load(Some(&directory.0), &mut problems);
-    assert!(problems[0].contains("cannot have a user"), "{problems:?}");
+    assert!(problems[0].contains("can't have a user"), "{problems:?}");
     assert!(
         configured
             .constraints_for(&sk_parts().0.fingerprint())

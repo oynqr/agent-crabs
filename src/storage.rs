@@ -7,6 +7,37 @@ use std::path::Path;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const RANDOM_SUFFIX_LENGTH: usize = 8;
 
+pub fn lowercase_first(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(characters).collect()
+    })
+}
+
+pub fn end_with_period(text: &str) -> String {
+    let mut text = text.to_owned();
+    if !text.ends_with('.') {
+        text.push('.');
+    }
+    text
+}
+
+pub fn sentence(fragment: &str) -> String {
+    let mut characters = fragment.chars();
+    let text: String = characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    });
+    end_with_period(&text)
+}
+
+pub fn reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    let text = text
+        .rsplit_once(" (os error ")
+        .map_or(text.as_str(), |(text, _)| text);
+    lowercase_first(text.strip_suffix('.').unwrap_or(text))
+}
+
 fn random_suffix() -> io::Result<String> {
     let mut bytes = [0; RANDOM_SUFFIX_LENGTH];
     getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
@@ -21,7 +52,7 @@ pub fn write_atomically(directory: &Path, name: &str, contents: &[u8]) -> io::Re
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the file name is not valid",
+            "The file name isn't valid.",
         ));
     }
     let temporary = directory.join(format!(".{name}.{}.tmp", random_suffix()?));
@@ -78,6 +109,14 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_reason_is_a_lowercase_clause_without_a_final_period() {
+        let custom = io::Error::other("The file is too large.");
+        assert_eq!(reason(&custom), "the file is too large");
+        let system = io::Error::from_raw_os_error(2);
+        assert_eq!(reason(&system), "no such file or directory");
     }
 
     #[test]

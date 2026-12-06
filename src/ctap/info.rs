@@ -72,7 +72,7 @@ fn option(options: Option<&Value>, name: &str) -> Result<OptionState, CtapError>
         None => Ok(OptionState::Unsupported),
         Some(Value::Bool(false)) => Ok(OptionState::Disabled),
         Some(Value::Bool(true)) => Ok(OptionState::Enabled),
-        Some(_) => Err(CtapError::Protocol("an option is not a boolean")),
+        Some(_) => Err(CtapError::Protocol("an option isn't a boolean")),
     }
 }
 
@@ -85,38 +85,38 @@ fn unsigned(value: Option<&Value>, field: &'static str) -> Result<Option<u64>, C
 impl Info {
     pub fn parse(value: &Value) -> Result<Self, CtapError> {
         if value.as_map().is_none() {
-            return Err(CtapError::Protocol("getInfo did not return a map"));
+            return Err(CtapError::Protocol("getInfo didn't return a map"));
         }
         let versions = texts(
             value.get_unsigned_key(KEY_VERSIONS),
-            "the versions are not valid",
+            "the versions aren't valid",
         )?;
         if versions.is_empty() {
             return Err(CtapError::Protocol("getInfo has no versions"));
         }
         let extensions = texts(
             value.get_unsigned_key(KEY_EXTENSIONS),
-            "the extensions are not valid",
+            "the extensions aren't valid",
         )?;
         let aaguid = value
             .get_unsigned_key(KEY_AAGUID)
             .and_then(Value::as_bytes)
             .and_then(|bytes| <[u8; AAGUID_LENGTH]>::try_from(bytes).ok())
-            .ok_or(CtapError::Protocol("the AAGUID is not valid"))?;
+            .ok_or(CtapError::Protocol("the AAGUID isn't valid"))?;
         let options = value.get_unsigned_key(KEY_OPTIONS);
         if options.is_some_and(|options| options.as_map().is_none()) {
-            return Err(CtapError::Protocol("the options are not a map"));
+            return Err(CtapError::Protocol("the options aren't a map"));
         }
         let pin_protocols = match value.get_unsigned_key(KEY_PIN_PROTOCOLS) {
             None => Vec::new(),
             Some(protocols) => protocols
                 .as_array()
                 .filter(|items| items.len() <= MAXIMUM_LIST_ENTRIES)
-                .ok_or(CtapError::Protocol("the PIN protocols are not valid"))?
+                .ok_or(CtapError::Protocol("the PIN protocols aren't valid"))?
                 .iter()
                 .map(|item| {
                     item.as_unsigned()
-                        .ok_or(CtapError::Protocol("the PIN protocols are not valid"))
+                        .ok_or(CtapError::Protocol("the PIN protocols aren't valid"))
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -138,21 +138,21 @@ impl Info {
             authenticator_selection: newer,
             maximum_message_size: unsigned(
                 value.get_unsigned_key(KEY_MAXIMUM_MESSAGE_SIZE),
-                "the maximum message size is not valid",
+                "the maximum message size isn't valid",
             )?
             .unwrap_or(DEFAULT_MAXIMUM_MESSAGE_SIZE),
             pin_protocols,
             maximum_credential_count: unsigned(
                 value.get_unsigned_key(KEY_MAXIMUM_CREDENTIAL_COUNT),
-                "the maximum credential count is not valid",
+                "the maximum credential count isn't valid",
             )?,
             maximum_credential_id_length: unsigned(
                 value.get_unsigned_key(KEY_MAXIMUM_CREDENTIAL_ID_LENGTH),
-                "the maximum credential ID length is not valid",
+                "the maximum credential ID length isn't valid",
             )?,
             firmware_version: unsigned(
                 value.get_unsigned_key(KEY_FIRMWARE_VERSION),
-                "the firmware version is not valid",
+                "the firmware version isn't valid",
             )?,
             versions,
             extensions,

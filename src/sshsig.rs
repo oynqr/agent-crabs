@@ -7,12 +7,12 @@ use crate::wire::{self, FormatError, Reader, Writer};
 pub const MAGIC: &[u8] = b"SSHSIG";
 pub const VERSION: u32 = 1;
 const ARMOR_LABEL: &str = "SSH SIGNATURE";
-const NOT_SSHSIG: FormatError = FormatError("the data is not an SSH signature");
-const UNSUPPORTED_VERSION: FormatError = FormatError("the SSH signature version is not supported");
-const UNKNOWN_HASH: FormatError = FormatError("the hash algorithm is not supported");
+const NOT_SSHSIG: FormatError = FormatError("the data isn't an SSH signature");
+const UNSUPPORTED_VERSION: FormatError = FormatError("the SSH signature version isn't supported");
+const UNKNOWN_HASH: FormatError = FormatError("the hash algorithm isn't supported");
 const WRONG_HASH_LENGTH: FormatError = FormatError("the message hash has the wrong length");
 const CERTIFICATE_SIGNER: FormatError =
-    FormatError("SSH signatures with a certificate are not supported");
+    FormatError("SSH signatures with a certificate aren't supported");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlgorithm {

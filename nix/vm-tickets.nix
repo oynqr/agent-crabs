@@ -131,7 +131,7 @@ in
     client.wait_until_succeeds("test -c /dev/hidraw0")
     client.succeed("loginctl enable-linger alice")
     client.wait_until_succeeds("systemctl --user -M alice@ is-active agent-crabs-prompt.service")
-    client.wait_until_succeeds("journalctl -u agent-crabs-alice.service --grep 'prompt broker .* is registered'")
+    client.wait_until_succeeds("journalctl -u agent-crabs-alice.service --grep 'prompt service .* is registered'")
 
     alice("agent-crabs keygen -C alice@client -o /home/alice/id.pub")
     daemon = daemon_process()
@@ -159,7 +159,7 @@ in
         sign_in("a", "second")
         expect_counts(1, 1)
         client.wait_until_succeeds(
-            "journalctl -u terminal-a.service --grep 'signed without a prompt for the program'",
+            "journalctl -u terminal-a.service --grep 'signed without a prompt for a signature'",
             timeout=journal_wait,
         )
 
@@ -169,16 +169,16 @@ in
         assert tickets() == 2
 
     with subtest("a program in the background does not get the ticket"):
-        refusals = journal_count("is not in the foreground of its terminal")
+        refusals = journal_count("isn't in the foreground of its terminal")
         status, output = run_in("a", "set -m; (" + sign_command("background") + ") & wait $!")
         assert status == 0, output
-        expect_refusal("is not in the foreground of its terminal", refusals)
+        expect_refusal("isn't in the foreground of its terminal", refusals)
         expect_counts(3, 1)
 
     with subtest("a program that is not in the ticket programs does not get the ticket"):
-        refusals = journal_count("the program is not permitted")
+        refusals = journal_count("the program isn't allowed")
         sign_in("a", "other-program", "/home/alice/other-keygen")
-        expect_refusal("the program is not permitted", refusals)
+        expect_refusal("the program isn't allowed", refusals)
         expect_counts(4, 1)
 
     with subtest("a traced program does not get the ticket"):

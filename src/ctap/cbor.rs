@@ -111,7 +111,7 @@ pub struct CborError(pub &'static str);
 
 impl fmt::Display for CborError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the CBOR data is not valid: {}", self.0)
+        write!(formatter, "the CBOR data isn't valid: {}", self.0)
     }
 }
 
@@ -119,14 +119,14 @@ impl std::error::Error for CborError {}
 
 impl From<minicbor::decode::Error> for CborError {
     fn from(_: minicbor::decode::Error) -> Self {
-        Self("the data is not well-formed")
+        Self("the data isn't well-formed")
     }
 }
 
 type Result<T> = std::result::Result<T, CborError>;
 
 fn definite_length(length: Option<u64>, remaining: &mut u64) -> Result<u64> {
-    let length = length.ok_or(CborError("indefinite lengths are not permitted"))?;
+    let length = length.ok_or(CborError("indefinite lengths aren't permitted"))?;
     *remaining = remaining
         .checked_sub(length)
         .ok_or(CborError("the data has too many items"))?;
@@ -179,7 +179,7 @@ fn decode_value(decoder: &mut Decoder<'_>, depth: usize, remaining: &mut u64) ->
                     key,
                     Value::Unsigned(_) | Value::Negative(_) | Value::Text(_)
                 ) {
-                    return Err(CborError("a map key is not an integer or a text"));
+                    return Err(CborError("a map key isn't an integer or a text"));
                 }
                 if entries.iter().any(|(existing, _)| *existing == key) {
                     return Err(CborError("a map key occurs two times"));
@@ -189,7 +189,7 @@ fn decode_value(decoder: &mut Decoder<'_>, depth: usize, remaining: &mut u64) ->
             }
             Value::Map(entries)
         }
-        _ => return Err(CborError("the data type is not supported")),
+        _ => return Err(CborError("the data type isn't supported")),
     })
 }
 

@@ -60,7 +60,10 @@ fn a_failure_answer_is_an_error() {
         all: false,
     })
     .unwrap_err();
-    assert_eq!(error.to_string(), "the agent did not remove the tickets");
+    assert_eq!(
+        error.to_string(),
+        "The agent rejected the request to end the tickets."
+    );
     assert_eq!(server.join().unwrap(), forget_request(false));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -138,7 +141,7 @@ fn management_answers_are_shown_or_are_errors() {
 fn lists_and_states_are_written_as_text() {
     let text = format_list(&sample_list());
     assert!(text.starts_with(
-        "ssh-mldsa44-ed25519 AAAA work\n  stored key, security keys: first, second, removed with ssh-add"
+        "ssh-mldsa44-ed25519 AAAA work\n  stored key, security keys: first, second, hidden with ssh-add"
     ));
     assert!(text.ends_with("problem: ignored /x: broken\n"));
     assert_eq!(format_list(&KeyList::default()), "The agent has no keys.\n");
@@ -153,8 +156,8 @@ fn lists_and_states_are_written_as_text() {
     };
     let text = format_status(&state);
     assert!(text.contains("agent: unlocked\n"));
-    assert!(text.contains("keys: 2 (1 removed with ssh-add)\n"));
-    assert!(text.contains(&format!("id {}, no backup was exported", "ab".repeat(16))));
+    assert!(text.contains("keys: 2 (1 hidden with ssh-add)\n"));
+    assert!(text.contains(&format!("id {}, no backup exported", "ab".repeat(16))));
     let missing = Status {
         salt: manage::SaltOrigin::Missing,
         salt_id: None,
@@ -260,7 +263,7 @@ fn keygen_shows_the_public_key_if_the_output_file_fails() {
     let mut output = Vec::new();
     let error = keygen(&options, &mut output, &mut Vec::new()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert!(error.to_string().contains("the agent has the new key"));
+    assert!(error.to_string().contains("The agent stored the key"));
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!("{NEW_KEY_LINE}\n")
@@ -293,7 +296,7 @@ fn import_sends_the_private_key_and_asks_to_remove_the_file() {
     assert!(
         String::from_utf8(notes)
             .unwrap()
-            .contains("remove the private key file")
+            .contains("Delete the private key file")
     );
     let request = manage::encode_import(
         &KeygenRequest {

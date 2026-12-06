@@ -25,7 +25,7 @@ impl fmt::Display for KeyringError {
             Self::WrongLength(length) => {
                 write!(
                     formatter,
-                    "the ticket has {length} bytes, which is not the length of the key secret"
+                    "the ticket has {length} bytes, which isn't the length of the key secret"
                 )
             }
             Self::LifetimeTooLong => formatter.write_str("the ticket lifetime is too long"),

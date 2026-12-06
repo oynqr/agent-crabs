@@ -12,13 +12,13 @@ const RESERVED_DATA: FormatError =
     FormatError("the destination constraint has unsupported extensions");
 const USER_TOO_LONG: FormatError = FormatError("the user pattern is too long");
 const INCONSISTENT_ORIGIN: FormatError =
-    FormatError("the origin of the destination constraint is not consistent");
+    FormatError("the origin of the destination constraint isn't consistent");
 const INCOMPLETE_DESTINATION: FormatError =
     FormatError("the destination constraint has no host name or no host key");
 const CERTIFICATE_HOP_KEY: FormatError =
     FormatError("a host key of a destination constraint is a certificate");
-const BAD_HOP_KEY: FormatError = FormatError("a host key of a destination constraint is not valid");
-const BAD_AUTHORITY_FLAG: FormatError = FormatError("the certificate authority flag is not 0 or 1");
+const BAD_HOP_KEY: FormatError = FormatError("a host key of a destination constraint isn't valid");
+const BAD_AUTHORITY_FLAG: FormatError = FormatError("the certificate authority flag isn't 0 or 1");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopKey {

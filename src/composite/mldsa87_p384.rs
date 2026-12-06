@@ -28,7 +28,7 @@ pub const MAXIMUM_SIGNATURE_LENGTH: usize =
 
 const UNCOMPRESSED_POINT: u8 = 4;
 const INVALID_PUBLIC_KEY: FormatError =
-    FormatError("the ML-DSA-87 and P-384 public key is not valid");
+    FormatError("the ML-DSA-87 and P-384 public key isn't valid");
 const HALF_ORDER_LENGTH: usize = P384_SCALAR_LENGTH / 2;
 const P384_ORDER_MINUS_ONE: [u8; P384_SCALAR_LENGTH] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,

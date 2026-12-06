@@ -45,7 +45,7 @@ impl ScriptedBroker {
                         {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "the daemon did not start with a hello message",
+                                "the agent didn't start with a hello message",
                             ));
                         }
                         greeted = true;

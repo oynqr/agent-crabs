@@ -47,7 +47,7 @@ const TYPICAL_MESSAGE_LENGTH: usize = 512;
 const ABSENT: u8 = 0;
 const PRESENT: u8 = 1;
 
-const UNKNOWN_MESSAGE: FormatError = FormatError("the prompt message type is not known");
+const UNKNOWN_MESSAGE: FormatError = FormatError("the prompt message type isn't known");
 const UNKNOWN_VARIANT: FormatError = FormatError("a prompt message field has an unknown value");
 const TOO_LONG: FormatError = FormatError("a prompt message field is too long");
 const TOO_MANY: FormatError = FormatError("a prompt message list is too long");

@@ -92,7 +92,7 @@ pub fn send_frame_before(
     let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !control.push(SendAncillaryMessage::ScmRights(&descriptors)) {
-        return Err(io::Error::other("the descriptor does not fit"));
+        return Err(io::Error::other("the descriptor doesn't fit"));
     }
     let sent = loop {
         arm(stream, deadline)?;

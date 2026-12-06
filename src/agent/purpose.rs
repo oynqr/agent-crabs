@@ -9,11 +9,11 @@ pub const PUBLICKEY_METHOD: &[u8] = b"publickey";
 pub const HOSTBOUND_METHOD: &[u8] = b"publickey-hostbound-v00@openssh.com";
 const SIGNATURE_FOLLOWS: u8 = 1;
 
-const NOT_USERAUTH: FormatError = FormatError("the data is not a user authentication request");
+const NOT_USERAUTH: FormatError = FormatError("the data isn't a user authentication request");
 const EMPTY_SESSION_ID: FormatError = FormatError("the session identifier is empty");
-const OTHER_SERVICE: FormatError = FormatError("the request is not for the connection service");
+const OTHER_SERVICE: FormatError = FormatError("the request isn't for the connection service");
 const OTHER_METHOD: FormatError = FormatError("the request uses an unknown method");
-const NO_SIGNATURE: FormatError = FormatError("the request does not ask for a signature");
+const NO_SIGNATURE: FormatError = FormatError("the request doesn't ask for a signature");
 const OTHER_ALGORITHM: FormatError = FormatError("the request names another algorithm");
 const OTHER_KEY: FormatError = FormatError("the request names another key");
 

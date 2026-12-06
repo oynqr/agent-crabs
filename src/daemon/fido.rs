@@ -109,7 +109,7 @@ fn keep_idle(path: PathBuf, transport: HidrawTransport) {
     });
     if let Err(error) = reaper {
         log::warning(format_args!(
-            "the security keys are not kept open: no thread: {error}"
+            "the security keys aren't kept open: no thread: {error}"
         ));
         IDLE_FILES.clear();
     }
@@ -282,7 +282,7 @@ where
         match spawned {
             Ok(_) => started += 1,
             Err(error) => log::warning(format_args!(
-                "a security key was not opened: no thread: {error}"
+                "a security key wasn't opened: no thread: {error}"
             )),
         }
     }
@@ -297,9 +297,14 @@ where
                 results.push((index, None));
             }
             Err(_) => {
+                let silent = started - results.len();
                 log::info(format_args!(
-                    "{} security keys did not answer in time",
-                    started - results.len()
+                    "{silent} {} didn't answer in time",
+                    if silent == 1 {
+                        "security key"
+                    } else {
+                        "security keys"
+                    }
                 ));
                 break;
             }
@@ -317,7 +322,7 @@ impl DeviceSource for HidrawSource {
         let entries = match hidraw::enumerate() {
             Ok(entries) => entries,
             Err(error) => {
-                log::warning(format_args!("the security keys cannot be listed: {error}"));
+                log::warning(format_args!("the security keys can't be listed: {error}"));
                 return Vec::new();
             }
         };
@@ -338,7 +343,7 @@ impl DeviceSource for HidrawSource {
             open_or_reuse(&entry.path)
                 .inspect_err(|error| {
                     log::info(format_args!(
-                        "the security key {} cannot be opened: {error}",
+                        "the security key {} can't be opened: {error}",
                         entry.path.display()
                     ));
                 })
@@ -368,7 +373,7 @@ impl DeviceSource for HidrawSource {
             opened
                 .inspect_err(|error| {
                     log::info(format_args!(
-                        "the security key {} is not usable: {error}",
+                        "the security key {} isn't usable: {error}",
                         entry.path.display()
                     ));
                 })
@@ -383,9 +388,7 @@ impl DeviceSource for HidrawSource {
     fn hotplug(&self) -> Option<Hotplug> {
         Hotplug::new(Path::new(hidraw::DEVICE_DIRECTORY))
             .inspect_err(|error| {
-                log::warning(format_args!(
-                    "new security keys cannot be detected: {error}"
-                ));
+                log::warning(format_args!("new security keys can't be detected: {error}"));
             })
             .ok()
     }

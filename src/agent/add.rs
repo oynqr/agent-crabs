@@ -19,9 +19,9 @@ const CONFIRM_TWICE: FormatError = FormatError("the confirm constraint is given 
 const PROVIDER_TWICE: FormatError = FormatError("the sk-provider constraint is given twice");
 const DESTINATION_TWICE: FormatError =
     FormatError("the restrict-destination constraint is given twice");
-const UNKNOWN_CONSTRAINT: FormatError = FormatError("the key has a constraint that is not known");
+const UNKNOWN_CONSTRAINT: FormatError = FormatError("the key has a constraint that isn't known");
 const UNKNOWN_EXTENSION: FormatError =
-    FormatError("the key has a constraint extension that is not supported");
+    FormatError("the key has a constraint extension that isn't supported");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddedKey<'a> {

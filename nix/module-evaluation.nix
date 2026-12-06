@@ -144,7 +144,7 @@ let
     }
     (expectFailure "a missing user is refused" {
       services.agent-crabs.users.carol = { };
-    } "the user does not exist")
+    } "has no user with this name")
     (expectFailure "a long user name is refused" {
       users.users.a-very-long-user-name.isNormalUser = true;
       services.agent-crabs.users.a-very-long-user-name = { };
@@ -156,7 +156,7 @@ let
     (expectFailure "a user named forget is refused" {
       users.users.forget.isNormalUser = true;
       services.agent-crabs.users.forget = { };
-    } "cannot use this user")
+    } "Choose a different user name")
     (expectFailure "yubikey-agent is refused" {
       services.yubikey-agent.enable = true;
     } "replaces yubikey-agent")
@@ -165,7 +165,7 @@ let
     } "tickets need at least one program")
     (expectFailure "a salt secret in the store is refused" {
       services.agent-crabs.users.alice.saltSecretFile = "${builtins.storeDir}/salt";
-    } "must not be in the Nix store")
+    } "must be outside the Nix store")
     (expectFailure "two salt secrets are refused" {
       services.agent-crabs.users.alice = {
         saltSecretFile = saltSecretPath;

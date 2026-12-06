@@ -184,7 +184,7 @@ impl SharedSecret {
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, CtapError> {
         if !plaintext.len().is_multiple_of(BLOCK_LENGTH) {
             return Err(CtapError::Protocol(
-                "the data is not a multiple of the block size",
+                "the data isn't a multiple of the block size",
             ));
         }
         let mut iv = [0; BLOCK_LENGTH];
@@ -249,7 +249,7 @@ pub fn cose_public_key(public_key: &PublicKey) -> Value {
 }
 
 pub fn parse_cose_public_key(value: &Value) -> Result<PublicKey, CtapError> {
-    const INVALID: CtapError = CtapError::Protocol("the key agreement key is not valid");
+    const INVALID: CtapError = CtapError::Protocol("the key agreement key isn't valid");
     let field = |key: i64| value.get(&Value::integer(key));
     if field(COSE_KEY_TYPE) != Some(&Value::integer(COSE_KEY_TYPE_EC2))
         || field(COSE_CURVE) != Some(&Value::integer(COSE_CURVE_P256))

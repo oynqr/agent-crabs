@@ -42,11 +42,11 @@ pub enum CompositeError {
 impl fmt::Display for CompositeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Randomness => "the system did not supply random data",
+            Self::Randomness => "the system didn't supply random data",
             Self::Signing => "the ML-DSA signature operation failed",
-            Self::InvalidSignature => "the signature is not valid",
-            Self::InvalidPublicKey => "the public key is not valid",
-            Self::InvalidPrivateKey => "the private key is not valid",
+            Self::InvalidSignature => "the signature isn't valid",
+            Self::InvalidPublicKey => "the public key isn't valid",
+            Self::InvalidPrivateKey => "the private key isn't valid",
         })
     }
 }

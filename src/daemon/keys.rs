@@ -18,16 +18,17 @@ use crate::keyfile::{
     Mldsa87P384Algorithm, Mldsa87P384KeyFile, SALT_SECRET_ID_LENGTH, Wrap,
 };
 use crate::openssh_key::{self, PrivateKey};
+use crate::storage::{end_with_period, lowercase_first, reason};
 
 pub const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
 pub const KEYS_DIRECTORY: &str = "keys";
 pub const KEY_SUFFIX: &str = ".key";
 pub const CERTIFICATE_FILE_SUFFIX: &str = "-cert.pub";
-pub const NOT_A_CERTIFICATE_OF_THE_KEY: &str = "the file is not a user certificate of the key";
+pub const NOT_A_CERTIFICATE_OF_THE_KEY: &str = "The file isn't a user certificate of the key.";
 pub const DECLARED_KEY_PREFIX: &str = "key-";
 pub const DECLARED_SK_KEY_PREFIX: &str = "sk-";
 pub const MISSING_SALT_SECRET: &str =
-    "the salt secret is missing; import its backup with \"agent-crabs salt-secret import\"";
+    "The salt secret is missing. Import its backup with \"agent-crabs salt-secret import\".";
 const HIDDEN_PREFIX: char = '.';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,7 +398,7 @@ pub fn require_regular_file(path: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the path is not a regular file",
+            "The path isn't a regular file.",
         ))
     }
 }
@@ -439,13 +440,13 @@ pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the key is not a regular file",
+            "The key file isn't a regular file.",
         ));
     }
     if metadata.len() > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the file is too large",
+            "The file is too large.",
         ));
     }
     let mut text =
@@ -454,7 +455,7 @@ pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     if text.len() as u64 > maximum {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the file is too large",
+            "The file is too large.",
         ));
     }
     Ok(text)
@@ -477,13 +478,13 @@ fn composite_key(
     source: KeySource,
     salt_secret_id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
 ) -> Result<LoadedKey, String> {
-    let text = read_bounded(path).map_err(|error| error.to_string())?;
+    let text = read_bounded(path).map_err(|error| reason(&error))?;
     let file = AnyKeyFile::from_armored(&text).map_err(|error| error.to_string())?;
     let Some(salt_secret_id) = salt_secret_id else {
         return Err(MISSING_SALT_SECRET.into());
     };
     if file.salt_secret_id() != salt_secret_id {
-        return Err("the key was made with a different salt secret".into());
+        return Err("The key was created with a different salt secret.".into());
     }
     Ok(LoadedKey {
         public_key: file.ssh_public_key(),
@@ -503,13 +504,22 @@ pub fn certificate_path(key: &Path) -> PathBuf {
     key.with_file_name(format!("{base}{CERTIFICATE_FILE_SUFFIX}"))
 }
 
+fn ignored_problem(subject: &str, reason: &str) -> String {
+    format!(
+        "Ignored {subject}: {}",
+        end_with_period(&lowercase_first(reason))
+    )
+}
+
 fn certified(key: &LoadedKey) -> Option<Result<LoadedKey, String>> {
     let path = certificate_path(&key.path);
-    let ignored = |reason: &dyn std::fmt::Display| format!("ignored {}: {reason}", path.display());
+    let ignored = |reason: &dyn std::fmt::Display| {
+        ignored_problem(&path.display().to_string(), &reason.to_string())
+    };
     let text = match read_bounded(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(Err(ignored(&error))),
+        Err(error) => return Some(Err(ignored(&reason(&error)))),
     };
     let certificate = match PublicKey::from_openssh_line(&text) {
         Ok((certificate @ PublicKey::Certificate(_), _))
@@ -531,7 +541,7 @@ fn certified(key: &LoadedKey) -> Option<Result<LoadedKey, String>> {
 }
 
 fn sk_key(path: &Path) -> Result<LoadedKey, String> {
-    let text = read_bounded(path).map_err(|error| error.to_string())?;
+    let text = read_bounded(path).map_err(|error| reason(&error))?;
     let parsed = openssh_key::parse(&text).map_err(|error| error.to_string())?;
     match parsed.private_key {
         PrivateKey::SkEd25519 {
@@ -551,7 +561,8 @@ fn sk_key(path: &Path) -> Result<LoadedKey, String> {
             constraints: KeyConstraints::default(),
         }),
         PrivateKey::MlDsa44Ed25519(_) | PrivateKey::MlDsa87P384(_) => Err(
-            "the file has a plaintext private key; use \"agent-crabs import\" to encrypt it".into(),
+            "The file has a plaintext private key. To encrypt it, run \"agent-crabs import\"."
+                .into(),
         ),
     }
 }
@@ -607,8 +618,9 @@ fn candidates(
                 }
             }
             Err(error) => problems.push(format!(
-                "the credentials in {} are not readable: {error}",
-                credentials.display()
+                "Can't read the credentials in {}: {}.",
+                credentials.display(),
+                reason(&error)
             )),
         }
     }
@@ -623,8 +635,9 @@ fn candidates(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => problems.push(format!(
-            "the keys in {} are not readable: {error}",
-            keys.display()
+            "Can't read the keys in {}: {}.",
+            keys.display(),
+            reason(&error)
         )),
     }
     found
@@ -675,7 +688,10 @@ pub fn load_with(
                         identities
                             .push(certificate.public_key.clone(), &certificate.comment)
                             .map_err(|error| {
-                                format!("ignored the certificate of {}: {error}", path.display())
+                                ignored_problem(
+                                    &format!("the certificate of {}", path.display()),
+                                    &error.to_string(),
+                                )
                             })?;
                         Ok(certificate)
                     })
@@ -685,12 +701,14 @@ pub fn load_with(
                     Some(Err(problem)) => problems.push(problem),
                 }
             }
-            Err(problem) => problems.push(format!("ignored {}: {problem}", path.display())),
+            Err(problem) => {
+                problems.push(ignored_problem(&path.display().to_string(), &problem));
+            }
         }
     }
     problems.extend(configured.unused(&used).map(|fingerprint| {
         format!(
-            "the configured constraints name the key {fingerprint}, but the agent has no such key"
+            "The configured constraints name the key {fingerprint}, but the agent doesn't have this key."
         )
     }));
     let store = KeyStore {
@@ -744,7 +762,7 @@ mod tests {
             assert_eq!(&*key.stored.wraps()[0].credential.label, "Vector Key");
             assert_eq!(
                 composite_key(&path, KeySource::State, Some(&other_salt_secret.id())).err(),
-                Some("the key was made with a different salt secret".into())
+                Some("The key was created with a different salt secret.".into())
             );
             assert_eq!(
                 composite_key(&path, KeySource::State, None).err(),

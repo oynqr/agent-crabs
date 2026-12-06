@@ -35,6 +35,7 @@ use crate::keyfile::SaltSecret;
 use crate::keyring::TicketStore;
 use crate::manage::SaltOrigin;
 use crate::prompt::BrokerRegistry;
+use crate::storage::end_with_period;
 use activation::{ActivationError, Listeners};
 use fido::{FidoManager, HidrawSource};
 use log::Level;
@@ -93,7 +94,7 @@ impl From<ActivationError> for DaemonError {
 }
 
 fn failed(context: &str) -> impl FnOnce(io::Error) -> DaemonError + '_ {
-    move |error| DaemonError(format!("{context}: {error}"))
+    move |error| DaemonError(format!("{context}: {}.", crate::storage::reason(&error)))
 }
 
 pub fn first_path(list: &OsStr) -> Option<PathBuf> {
@@ -107,11 +108,11 @@ pub fn first_path(list: &OsStr) -> Option<PathBuf> {
 fn listeners(options: &DaemonOptions) -> Result<Listeners, DaemonError> {
     match (&options.agent_socket, &options.prompt_socket) {
         (Some(agent), Some(prompt)) => {
-            activation::bind(agent, prompt).map_err(failed("the sockets cannot be made"))
+            activation::bind(agent, prompt).map_err(failed("Can't create the sockets"))
         }
         (None, None) => Ok(activation::from_environment()?),
         _ => Err(DaemonError(
-            "give both --agent-socket and --prompt-socket, or none of them".into(),
+            "Specify both --agent-socket and --prompt-socket, or neither.".into(),
         )),
     }
 }
@@ -123,18 +124,19 @@ fn state_directory(options: &DaemonOptions) -> Result<PathBuf, DaemonError> {
         .or_else(|| env::var_os(STATE_DIRECTORY_VARIABLE).and_then(|list| first_path(&list)))
         .ok_or_else(|| {
             DaemonError(format!(
-                "give --state-directory or set {STATE_DIRECTORY_VARIABLE}"
+                "Specify --state-directory or set {STATE_DIRECTORY_VARIABLE}."
             ))
         })
 }
 
 fn owner(listeners: &Listeners) -> Result<u32, DaemonError> {
-    let agent = socket_owner(&listeners.agent).map_err(failed("the agent socket has no owner"))?;
-    let prompt =
-        socket_owner(&listeners.prompt).map_err(failed("the prompt socket has no owner"))?;
+    let agent = socket_owner(&listeners.agent)
+        .map_err(failed("Can't find the owner of the agent socket"))?;
+    let prompt = socket_owner(&listeners.prompt)
+        .map_err(failed("Can't find the owner of the prompt socket"))?;
     if agent != prompt {
         return Err(DaemonError(
-            "the agent socket and the prompt socket have different owners".into(),
+            "The agent socket and the prompt socket have different owners.".into(),
         ));
     }
     Ok(agent)
@@ -147,10 +149,14 @@ fn start_tickets(options: &TicketOptions) -> Result<Option<Arc<Tickets>>, Daemon
     else {
         return Ok(None);
     };
-    let store = TicketStore::open()
-        .map_err(|error| DaemonError(format!("tickets are not available: {error}")))?;
+    let store = TicketStore::open().map_err(|error| {
+        DaemonError(format!(
+            "Can't open the ticket store: {}",
+            end_with_period(&error.to_string())
+        ))
+    })?;
     let tickets = Tickets::start(policy, store, Box::new(ProcTerminals))
-        .map_err(failed("the ticket thread cannot start"))?;
+        .map_err(failed("Can't start the ticket thread"))?;
     Ok(Some(Arc::new(tickets)))
 }
 
@@ -165,7 +171,7 @@ const fn salt_origin(source: SaltSource) -> SaltOrigin {
 fn report_salt_source(source: SaltSource, state: &Path) {
     match source {
         SaltSource::Generated => log::warning(format_args!(
-            "made a new salt secret in {}; export it and keep a backup",
+            "created a new salt secret in {}. Export it and store a backup",
             state.display()
         )),
         SaltSource::Declared => log::info(format_args!("uses the declared salt secret")),
@@ -175,7 +181,7 @@ fn report_salt_source(source: SaltSource, state: &Path) {
 
 pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     set_dumpable_behavior(DumpableBehavior::NotDumpable)
-        .map_err(|error| failed("core dumps cannot be disabled")(error.into()))?;
+        .map_err(|error| failed("Can't disable core dumps")(error.into()))?;
     if let Some(level) = options.log_level {
         log::set_level(level);
     }
@@ -187,7 +193,7 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     let has_keys = credentials.as_deref().is_some_and(keys::has_declared_keys)
         || keys::has_stored_keys(&state);
     let opened = salt::open(credentials.as_deref(), &state, !has_keys)
-        .map_err(failed("the salt secret is not usable"))?;
+        .map_err(failed("Can't use the salt secret"))?;
     let (salt_secret, origin) = if let Some((secret, source)) = opened {
         report_salt_source(source, &state);
         (Some(secret), salt_origin(source))
@@ -202,11 +208,11 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     }
     let salt = Arc::new(SaltCell::new(salt_secret));
     log::notice(format_args!(
-        "started for uid {owner} with {} keys",
+        "started for uid {owner}; keys: {}",
         keys.keys().len()
     ));
     let registry = BrokerRegistry::new();
-    let manager = FidoManager::start().map_err(failed("the security key thread cannot start"))?;
+    let manager = FidoManager::start().map_err(failed("Can't start the security key thread"))?;
     let mut signer = FidoSigner::with_salt(
         manager,
         Arc::new(HidrawSource),
@@ -221,5 +227,5 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     daemon.set_management(Management::new(state, credentials, salt, origin, problems));
     daemon
         .run(listeners)
-        .map_err(failed("the daemon cannot start"))
+        .map_err(failed("Can't start the agent"))
 }

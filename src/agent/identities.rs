@@ -25,9 +25,11 @@ impl fmt::Display for IdentityError {
             Self::Duplicate => "the agent already has this key",
             Self::AnswerTooLong => "the agent has too many keys to list them",
             Self::ConfiguredConstraintsInvalid => {
-                "the configured constraints of the key are not valid"
+                "the configured constraints of the key aren't valid"
             }
-            Self::ConfiguredDestinations => "the configuration gives the destinations of this key",
+            Self::ConfiguredDestinations => {
+                "the configuration specifies the destinations of this key"
+            }
         })
     }
 }

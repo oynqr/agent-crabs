@@ -162,7 +162,7 @@ in
 
     def answer_with_pin(name, patterns):
         try:
-            wait_for_texts(["Type the PIN", *patterns], open_timeout)
+            wait_for_texts(["Enter the PIN", *patterns], open_timeout)
         except Exception:
             machine.screenshot(f"failed-{name}")
             machine.log(machine.execute("journalctl -b --no-pager -n 60 -u agent-crabs-${user}.service")[1])
@@ -187,13 +187,13 @@ in
     splash_ended = "journalctl -b --grep '(Finished|Failed to start) Splash screen shown during boot'"
     machine.wait_until_succeeds(splash_ended, timeout=timedelta(seconds=180))
     machine.wait_until_succeeds(as_user("systemctl --user is-active agent-crabs-prompt.service"))
-    machine.wait_until_succeeds("journalctl -u agent-crabs-${user}.service --grep 'prompt broker .* is registered'")
+    machine.wait_until_succeeds("journalctl -u agent-crabs-${user}.service --grep 'prompt service .* is registered'")
     device = machine.succeed("fido2-token -L | grep -o '^/dev/hidraw[0-9]*' | head -n 1").strip()
     machine.succeed(f"${setPin} {device}")
 
     with subtest("the window asks for the PIN to make a key"):
         start_request("keygen", "agent-crabs keygen --user-verification -C plasma -o /home/${user}/plasma.pub")
-        answer_with_pin("keygen", [r"program .agent-crabs. \(process", r".plasma. for", "make a new key"])
+        answer_with_pin("keygen", [r"program .agent-crabs. \(process", r".plasma. for", "create a new key"])
         machine.succeed("test -s /home/${user}/plasma.pub")
 
     with subtest("a second window asks for the PIN to sign"):

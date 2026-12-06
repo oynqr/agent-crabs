@@ -30,24 +30,28 @@ impl fmt::Display for ActivationError {
         match self {
             Self::NoSockets => write!(
                 formatter,
-                "systemd did not give sockets; give --agent-socket and --prompt-socket"
+                "systemd didn't pass any sockets. Specify --agent-socket and --prompt-socket."
             ),
             Self::NoNames => write!(
                 formatter,
-                "systemd did not give socket names in {NAMES_VARIABLE}"
+                "systemd didn't pass socket names in {NAMES_VARIABLE}."
             ),
             Self::OtherProcess => write!(
                 formatter,
-                "the sockets in {PID_VARIABLE} are for another process"
+                "The sockets in {PID_VARIABLE} belong to another process."
             ),
             Self::Names(names) => write!(
                 formatter,
-                "the sockets must have the names \"{AGENT_SOCKET_NAME}\" and \"{PROMPT_SOCKET_NAME}\", not \"{names}\""
+                "The sockets must have the names \"{AGENT_SOCKET_NAME}\" and \"{PROMPT_SOCKET_NAME}\", not \"{names}\"."
             ),
             Self::MissingSocket(name) => {
-                write!(formatter, "systemd did not give the \"{name}\" socket")
+                write!(formatter, "systemd didn't pass the \"{name}\" socket.")
             }
-            Self::Io(error) => write!(formatter, "a socket is not usable: {error}"),
+            Self::Io(error) => write!(
+                formatter,
+                "Can't use a socket: {}.",
+                crate::storage::reason(error)
+            ),
         }
     }
 }

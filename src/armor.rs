@@ -6,7 +6,7 @@ use crate::wire::FormatError;
 const LINE_LENGTH: usize = 70;
 const MISSING_BEGIN: FormatError = FormatError("the armored text has no BEGIN line");
 const MISSING_END: FormatError = FormatError("the armored text has no END line");
-const BAD_BASE64: FormatError = FormatError("the armored text is not valid Base64");
+const BAD_BASE64: FormatError = FormatError("the armored text isn't valid Base64");
 
 pub fn decode(text: &str, label: &str) -> Result<Zeroizing<Vec<u8>>, FormatError> {
     let begin = format!("-----BEGIN {label}-----");

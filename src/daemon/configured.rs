@@ -87,7 +87,7 @@ fn known_host_fields(line: &str) -> Option<Result<KnownHostFields<'_>, &'static 
         _ => false,
     };
     if hosts.starts_with(MARKER_START) {
-        return Some(Err("the marker is not known"));
+        return Some(Err("the marker isn't known"));
     }
     if hosts.starts_with(HASHED_START) {
         return None;
@@ -111,14 +111,14 @@ fn known_host_key(fields: &KnownHostFields<'_>) -> Result<KnownHost, &'static st
         authority,
     } = *fields;
     let Ok(blob) = Base64::decode_vec(encoded) else {
-        return Err("the key is not valid Base64");
+        return Err("the key isn't valid Base64");
     };
     let algorithm = match algorithm {
         RSA_SHA256_ALGORITHM | RSA_SHA512_ALGORITHM => RSA_ALGORITHM,
         other => other,
     };
     if Reader::new(&blob).str() != Ok(algorithm) {
-        return Err("the key type does not agree with the key data");
+        return Err("the key type doesn't match the key data");
     }
     if hostkey::certificate_base(algorithm).is_some() {
         return Err("the key is a certificate");
@@ -129,7 +129,7 @@ fn known_host_key(fields: &KnownHostFields<'_>) -> Result<KnownHost, &'static st
         HostKey::parse(&blob).is_ok()
     };
     if !valid {
-        return Err("the key is not valid");
+        return Err("the key isn't valid");
     }
     Ok(KnownHost {
         patterns: patterns.into(),
@@ -181,7 +181,7 @@ fn known_hosts(credentials: &Path, names: Vec<String>, problems: &mut Vec<String
             });
             if let Some(Err(reason)) = result {
                 problems.push(format!(
-                    "ignored line {} of {}: {reason}",
+                    "Ignored line {} of {}: {reason}.",
                     index + 1,
                     path.display()
                 ));
@@ -245,12 +245,12 @@ fn hop(text: &str, hosts: &KnownHosts, first: bool) -> Result<Vec<u8>, String> {
     }
     if first && text.contains(USER_SEPARATOR) {
         return Err(format!(
-            "the first host {text} of a destination cannot have a user"
+            "the first host {text} of a destination can't have a user"
         ));
     }
     let keys = hosts.keys_of(&host.to_ascii_lowercase());
     if keys.is_empty() {
-        return Err(format!("the known hosts files have no key for {host}"));
+        return Err(format!("the known hosts files have no host key for {host}"));
     }
     Ok(encode_hop(user, host, &keys))
 }
@@ -298,8 +298,9 @@ impl Configured {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return configured,
             Err(error) => {
                 problems.push(format!(
-                    "the constraints in {} are not readable, so the agent uses no configured key: {error}",
-                    path.display()
+                    "Can't read the constraints in {}, so the agent uses no configured key: {}.",
+                    path.display(),
+                    crate::storage::reason(&error)
                 ));
                 configured.all_broken = true;
                 return configured;
@@ -316,10 +317,10 @@ impl Configured {
                 continue;
             };
             let problem =
-                |reason: &str| format!("line {} of {}: {reason}", index + 1, path.display());
+                |reason: &str| format!("Line {} of {}: {reason}", index + 1, path.display());
             if !is_fingerprint(fingerprint) {
                 problems.push(problem(
-                    "the line does not begin with a key fingerprint, so the agent uses no configured key",
+                    "the line doesn't begin with a key fingerprint, so the agent uses no configured key.",
                 ));
                 configured.all_broken = true;
                 continue;
@@ -339,11 +340,11 @@ impl Configured {
                         .or_default()
                         .extend(encoded);
                 }),
-                _ => Err("the rule is not known".to_owned()),
+                _ => Err("the rule isn't known".to_owned()),
             };
             if let Err(reason) = result {
                 problems.push(problem(&format!(
-                    "{reason}, so the agent does not use the key {fingerprint}"
+                    "{reason}, so the agent doesn't use the key {fingerprint}."
                 )));
                 configured.broken.insert(fingerprint.into());
             }
@@ -359,7 +360,7 @@ impl Configured {
                 }
                 Err(error) => {
                     problems.push(format!(
-                        "the destinations of {fingerprint} in {} are not valid, so the agent does not use the key: {error}",
+                        "The destinations of {fingerprint} in {} aren't valid, so the agent doesn't use the key: {error}.",
                         path.display()
                     ));
                     configured.broken.insert(fingerprint);
@@ -372,7 +373,7 @@ impl Configured {
     pub fn constraints_for(&self, fingerprint: &Fingerprint) -> Result<KeyConstraints, String> {
         let text = fingerprint.to_string();
         if self.all_broken || self.broken.contains(text.as_str()) {
-            return Err("the configured constraints of the key are not valid".into());
+            return Err("The configured constraints of the key aren't valid.".into());
         }
         Ok(self
             .constraints

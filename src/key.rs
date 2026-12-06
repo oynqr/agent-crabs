@@ -19,9 +19,9 @@ pub const ED25519_SIGNATURE_LENGTH: usize = 64;
 
 const SHA256_LENGTH: usize = 32;
 const SK_SIGNED_DATA_LENGTH: usize = SHA256_LENGTH + 1 + size_of::<u32>() + SHA256_LENGTH;
-const UNKNOWN_ALGORITHM: FormatError = FormatError("the key algorithm is not supported");
+const UNKNOWN_ALGORITHM: FormatError = FormatError("the key algorithm isn't supported");
 const CERTIFICATE_NAME_MISMATCH: FormatError =
-    FormatError("the certificate type does not agree with the type of its key");
+    FormatError("the certificate type doesn't agree with the type of its key");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureError {
@@ -34,8 +34,8 @@ impl fmt::Display for SignatureError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format(error) => error.fmt(formatter),
-            Self::WrongAlgorithm => formatter.write_str("the signature algorithm is not correct"),
-            Self::Invalid => formatter.write_str("the signature is not valid"),
+            Self::WrongAlgorithm => formatter.write_str("the signature algorithm isn't correct"),
+            Self::Invalid => formatter.write_str("the signature isn't valid"),
         }
     }
 }
@@ -232,9 +232,9 @@ impl PublicKey {
 
     pub fn from_openssh_line(line: &str) -> wire::Result<(Self, &str)> {
         const MISSING_KEY: FormatError = FormatError("the line has no public key");
-        const BAD_BASE64: FormatError = FormatError("the public key is not valid Base64");
+        const BAD_BASE64: FormatError = FormatError("the public key isn't valid Base64");
         const TYPE_MISMATCH: FormatError =
-            FormatError("the key type does not agree with the key data");
+            FormatError("the key type doesn't agree with the key data");
 
         const SEPARATORS: [char; 2] = [' ', '\t'];
 
