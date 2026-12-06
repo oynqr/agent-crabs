@@ -3,7 +3,8 @@ agent-crabs
 
 agent-crabs is an SSH agent. It replaces ``ssh-agent``.
 
-agent-crabs keeps post-quantum SSH keys (``ssh-mldsa44-ed25519``) encrypted.
+agent-crabs keeps post-quantum SSH keys (``ssh-mldsa44-ed25519`` and
+``ssh-mldsa87-p384``) encrypted.
 A FIDO2 security key is necessary to decrypt a key.
 
 Build
@@ -143,8 +144,8 @@ Do these steps one time for each user:
        --socket /run/agent-crabs/<user>/agent.sock
 
 5. Add the public key to the file ``~/.ssh/authorized_keys`` on each server.
-   OpenSSH on the servers and on your computer must accept
-   ``ssh-mldsa44-ed25519`` keys.
+   OpenSSH on the servers and on your computer must accept the public key
+   type: ``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384``.
 
 When a program uses the key, touch a security key of the key. A window or the
 terminal of the program shows the key, the program and the purpose (see
@@ -188,8 +189,8 @@ only if it has no value. Thus remove other settings of ``SSH_AUTH_SOCK``.
 
 To use a FIDO2 key of OpenSSH (``sk-ssh-ed25519``) with the agent, declare it
 in ``skKeys`` or add it with ``ssh-add``. To move an
-``ssh-mldsa44-ed25519`` key that ``ssh-keygen`` made into the agent, use
-``agent-crabs import``.
+``ssh-mldsa44-ed25519`` or ``ssh-mldsa87-p384`` key that ``ssh-keygen`` made
+into the agent, use ``agent-crabs import``.
 
 Commands
 --------
@@ -306,6 +307,10 @@ Commands
   ``--user-verification``
     Ask for the PIN or the fingerprint at each use of the key.
 
+  ``-t, --type <type>``
+    Make a key of this type: ``mldsa44-ed25519`` or ``mldsa87-p384``. The
+    default is ``mldsa44-ed25519``.
+
   ``--socket <path>``
     Use the agent socket at this path. The default is the value of
     ``SSH_AUTH_SOCK``.
@@ -315,12 +320,13 @@ Commands
   as root and keep the text in a safe location.
 
 ``agent-crabs import <path>``
-  Encrypt an ssh-mldsa44-ed25519 private key file of OpenSSH in the agent.
-  Each usable connected security key can decrypt the key. The file must not
-  have a passphrase. Use this command for keys that ``ssh-keygen`` made. The
-  command accepts the same options as ``agent-crabs keygen``. The default
-  comment is the comment in the file. With ``--allowed-signers``, also give
-  ``--comment``. After the import, remove the private key file.
+  Encrypt an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key file of
+  OpenSSH in the agent. Each usable connected security key can decrypt the
+  key. The file must not have a passphrase. Use this command for keys that
+  ``ssh-keygen`` made. The command accepts the same options as
+  ``agent-crabs keygen``. Only the keygen command accepts ``-t, --type``. The
+  default comment is the comment in the file. With ``--allowed-signers``, also
+  give ``--comment``. After the import, remove the private key file.
 
 ``agent-crabs enroll <key>``
   Add a connected security key to a key of the agent. Give the fingerprint of

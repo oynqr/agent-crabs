@@ -10,6 +10,7 @@ pub const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
 pub const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
 pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
 pub const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
+pub const KEYGEN_MLDSA87_P384_EXTENSION: &str = "keygen-mldsa87-p384@agent-crabs";
 pub const IMPORT_EXTENSION: &str = "import@agent-crabs";
 pub const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
 pub const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";

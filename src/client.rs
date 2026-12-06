@@ -14,9 +14,9 @@ use crate::key::PublicKey;
 use crate::keyfile::is_hidden;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest,
-    IMPORT_EXTENSION, KEYGEN_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome,
-    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
-    Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
+    IMPORT_EXTENSION, KEYGEN_EXTENSION, KEYGEN_MLDSA87_P384_EXTENSION, KeyList, KeygenRequest,
+    LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
+    STATUS_EXTENSION, Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
 };
 use crate::wire::{Reader, Writer as _};
 
@@ -35,7 +35,7 @@ const UNKNOWN_HOST: &str = "localhost";
 const GIT_NAMESPACE: &str = "git";
 const MAXIMUM_SALT_TEXT_LENGTH: usize = 1024;
 const SALT_REQUEST_CAPACITY: usize = MAXIMUM_SALT_TEXT_LENGTH + 64;
-const NOT_PERMITTED: &str = "the agent refused the request: the agent is locked, the connection is bound to an SSH session, or the user may not manage the agent";
+const NOT_PERMITTED: &str = "the agent refused the request: the agent is locked, the connection is bound to an SSH session, the user may not manage the agent, or the agent is older than this command";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientOptions {
@@ -413,12 +413,29 @@ pub fn keygen(
     output: &mut impl Write,
     notes: &mut impl Write,
 ) -> io::Result<()> {
+    keygen_with(KEYGEN_EXTENSION, options, output, notes)
+}
+
+pub fn keygen_mldsa87_p384(
+    options: &KeygenOptions,
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
+    keygen_with(KEYGEN_MLDSA87_P384_EXTENSION, options, output, notes)
+}
+
+fn keygen_with(
+    extension: &str,
+    options: &KeygenOptions,
+    output: &mut impl Write,
+    notes: &mut impl Write,
+) -> io::Result<()> {
     let comment = options.comment.clone().unwrap_or_else(default_comment);
     check_outputs(options, &comment)?;
     let request = manage::encode_keygen(&keygen_request(options, comment.clone()));
     let payload = call_waiting(
         options.socket.as_deref(),
-        KEYGEN_EXTENSION,
+        extension,
         &request,
         KEYGEN_REPLY_TIMEOUT,
     )?;

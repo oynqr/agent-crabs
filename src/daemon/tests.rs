@@ -3801,3 +3801,81 @@ fn certify_and_delete(
     assert_eq!(*signer.proved.lock().unwrap(), [1, 1]);
     assert_eq!(status_of(daemon).keys, 0);
 }
+
+#[test]
+fn keygen_makes_mldsa87_p384_keys_on_their_extension() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
+    let made = manage::decode_made(
+        &management_call(
+            &daemon,
+            own_peer(),
+            manage::KEYGEN_MLDSA87_P384_EXTENSION,
+            &keygen_request(NEW_KEY_COMMENT),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let (public_key, comment) = PublicKey::from_openssh_line(&made.line).unwrap();
+    assert_eq!(
+        public_key.algorithm(),
+        crate::composite::mldsa87_p384::ALGORITHM
+    );
+    assert_eq!(comment, NEW_KEY_COMMENT);
+    let path = directory
+        .path("state/keys")
+        .join(keys::key_file_name(&public_key.fingerprint()));
+    let file = read_mldsa87_p384_key_file(&path);
+    assert_eq!(file.ssh_public_key(), public_key);
+    let secret = file
+        .decrypt(0, &HmacSecretOutput::from_bytes(&DEVICE_OUTPUT))
+        .unwrap();
+    assert_eq!(secret.public_key(), *file.public_key());
+    assert_eq!(status_of(&daemon).keys, 1);
+    assert_eq!(signer.created.load(Ordering::SeqCst), 1);
+    management_call(
+        &daemon,
+        own_peer(),
+        manage::KEYGEN_MLDSA87_P384_EXTENSION,
+        b"broken",
+    )
+    .unwrap_err();
+}
+
+#[test]
+fn mldsa87_p384_keygen_needs_a_salt_secret_a_valid_comment_and_a_permitted_user() {
+    let directory = Directory::new();
+    let (daemon, signer) = creating_daemon(&directory, None, false);
+    let refusal = management_call(
+        &daemon,
+        own_peer(),
+        manage::KEYGEN_MLDSA87_P384_EXTENSION,
+        &keygen_request(NEW_KEY_COMMENT),
+    )
+    .unwrap_err();
+    assert_eq!(refusal, keys::MISSING_SALT_SECRET);
+    let other = Directory::new();
+    let (daemon, _) = creating_daemon(&other, Some(SaltSecret::from_bytes(&SALT)), false);
+    let refusal = management_call(
+        &daemon,
+        own_peer(),
+        manage::KEYGEN_MLDSA87_P384_EXTENSION,
+        &keygen_request("bad\ncomment"),
+    )
+    .unwrap_err();
+    assert!(refusal.contains("comment"), "{refusal}");
+    let stranger = Peer {
+        uid: current_uid() + 1,
+        ..own_peer()
+    };
+    assert_eq!(
+        management_call(
+            &daemon,
+            stranger,
+            manage::KEYGEN_MLDSA87_P384_EXTENSION,
+            &keygen_request(NEW_KEY_COMMENT)
+        ),
+        Err("failure".into())
+    );
+    assert_eq!(signer.created.load(Ordering::SeqCst), 0);
+}

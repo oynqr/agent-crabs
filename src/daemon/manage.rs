@@ -396,6 +396,17 @@ impl Management {
         self.make(caller, NewSecret::MlDsa44Ed25519(seed), request)
     }
 
+    pub fn keygen_mldsa87_p384(
+        &self,
+        caller: &Caller<'_>,
+        request: &KeygenRequest,
+    ) -> Result<Made, String> {
+        keyfile::check_comment(&request.comment).map_err(|error| error.to_string())?;
+        let secret = Mldsa87P384Secret::generate()
+            .map_err(|error| format!("no key can be made: {error}"))?;
+        self.make(caller, NewSecret::MlDsa87P384(secret), request)
+    }
+
     pub fn import(
         &self,
         caller: &Caller<'_>,

@@ -30,10 +30,10 @@ Commands:
   keygen         Make a new key in the agent. Each usable connected
                  security key can decrypt the new key. The command shows
                  these security keys.
-  import <path>  Encrypt an ssh-mldsa44-ed25519 private key file of OpenSSH
-                 in the agent. Each usable connected security key can
-                 decrypt the key. The file must not have a passphrase. With
-                 --allowed-signers, also give --comment.
+  import <path>  Encrypt an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private
+                 key file of OpenSSH in the agent. Each usable connected
+                 security key can decrypt the key. The file must not have a
+                 passphrase. With --allowed-signers, also give --comment.
   enroll <key>   Add a connected security key to a key of the agent. Give
                  the fingerprint of the key. The list command shows it.
   unenroll <key> <security key>
@@ -115,6 +115,9 @@ Options of the keygen and import commands:
                              The maximum is 16.
   --user-verification        Ask for the PIN or the fingerprint at each use
                              of the key.
+  -t, --type <type>          Make a key of this type: mldsa44-ed25519 or
+                             mldsa87-p384. The default is mldsa44-ed25519.
+                             Only the keygen command accepts this option.
 
 Options of the enroll command:
   --user-verification        Ask for the PIN or the fingerprint at each use
@@ -159,6 +162,7 @@ pub enum Command {
     PromptWindow,
     Forget(ForgetOptions),
     Keygen(KeygenOptions),
+    KeygenMldsa87P384(KeygenOptions),
     Import(PathBuf, KeygenOptions),
     Enroll(EnrollOptions),
     Unenroll(KeyCommandOptions),
@@ -172,6 +176,26 @@ pub enum Command {
 }
 
 pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
+const MLDSA44_ED25519_TYPE: &str = "mldsa44-ed25519";
+const MLDSA87_P384_TYPE: &str = "mldsa87-p384";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum KeyType {
+    #[default]
+    MlDsa44Ed25519,
+    MlDsa87P384,
+}
+
+fn key_type(value: &str) -> Result<KeyType, lexopt::Error> {
+    match value {
+        MLDSA44_ED25519_TYPE => Ok(KeyType::MlDsa44Ed25519),
+        MLDSA87_P384_TYPE => Ok(KeyType::MlDsa87P384),
+        _ => Err(format!(
+            "unknown key type \"{value}\": give {MLDSA44_ED25519_TYPE} or {MLDSA87_P384_TYPE}"
+        )
+        .into()),
+    }
+}
 
 fn seconds(parser: &mut lexopt::Parser) -> Result<u64, lexopt::Error> {
     use lexopt::ValueExt as _;
@@ -287,13 +311,19 @@ fn devices(parser: &mut lexopt::Parser) -> Result<u32, lexopt::Error> {
     Ok(value)
 }
 
-fn parse_keygen(parser: &mut lexopt::Parser) -> Result<Option<KeygenOptions>, lexopt::Error> {
-    parse_key_options(parser, None)
+fn parse_keygen(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
+    let mut chosen_type = KeyType::default();
+    let options = parse_key_options(parser, None, Some(&mut chosen_type))?;
+    Ok(match (options, chosen_type) {
+        (None, _) => Command::Help,
+        (Some(options), KeyType::MlDsa44Ed25519) => Command::Keygen(options),
+        (Some(options), KeyType::MlDsa87P384) => Command::KeygenMldsa87P384(options),
+    })
 }
 
 fn parse_import(parser: &mut lexopt::Parser) -> Result<Command, lexopt::Error> {
     let mut source = None;
-    let options = parse_key_options(parser, Some(&mut source))?;
+    let options = parse_key_options(parser, Some(&mut source), None)?;
     match (options, source) {
         (None, _) => Ok(Command::Help),
         (Some(options), Some(source)) => Ok(Command::Import(source, options)),
@@ -351,6 +381,7 @@ fn parse_key_command(
 fn parse_key_options(
     parser: &mut lexopt::Parser,
     mut source: Option<&mut Option<PathBuf>>,
+    mut chosen_type: Option<&mut KeyType>,
 ) -> Result<Option<KeygenOptions>, lexopt::Error> {
     use lexopt::prelude::*;
 
@@ -369,6 +400,12 @@ fn parse_key_options(
             Long("allowed-signers") => options.allowed_signers = Some(parser.value()?.into()),
             Long("min-devices") => options.minimum_devices = devices(parser)?,
             Long("user-verification") => options.user_verification = true,
+            Short('t') | Long("type") if chosen_type.is_some() => {
+                let value = key_type(&parser.value()?.string()?)?;
+                if let Some(chosen_type) = chosen_type.as_deref_mut() {
+                    *chosen_type = value;
+                }
+            }
             _ => return Err(argument.unexpected()),
         }
     }
@@ -438,10 +475,7 @@ where
                 return parse_forget(&mut parser)
                     .map(|options| options.map_or(Command::Help, Command::Forget));
             }
-            "keygen" => {
-                return parse_keygen(&mut parser)
-                    .map(|options| options.map_or(Command::Help, Command::Keygen));
-            }
+            "keygen" => return parse_keygen(&mut parser),
             "import" => return parse_import(&mut parser),
             "enroll" => return parse_enroll(&mut parser),
             "unenroll" => {
@@ -496,6 +530,9 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::PromptWindow => dialog::run(),
         Command::Forget(options) => client::forget(&options),
         Command::Keygen(options) => client::keygen(&options, output, &mut io::stderr()),
+        Command::KeygenMldsa87P384(options) => {
+            client::keygen_mldsa87_p384(&options, output, &mut io::stderr())
+        }
         Command::Import(source, options) => {
             client::import(&options, &source, output, &mut io::stderr())
         }
@@ -869,5 +906,45 @@ mod tests {
         const MAXIMUM_LINE_LENGTH: usize = 79;
         assert!(HELP.is_ascii());
         assert!(HELP.lines().all(|line| line.len() <= MAXIMUM_LINE_LENGTH));
+    }
+
+    #[test]
+    fn keygen_types_are_parsed() {
+        assert_eq!(
+            parse(["keygen", "-t", "mldsa87-p384"]).unwrap(),
+            Command::KeygenMldsa87P384(KeygenOptions::default())
+        );
+        assert_eq!(
+            parse(["keygen", "--type", "mldsa44-ed25519", "-C", "work"]).unwrap(),
+            Command::Keygen(KeygenOptions {
+                comment: Some("work".into()),
+                ..KeygenOptions::default()
+            })
+        );
+        assert_eq!(
+            parse(["keygen", "--type", "mldsa87-p384", "--help"]).unwrap(),
+            Command::Help
+        );
+        assert!(parse(["keygen", "--type", "ed25519"]).is_err());
+        assert!(parse(["keygen", "--type"]).is_err());
+        assert!(parse(["import", "/tmp/id", "-t", "mldsa87-p384"]).is_err());
+        assert!(parse(["import", "/tmp/id", "--type", "mldsa87-p384"]).is_err());
+        for written in [
+            ["keygen", "-tmldsa87-p384"],
+            ["keygen", "--type=mldsa87-p384"],
+        ] {
+            assert_eq!(
+                parse(written).unwrap(),
+                Command::KeygenMldsa87P384(KeygenOptions::default())
+            );
+        }
+        assert_eq!(
+            parse(["keygen", "-t", "mldsa87-p384", "-t", "mldsa44-ed25519"]).unwrap(),
+            Command::Keygen(KeygenOptions::default())
+        );
+        assert_eq!(
+            parse(["keygen", "-t", "rsa"]).unwrap_err().to_string(),
+            "unknown key type \"rsa\": give mldsa44-ed25519 or mldsa87-p384"
+        );
     }
 }
