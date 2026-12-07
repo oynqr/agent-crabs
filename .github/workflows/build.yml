@@ -27,8 +27,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             system: x86_64-linux
+            kvm: true
           - runner: ubuntu-24.04-arm
             system: aarch64-linux
+            kvm: false
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,8 +46,23 @@ jobs:
           diagnostic-endpoint: ""
       - name: Use the Nix cache
         uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025
-      - name: Check the flake
-        run: nix flake check --no-update-lock-file --print-build-logs
+      - name: Build the checks other than the VM tests
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          names=$(nix eval --no-update-lock-file --raw ".#checks.$SYSTEM" --apply 'checks: builtins.concatStringsSep "\n" (builtins.filter (name: builtins.substring 0 3 name != "vm-") (builtins.attrNames checks))')
+          test -n "$names"
+          installables=()
+          while IFS= read -r name; do
+            installables+=(".#checks.$SYSTEM.$name")
+          done <<< "$names"
+          nix build --no-update-lock-file --no-link --print-build-logs "${installables[@]}"
+      - name: Check the flake with one VM test at a time
+        if: matrix.kvm
+        run: nix flake check --no-update-lock-file --print-build-logs --max-jobs 1
+      - name: Evaluate all flake checks without building them
+        if: ${{ !matrix.kvm }}
+        run: nix flake check --no-update-lock-file --no-build
       - name: Build the tool
         run: nix build --no-update-lock-file --print-build-logs
       - name: Test that the binary starts
