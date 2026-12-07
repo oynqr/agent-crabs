@@ -33,7 +33,7 @@ use crate::prompt::BrokerRegistry;
 use crate::prompt::frame::{read_frame, write_frame};
 use crate::prompt::protocol::{
     Answer, BrokerMessage, DaemonMessage, KeyDescription, Prompt, PromptKind, Purpose, TicketUse,
-    WindowRequest,
+    WindowRequest, WindowText,
 };
 use crate::requester::Requester;
 
@@ -261,7 +261,13 @@ impl Window for BlockingWindow {
         true
     }
 
-    fn show(&self, _: &Prompt, _: &str, shown: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Answer {
+    fn show(
+        &self,
+        _: &Prompt,
+        _: &WindowText,
+        shown: &dyn Fn(),
+        stopped: &dyn Fn() -> bool,
+    ) -> Answer {
         self.shown.store(true, Ordering::SeqCst);
         shown();
         let deadline = soon(LONG);
@@ -467,6 +473,13 @@ fn graphical() -> Environment {
 
 const WINDOW_TEXT: &str = "agent-crabs: the program \"ssh\" asks to use a key.";
 
+fn window_text() -> WindowText {
+    WindowText {
+        summary: WINDOW_TEXT.into(),
+        details: Vec::new(),
+    }
+}
+
 fn script_window(
     script: &str,
     arguments: &[&std::path::Path],
@@ -518,7 +531,7 @@ fn the_window_child_gets_the_prompt_and_gives_the_answer() {
     );
     assert!(window.available());
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Pin(Zeroizing::new(b"2468".to_vec()))
     );
     let request = std::fs::read(&request).unwrap();
@@ -528,7 +541,7 @@ fn the_window_child_gets_the_prompt_and_gives_the_answer() {
         WindowRequest {
             id: 41,
             kind: PromptKind::Pin { retries: Some(5) },
-            text: WINDOW_TEXT.into(),
+            text: window_text(),
         }
     );
     let environment = std::fs::read_to_string(&environment).unwrap();
@@ -552,19 +565,19 @@ fn the_window_child_gets_the_prompt_and_gives_the_answer() {
     let other = answer_file(&scratch, 40, Answer::Approved);
     let window = script_window("cat > /dev/null; cat \"$1\"", &[&other], Some(graphical()));
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Unavailable
     );
 
     let window = script_window("cat \"$1\" \"$1\"", &[&answer], Some(graphical()));
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Unavailable
     );
 
     let window = script_window("exit 3", &[], Some(graphical()));
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Unavailable
     );
 }
@@ -577,7 +590,7 @@ fn a_window_without_a_display_is_not_available() {
     assert!(!window.available());
     let prompt = test_prompt(PromptKind::Touch, None, false);
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Unavailable
     );
 }
@@ -593,7 +606,7 @@ fn a_closed_or_late_window_is_stopped() {
             thread::sleep(SHORT);
             closed.store(true, Ordering::SeqCst);
         });
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| {
+        window.show(&prompt, &window_text(), &|| {}, &|| {
             closed.load(Ordering::SeqCst)
         })
     });
@@ -604,7 +617,7 @@ fn a_closed_or_late_window_is_stopped() {
     window.timeout = SHORT;
     let start = Instant::now();
     assert_eq!(
-        window.show(&prompt, WINDOW_TEXT, &|| {}, &|| false),
+        window.show(&prompt, &window_text(), &|| {}, &|| false),
         Answer::Cancelled
     );
     assert!(start.elapsed() < LONG);
@@ -758,7 +771,7 @@ impl Window for CountingWindow {
         true
     }
 
-    fn show(&self, _: &Prompt, _: &str, _: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &WindowText, _: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Answer {
         self.shown.fetch_add(1, Ordering::SeqCst);
         let deadline = soon(LONG * 4);
         while !stopped() && Instant::now() < deadline {
@@ -1067,7 +1080,7 @@ impl Window for FailingWindow {
         true
     }
 
-    fn show(&self, _: &Prompt, _: &str, shown: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &WindowText, shown: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
         if self.opens {
             shown();
         }
@@ -1174,7 +1187,7 @@ fn the_window_child_reports_when_the_window_is_visible() {
     assert_eq!(
         window.show(
             &prompt,
-            WINDOW_TEXT,
+            &window_text(),
             &|| *shown_at.lock().unwrap() = Some(start.elapsed()),
             &|| false
         ),
@@ -1192,7 +1205,7 @@ fn the_window_child_reports_when_the_window_is_visible() {
     assert_eq!(
         window.show(
             &prompt,
-            WINDOW_TEXT,
+            &window_text(),
             &|| reported.store(true, Ordering::SeqCst),
             &|| false
         ),
@@ -1383,7 +1396,7 @@ fn a_visible_window_is_activated_until_it_ends() {
     let released = Arc::clone(&activator.released);
     let answer = window.show(
         &prompt,
-        WINDOW_TEXT,
+        &window_text(),
         &|| assert!(!released.load(Ordering::SeqCst)),
         &|| false,
     );
@@ -1535,4 +1548,34 @@ fn the_dropped_line_count_has_the_correct_number() {
         super::present::dropped_text(2),
         "agent-crabs: 2 more keys signed without a prompt."
     );
+}
+
+#[test]
+fn the_window_gets_the_summary_and_details_of_the_terminal_text() {
+    let prompt = test_prompt(PromptKind::Confirm, None, true);
+    let exe = Some("/usr/bin/ssh");
+    let text = tty::window_text(&prompt, exe);
+    assert!(text.summary.starts_with("The program "), "{text:?}");
+    let labels: Vec<&str> = text
+        .details
+        .iter()
+        .map(|detail| detail.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Key", "Program file", "Command", "Forwarded through"]
+    );
+    assert_eq!(text.details[1].value, tty::quoted("/usr/bin/ssh"));
+    let rendered = tty::request_text(&prompt, exe);
+    let mut lines = rendered.lines();
+    assert_eq!(
+        lines.next(),
+        Some(format!("agent-crabs: {}", text.summary).as_str())
+    );
+    let details: Vec<String> = text
+        .details
+        .iter()
+        .map(|detail| format!("{}: {}", detail.label, detail.value))
+        .collect();
+    assert_eq!(lines.collect::<Vec<_>>(), details);
 }

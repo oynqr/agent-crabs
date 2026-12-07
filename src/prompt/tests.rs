@@ -13,9 +13,11 @@ use crate::wire::Writer as _;
 
 use super::frame::{self, MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use super::protocol::{
-    Answer, BrokerMessage, DaemonMessage, Description, KeyDescription, MAXIMUM_LIST_LENGTH,
-    MAXIMUM_LIST_TEXT_LENGTH, MAXIMUM_PIN_LENGTH, MAXIMUM_TEXT_LENGTH, PROTOCOL_VERSION, Prompt,
-    PromptKind, Purpose, TRUNCATION_MARK, TicketUse,
+    Answer, BrokerMessage, DaemonMessage, Description, Detail, KeyDescription,
+    MAXIMUM_DETAIL_LENGTH, MAXIMUM_DETAILS, MAXIMUM_LABEL_LENGTH, MAXIMUM_LIST_LENGTH,
+    MAXIMUM_LIST_TEXT_LENGTH, MAXIMUM_PIN_LENGTH, MAXIMUM_SUMMARY_LENGTH, MAXIMUM_TEXT_LENGTH,
+    MAXIMUM_WINDOW_TEXT_LENGTH, PROTOCOL_VERSION, Prompt, PromptKind, Purpose, TRUNCATION_MARK,
+    TicketUse, WindowRequest, WindowText,
 };
 use super::registry::{
     BrokerRegistry, DESCRIBE_TIMEOUT, PendingPrompt, QUEUE_LENGTH, RegisterError,
@@ -30,6 +32,7 @@ const PIN: &[u8] = b"123456";
 const PROMPT_MESSAGE_TAG: u8 = 2;
 const NOTICE_KIND_TAG: u8 = 4;
 const NO_DEVICE_KIND_TAG: u8 = 3;
+const CONFIRM_KIND_TAG: u8 = 5;
 
 fn soon(duration: Duration) -> Instant {
     Instant::now() + duration
@@ -851,4 +854,81 @@ fn frames_with_a_descriptor_arrive_once() {
     assert!(second.descriptors.is_empty());
     drop(sender);
     assert!(frame::receive_frame(&mut receiver).unwrap().is_none());
+}
+
+fn window_request(details: usize, value: &str) -> WindowRequest {
+    WindowRequest {
+        id: 3,
+        kind: PromptKind::Confirm,
+        text: WindowText {
+            summary: "The program \"ssh\" asks to use a key.".into(),
+            details: (0..details)
+                .map(|index| Detail {
+                    label: format!("Label {index}"),
+                    value: value.into(),
+                })
+                .collect(),
+        },
+    }
+}
+
+#[test]
+fn window_requests_round_trip_and_reject_damage() {
+    let request = window_request(2, "\"x: y\"");
+    let encoded = request.encode();
+    assert_eq!(WindowRequest::decode(&encoded).unwrap(), request);
+    for length in 0..encoded.len() {
+        assert!(
+            WindowRequest::decode(&encoded[..length]).is_err(),
+            "{length}"
+        );
+    }
+    let mut extended = encoded;
+    extended.push(0);
+    assert!(WindowRequest::decode(&extended).is_err());
+}
+
+#[test]
+fn window_requests_have_limits() {
+    let many = window_request(MAXIMUM_DETAILS + 1, "v");
+    let kept = WindowRequest::decode(&many.encode()).unwrap();
+    assert_eq!(kept.text.details, many.text.details[..MAXIMUM_DETAILS]);
+
+    let long = window_request(MAXIMUM_DETAILS, &"x".repeat(MAXIMUM_WINDOW_TEXT_LENGTH));
+    let shortened = WindowRequest::decode(&long.encode()).unwrap();
+    assert_eq!(shortened.text.details.len(), MAXIMUM_DETAILS);
+    for (index, detail) in shortened.text.details.iter().enumerate() {
+        assert_eq!(detail.label, format!("Label {index}"));
+        assert_eq!(detail.value.len(), MAXIMUM_DETAIL_LENGTH);
+        assert!(detail.value.ends_with(TRUNCATION_MARK));
+    }
+    let total =
+        MAXIMUM_SUMMARY_LENGTH + MAXIMUM_DETAILS * (MAXIMUM_LABEL_LENGTH + MAXIMUM_DETAIL_LENGTH);
+    assert!(total <= MAXIMUM_WINDOW_TEXT_LENGTH, "{total}");
+
+    let header = |count: usize| {
+        let mut bytes = 3_u32.to_be_bytes().to_vec();
+        bytes.push(CONFIRM_KIND_TAG);
+        bytes.put_u32(u32::try_from(count).unwrap());
+        bytes
+    };
+    let mut too_many = header(MAXIMUM_DETAILS + 1);
+    too_many.put_str("summary");
+    assert!(WindowRequest::decode(&too_many).is_err());
+
+    let mut long_summary = header(0);
+    long_summary.put_str(&"x".repeat(MAXIMUM_SUMMARY_LENGTH + 1));
+    assert!(WindowRequest::decode(&long_summary).is_err());
+
+    let mut long_label = header(1);
+    long_label.put_str("summary");
+    long_label.put_str(&"x".repeat(MAXIMUM_LABEL_LENGTH + 1));
+    long_label.put_str("v");
+    assert!(WindowRequest::decode(&long_label).is_err());
+
+    let mut long_value = header(1);
+    long_value.put_str("summary");
+    long_value.put_str("l");
+    long_value.put_str(&"x".repeat(MAXIMUM_DETAIL_LENGTH + 1));
+    assert!(WindowRequest::decode(&long_value).is_err());
 }

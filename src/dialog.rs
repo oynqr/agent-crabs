@@ -397,29 +397,6 @@ pub(crate) fn content(kind: &PromptKind) -> Content {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Description {
-    pub(crate) summary: String,
-    pub labels: Vec<String>,
-    pub(crate) values: Vec<String>,
-}
-
-pub fn description(text: &str) -> Description {
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or_default();
-    let prefix = format!("{NAME}{}", tty::DETAIL_SEPARATOR);
-    let mut shown = Description {
-        summary: first.strip_prefix(&prefix).unwrap_or(first).to_owned(),
-        ..Description::default()
-    };
-    for line in lines {
-        let (label, value) = line.split_once(tty::DETAIL_SEPARATOR).unwrap_or(("", line));
-        shown.labels.push(label.to_owned());
-        shown.values.push(value.to_owned());
-    }
-    shown
-}
-
 pub(crate) fn window_title(title: &str) -> String {
     format!("{title}{TITLE_SEPARATOR}{NAME}")
 }
@@ -434,7 +411,18 @@ pub(crate) fn accepted_answer(asks_pin: bool, pin: &str) -> Option<Answer> {
 
 fn show(request: &WindowRequest, ready: File) -> io::Result<Answer> {
     let shown = content(&request.kind);
-    let described = description(&request.text);
+    let labels: Vec<String> = request
+        .text
+        .details
+        .iter()
+        .map(|detail| detail.label.clone())
+        .collect();
+    let values: Vec<String> = request
+        .text
+        .details
+        .iter()
+        .map(|detail| detail.value.clone())
+        .collect();
     let backend = Rc::new(RefCell::new(bridge::Backend {
         asks_pin: shown.asks_pin,
         ready: Some(ready),
@@ -453,9 +441,9 @@ fn show(request: &WindowRequest, ready: File) -> io::Result<Answer> {
         .set_initial_property("windowTitle", text(&window_title(shown.title)))
         .set_initial_property("iconName", text(shown.icon))
         .set_initial_property("heading", text(&shown.heading))
-        .set_initial_property("summary", text(&described.summary))
-        .set_initial_property("detailLabels", described.labels.to_qvariant())
-        .set_initial_property("detailValues", described.values.to_qvariant())
+        .set_initial_property("summary", text(&request.text.summary))
+        .set_initial_property("detailLabels", labels.to_qvariant())
+        .set_initial_property("detailValues", values.to_qvariant())
         .set_initial_property("detailsLabel", text(DETAILS))
         .set_initial_property("asksPin", shown.asks_pin.to_qvariant())
         .set_initial_property("pinLabel", text(PIN))
@@ -573,17 +561,6 @@ mod tests {
             window_title("Approve Key Use"),
             "Approve Key Use \u{2014} agent-crabs"
         );
-    }
-
-    #[test]
-    fn the_request_text_has_a_summary_and_labelled_details() {
-        let shown = description(
-            "agent-crabs: The program \"ssh\" asks to use a key.\nKey: \"a\" (b, c)\nCommand: \"x: y\"\nloose",
-        );
-        assert_eq!(shown.summary, "The program \"ssh\" asks to use a key.");
-        assert_eq!(shown.labels, ["Key", "Command", ""]);
-        assert_eq!(shown.values, ["\"a\" (b, c)", "\"x: y\"", "loose"]);
-        assert_eq!(description("").summary, "");
     }
 
     #[test]

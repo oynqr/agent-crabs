@@ -11,7 +11,7 @@ use super::sanitize::clean;
 use super::tty::quoted;
 use super::{PromptState, Writer, describe, tty};
 use crate::daemon::MAXIMUM_WAIT_SECONDS;
-use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
+use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse, WindowText};
 use crate::requester::{Requester, is_alive};
 use crate::text::NAME;
 
@@ -29,7 +29,7 @@ pub trait Window: Send + Sync {
     fn show(
         &self,
         prompt: &Prompt,
-        text: &str,
+        text: &WindowText,
         shown: &dyn Fn(),
         stopped: &dyn Fn() -> bool,
     ) -> Answer;
@@ -72,7 +72,7 @@ impl Window for NoWindow {
         false
     }
 
-    fn show(&self, _: &Prompt, _: &str, _: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
+    fn show(&self, _: &Prompt, _: &WindowText, _: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
         Answer::Unavailable
     }
 }
@@ -134,6 +134,7 @@ pub(crate) fn escape_markup(text: &str) -> String {
 pub(crate) struct Requested<'prompt> {
     pub prompt: &'prompt Prompt,
     pub terminal: Option<&'prompt str>,
+    pub window_text: WindowText,
     pub text: String,
 }
 
@@ -245,10 +246,12 @@ impl Presenter {
         let pid = prompt.requester.pid;
         let alive = pidfd.is_some_and(is_alive);
         let exe = pidfd.and_then(|pidfd| program_file(pid, pidfd));
+        let window_text = tty::window_text(prompt, exe.as_deref());
         let requested = Requested {
             prompt,
             terminal: prompt.requester.tty.as_deref().filter(|_| alive),
-            text: tty::request_text(prompt, exe.as_deref()),
+            text: tty::rendered(&window_text),
+            window_text,
         };
         let window_available = self.window.available();
         let presentation = decide(
@@ -302,7 +305,7 @@ impl Presenter {
             }
         };
         self.window
-            .show(requested.prompt, &requested.text, &announce, stopped)
+            .show(requested.prompt, &requested.window_text, &announce, stopped)
     }
 
     fn on_terminal(
@@ -327,7 +330,8 @@ impl Presenter {
         let prompt = requested.prompt;
         let Ok(terminal) = tty::open_for(prompt.requester.pid, path) else {
             return Some(if window_available {
-                self.window.show(prompt, &requested.text, &|| {}, stopped)
+                self.window
+                    .show(prompt, &requested.window_text, &|| {}, stopped)
             } else {
                 Answer::Unavailable
             });

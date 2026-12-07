@@ -13,7 +13,9 @@ use super::dbus::{Bus, Environment, has_display};
 use super::kwin::Activator;
 use super::present::{Window, input_timeout};
 use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
-use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest};
+use crate::prompt::protocol::{
+    Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest, WindowText,
+};
 
 pub(crate) const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
@@ -273,7 +275,7 @@ impl Window for ChildWindow {
     fn show(
         &self,
         prompt: &Prompt,
-        text: &str,
+        text: &WindowText,
         shown: &dyn Fn(),
         stopped: &dyn Fn() -> bool,
     ) -> Answer {
@@ -288,7 +290,7 @@ impl Window for ChildWindow {
         let request = WindowRequest {
             id: prompt.id,
             kind: prompt.kind.clone(),
-            text: text.to_owned(),
+            text: text.clone(),
         }
         .encode();
         let Some(mut stdin) = child.0.stdin.take() else {

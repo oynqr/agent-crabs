@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_crabs::prompt::frame::{read_frame, write_frame};
-use agent_crabs::prompt::protocol::{BrokerMessage, PROTOCOL_VERSION, PromptKind, WindowRequest};
+use agent_crabs::prompt::protocol::{
+    BrokerMessage, Detail, PROTOCOL_VERSION, PromptKind, WindowRequest, WindowText,
+};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 const EXECUTABLE_VARIABLE: &str = "AGENT_CRABS_EXECUTABLE";
@@ -64,7 +66,13 @@ fn request() -> Vec<u8> {
     WindowRequest {
         id: 1,
         kind: PromptKind::Pin { retries: Some(8) },
-        text: "agent-crabs: the program \"git\" (process 4242) asks to use the key \"alice@laptop\" (ssh-mldsa44-ed25519, SHA256:VmRo3hPj8ZlHoXOfRSnHi3AbvJZ8NTnsXFl3n7kO7Uo)\nfor a signature in the namespace \"git\".\nCommand: \"git commit -S\"".into(),
+        text: WindowText {
+            summary: "the program \"git\" (process 4242) asks to use the key \"alice@laptop\" (ssh-mldsa44-ed25519, SHA256:VmRo3hPj8ZlHoXOfRSnHi3AbvJZ8NTnsXFl3n7kO7Uo) for a signature in the namespace \"git\".".into(),
+            details: vec![Detail {
+                label: "Command".into(),
+                value: "\"git commit -S\"".into(),
+            }],
+        },
     }
     .encode()
 }

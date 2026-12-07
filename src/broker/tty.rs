@@ -13,7 +13,9 @@ use rustix::termios::{
 use zeroize::Zeroizing;
 
 use super::sanitize::clean;
-use crate::prompt::protocol::{MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose};
+use crate::prompt::protocol::{
+    Detail, MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose, WindowText,
+};
 use crate::requester::ProcessStat;
 use crate::text::NAME;
 
@@ -337,21 +339,39 @@ pub(crate) fn purpose_text(purpose: &Purpose) -> String {
     }
 }
 
-pub(crate) const DETAIL_SEPARATOR: &str = ": ";
+const DETAIL_SEPARATOR: &str = ": ";
 
-fn push_detail(text: &mut String, label: &str, value: &str) {
-    let _ = write!(text, "\n{label}{DETAIL_SEPARATOR}{value}");
+fn push_detail(text: &mut WindowText, label: &str, value: &str) {
+    text.details.push(Detail {
+        label: label.to_owned(),
+        value: value.to_owned(),
+    });
 }
 
 pub fn request_text(prompt: &Prompt, exe: Option<&str>) -> String {
+    rendered(&window_text(prompt, exe))
+}
+
+pub(crate) fn rendered(window_text: &WindowText) -> String {
+    let mut text = format!("{NAME}{DETAIL_SEPARATOR}{}", window_text.summary);
+    for detail in &window_text.details {
+        let _ = write!(text, "\n{}{DETAIL_SEPARATOR}{}", detail.label, detail.value);
+    }
+    text
+}
+
+pub fn window_text(prompt: &Prompt, exe: Option<&str>) -> WindowText {
     let requester = &prompt.requester;
-    let mut text = format!(
-        "{NAME}: The program {} (process {}) asks to use the key {} for {}.",
-        quoted(&requester.comm),
-        requester.pid,
-        quoted(&prompt.key.comment),
-        purpose_text(&prompt.purpose),
-    );
+    let mut text = WindowText {
+        summary: format!(
+            "The program {} (process {}) asks to use the key {} for {}.",
+            quoted(&requester.comm),
+            requester.pid,
+            quoted(&prompt.key.comment),
+            purpose_text(&prompt.purpose),
+        ),
+        details: Vec::new(),
+    };
     push_detail(
         &mut text,
         "Key",

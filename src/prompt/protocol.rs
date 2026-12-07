@@ -10,6 +10,11 @@ pub(crate) const MAXIMUM_LIST_LENGTH: usize = 64;
 pub(crate) const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub(crate) const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
 pub(crate) const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
+pub(crate) const MAXIMUM_DETAILS: usize = 16;
+pub(crate) const MAXIMUM_SUMMARY_LENGTH: usize = MAXIMUM_LIST_TEXT_LENGTH;
+pub(crate) const MAXIMUM_LABEL_LENGTH: usize = 64;
+pub(crate) const MAXIMUM_DETAIL_LENGTH: usize =
+    (MAXIMUM_WINDOW_TEXT_LENGTH - MAXIMUM_SUMMARY_LENGTH) / MAXIMUM_DETAILS - MAXIMUM_LABEL_LENGTH;
 pub(crate) const TRUNCATION_MARK: &str = "...";
 const NUL: char = '\0';
 const NUL_REPLACEMENT: &str = "?";
@@ -438,19 +443,56 @@ fn kind(reader: &mut Reader<'_>) -> Result<PromptKind> {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detail {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowText {
+    pub summary: String,
+    pub details: Vec<Detail>,
+}
+
+impl WindowText {
+    fn length(&self) -> usize {
+        self.details
+            .iter()
+            .map(|detail| detail.label.len() + detail.value.len())
+            .sum::<usize>()
+            + self.summary.len()
+    }
+}
+
+fn bounded_string(reader: &mut Reader<'_>, limit: usize) -> Result<String> {
+    let text = reader.str()?;
+    if text.len() > limit {
+        return Err(TOO_LONG);
+    }
+    Ok(text.to_owned())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowRequest {
     pub id: u32,
     pub kind: PromptKind,
-    pub text: String,
+    pub text: WindowText,
 }
 
 impl WindowRequest {
     pub fn encode(&self) -> Vec<u8> {
-        let mut output = Vec::with_capacity(TYPICAL_MESSAGE_LENGTH + self.text.len());
+        let length = self.text.length().min(MAXIMUM_WINDOW_TEXT_LENGTH);
+        let mut output = Vec::with_capacity(TYPICAL_MESSAGE_LENGTH + length);
         output.put_u32(self.id);
         put_kind(&mut output, &self.kind);
-        put_bounded_text(&mut output, &self.text, MAXIMUM_WINDOW_TEXT_LENGTH);
+        let count = self.text.details.len().min(MAXIMUM_DETAILS);
+        output.put_u32(u32::try_from(count).expect("the number of details is bounded"));
+        put_bounded_text(&mut output, &self.text.summary, MAXIMUM_SUMMARY_LENGTH);
+        for detail in self.text.details.iter().take(MAXIMUM_DETAILS) {
+            put_bounded_text(&mut output, &detail.label, MAXIMUM_LABEL_LENGTH);
+            put_bounded_text(&mut output, &detail.value, MAXIMUM_DETAIL_LENGTH);
+        }
         output
     }
 
@@ -458,17 +500,23 @@ impl WindowRequest {
         let mut reader = Reader::new(bytes);
         let id = reader.u32()?;
         let kind = kind(&mut reader)?;
-        let text = reader.str()?;
-        if text.len() > MAXIMUM_WINDOW_TEXT_LENGTH {
-            return Err(TOO_LONG);
+        let count = usize::try_from(reader.u32()?).map_err(|_| TOO_MANY)?;
+        if count > MAXIMUM_DETAILS {
+            return Err(TOO_MANY);
         }
-        let request = Self {
+        let summary = bounded_string(&mut reader, MAXIMUM_SUMMARY_LENGTH)?;
+        let mut details = Vec::with_capacity(count);
+        for _ in 0..count {
+            let label = bounded_string(&mut reader, MAXIMUM_LABEL_LENGTH)?;
+            let value = bounded_string(&mut reader, MAXIMUM_DETAIL_LENGTH)?;
+            details.push(Detail { label, value });
+        }
+        reader.finish()?;
+        Ok(Self {
             id,
             kind,
-            text: text.to_owned(),
-        };
-        reader.finish()?;
-        Ok(request)
+            text: WindowText { summary, details },
+        })
     }
 }
 

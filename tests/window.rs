@@ -10,7 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use agent_crabs::prompt::frame::{read_frame, write_frame};
-use agent_crabs::prompt::protocol::{BrokerMessage, PROTOCOL_VERSION, PromptKind, WindowRequest};
+use agent_crabs::prompt::protocol::{
+    BrokerMessage, PROTOCOL_VERSION, PromptKind, WindowRequest, WindowText,
+};
 
 const EXECUTABLE: &str = env!("CARGO_BIN_EXE_agent-crabs");
 const QT_PLUGIN_PATH: &str = env!("AGENT_CRABS_QT_PLUGIN_PATH");
@@ -62,7 +64,10 @@ fn the_window_reports_that_it_is_visible_and_cannot_be_inspected() {
     let request = WindowRequest {
         id: 7,
         kind: PromptKind::Pin { retries: Some(3) },
-        text: "agent-crabs: the program \"ssh\" asks to use a key.".into(),
+        text: WindowText {
+            summary: "the program \"ssh\" asks to use a key.".into(),
+            details: Vec::new(),
+        },
     };
     let mut stdin = window.0.stdin.take().unwrap();
     write_frame(&mut stdin, &request.encode()).unwrap();
