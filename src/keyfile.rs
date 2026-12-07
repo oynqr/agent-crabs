@@ -8,12 +8,13 @@ use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::armor;
+use crate::composite::mldsa44_ed25519::{
+    Mldsa44Ed25519PublicKey, Mldsa44Ed25519Seed, Mldsa44Ed25519SigningKey,
+};
 use crate::composite::mldsa87_p384::{
     self, Mldsa87P384PublicKey, Mldsa87P384Secret, Mldsa87P384SigningKey,
 };
-use crate::composite::{
-    self, CompositeError, CompositePublicKey, CompositeSeed, CompositeSigningKey,
-};
+use crate::composite::{self, CompositeError};
 use crate::key::PublicKey;
 use crate::text::is_hidden;
 use crate::wire::{FormatError, Reader, Writer};
@@ -36,7 +37,7 @@ const NONCE_LENGTH: usize = 24;
 const TAG_LENGTH: usize = 16;
 const DEK_LENGTH: usize = 32;
 const WRAPPED_DEK_LENGTH: usize = DEK_LENGTH + TAG_LENGTH;
-const PAYLOAD_LENGTH: usize = composite::SEED_LENGTH + TAG_LENGTH;
+const PAYLOAD_LENGTH: usize = composite::mldsa44_ed25519::SEED_LENGTH + TAG_LENGTH;
 const MLDSA87_P384_PAYLOAD_LENGTH: usize = mldsa87_p384::SECRET_LENGTH + TAG_LENGTH;
 const UNSUPPORTED_ALGORITHM: FormatError =
     FormatError("the key isn't an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 key");
@@ -488,17 +489,17 @@ pub struct Mldsa87P384Algorithm;
 
 impl sealed::Sealed for Mldsa44Ed25519Algorithm {}
 impl sealed::Sealed for Mldsa87P384Algorithm {}
-impl sealed::Sealed for CompositeSeed {}
+impl sealed::Sealed for Mldsa44Ed25519Seed {}
 impl sealed::Sealed for Mldsa87P384Secret {}
 
 impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
-    const ALGORITHM: &'static str = composite::ALGORITHM;
-    const COMPOSITE_SECRET_LENGTH: usize = composite::SEED_LENGTH;
+    const ALGORITHM: &'static str = composite::mldsa44_ed25519::ALGORITHM;
+    const COMPOSITE_SECRET_LENGTH: usize = composite::mldsa44_ed25519::SEED_LENGTH;
     const WRONG_ALGORITHM: FormatError = FormatError("the key isn't an ssh-mldsa44-ed25519 key");
-    type PublicKey = CompositePublicKey;
-    type Secret = CompositeSeed;
-    type SecretBytes = [u8; composite::SEED_LENGTH];
-    type SigningKey = CompositeSigningKey;
+    type PublicKey = Mldsa44Ed25519PublicKey;
+    type Secret = Mldsa44Ed25519Seed;
+    type SecretBytes = [u8; composite::mldsa44_ed25519::SEED_LENGTH];
+    type SigningKey = Mldsa44Ed25519SigningKey;
     type Payload = [u8; PAYLOAD_LENGTH];
 
     fn empty_payload() -> Self::Payload {
@@ -506,7 +507,7 @@ impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
     }
 
     fn empty_secret() -> Self::SecretBytes {
-        [0; composite::SEED_LENGTH]
+        [0; composite::mldsa44_ed25519::SEED_LENGTH]
     }
 
     fn secret_array(secret: &Self::Secret) -> &Self::SecretBytes {
@@ -533,7 +534,7 @@ impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
     fn secret_from_bytes(bytes: &[u8]) -> Result<Self::Secret, KeyFileError> {
         bytes
             .try_into()
-            .map(CompositeSeed::from_bytes)
+            .map(Mldsa44Ed25519Seed::from_bytes)
             .map_err(|_| KeyFileError::DecryptionFailed)
     }
 
@@ -546,14 +547,14 @@ impl CompositeAlgorithm for Mldsa44Ed25519Algorithm {
     }
 }
 
-impl AlgorithmSecret for CompositeSeed {
+impl AlgorithmSecret for Mldsa44Ed25519Seed {
     type Algorithm = Mldsa44Ed25519Algorithm;
 
     fn secret_bytes(&self) -> &[u8] {
         self.as_bytes()
     }
 
-    fn secret_public_key(&self) -> CompositePublicKey {
+    fn secret_public_key(&self) -> Mldsa44Ed25519PublicKey {
         self.public_key()
     }
 }
@@ -1141,8 +1142,8 @@ mod tests {
     fn make_file(
         salt_secret: &SaltSecret,
         devices: &mut [(SoftDevice, Credential)],
-    ) -> (CompositeSeed, KeyFile) {
-        let seed = CompositeSeed::generate().unwrap();
+    ) -> (Mldsa44Ed25519Seed, KeyFile) {
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let new = NewKeyFile::new(salt_secret).unwrap();
         let mut wraps = Vec::new();
         for (device, credential) in devices.iter_mut() {
@@ -1159,7 +1160,7 @@ mod tests {
         salt_secret: &SaltSecret,
         index: usize,
         device: &mut SoftDevice,
-    ) -> Result<CompositeSeed, KeyFileError> {
+    ) -> Result<Mldsa44Ed25519Seed, KeyFileError> {
         let salt = file.salt(salt_secret, index)?;
         let output = device
             .hmac_secret(&file.wraps()[index].credential, &salt)
@@ -1539,7 +1540,7 @@ mod tests {
             KeyFileError::OtherFile
         );
         assert_eq!(first.wraps.len(), 1);
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let new = NewKeyFile::new(&salt_secret).unwrap();
         let other = NewKeyFile::new(&salt_secret).unwrap();
         let pending = other.prepare_wrap(&salt_secret).unwrap();
@@ -1576,7 +1577,7 @@ mod tests {
     #[test]
     fn creation_limits_are_enforced() {
         let salt_secret = SaltSecret::generate().unwrap();
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let long_comment = "x".repeat(MAXIMUM_COMMENT_LENGTH + 1);
         for (comment, error) in [
             (long_comment.as_str(), KeyFileError::TooLong("comment")),
@@ -1650,7 +1651,7 @@ mod tests {
 
     #[test]
     fn associated_data_has_the_planned_layout() {
-        let seed = CompositeSeed::from_bytes(&[2; composite::SEED_LENGTH]);
+        let seed = Mldsa44Ed25519Seed::from_bytes(&[2; composite::mldsa44_ed25519::SEED_LENGTH]);
         let public_key = seed.public_key();
         let file_id = [1; FILE_ID_LENGTH];
         let credential = Credential {

@@ -2,7 +2,7 @@
 
 use std::hint::black_box;
 
-use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::composite::mldsa87_p384::{
     Mldsa87P384PublicKey, Mldsa87P384Secret, SECRET_LENGTH,
 };
@@ -14,8 +14,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 const MESSAGE: &[u8] = b"SSHSIG benchmark message of a typical length for a git commit";
 const DEVICE_OUTPUT: [u8; 32] = [0x44; 32];
 
-fn seed() -> CompositeSeed {
-    CompositeSeed::from_bytes(&[0x5a; 64])
+fn seed() -> Mldsa44Ed25519Seed {
+    Mldsa44Ed25519Seed::from_bytes(&[0x5a; 64])
 }
 
 fn mldsa87_p384_secret() -> Mldsa87P384Secret {
@@ -49,8 +49,9 @@ fn composite(criterion: &mut Criterion) {
     let public_key = seed.public_key();
     let signature = seed.sign(MESSAGE).unwrap();
     criterion.bench_function("composite/public_key_from_seed", |bench| {
-        bench
-            .iter(|| black_box(CompositeSeed::from_bytes(black_box(seed.as_bytes())).public_key()));
+        bench.iter(|| {
+            black_box(Mldsa44Ed25519Seed::from_bytes(black_box(seed.as_bytes())).public_key())
+        });
     });
     criterion.bench_function("composite/sign", |bench| {
         bench.iter(|| black_box(seed.sign(black_box(MESSAGE)).unwrap()));

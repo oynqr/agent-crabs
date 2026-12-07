@@ -7,8 +7,9 @@ use super::super::signer_tests::{
     with_pin,
 };
 use super::*;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
-use crate::composite::{self, CompositeSeed};
+use crate::composite::{self};
 use crate::ctap::emulator::Config;
 use crate::key::PublicKey;
 use crate::keyfile::{
@@ -16,7 +17,8 @@ use crate::keyfile::{
 };
 use crate::prompt::DaemonMessage;
 
-const NEW_SEED: [u8; composite::SEED_LENGTH] = [0x77; composite::SEED_LENGTH];
+const NEW_SEED: [u8; composite::mldsa44_ed25519::SEED_LENGTH] =
+    [0x77; composite::mldsa44_ed25519::SEED_LENGTH];
 const NEW_COMMENT: &str = "new@test";
 const PROMPT_SETTLE: Duration = Duration::from_millis(100);
 
@@ -35,8 +37,8 @@ fn request(minimum_devices: usize, user_verification: bool) -> CreateRequest<'st
     }
 }
 
-fn seed() -> CompositeSeed {
-    CompositeSeed::from_bytes(&NEW_SEED)
+fn seed() -> Mldsa44Ed25519Seed {
+    Mldsa44Ed25519Seed::from_bytes(&NEW_SEED)
 }
 
 fn count(kinds: &[String], kind: &str) -> usize {

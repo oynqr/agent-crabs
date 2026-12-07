@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_crabs::agent::message::EXTENSION;
-use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 
 use agent_crabs::daemon::keys::{self, KeyStore};
@@ -62,8 +62,8 @@ fn key_file<S: AlgorithmSecret>(
         .unwrap()
 }
 
-fn mldsa44_secret(number: usize) -> CompositeSeed {
-    CompositeSeed::from_bytes(&[u8::try_from(number).unwrap(); 64])
+fn mldsa44_secret(number: usize) -> Mldsa44Ed25519Seed {
+    Mldsa44Ed25519Seed::from_bytes(&[u8::try_from(number).unwrap(); 64])
 }
 
 fn mldsa87_secret(number: usize) -> Mldsa87P384Secret {

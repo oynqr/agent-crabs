@@ -19,7 +19,7 @@ use super::peer::ROOT_UID;
 use super::salt::{self, SaltCell};
 use super::server::{Forget, Signer};
 use super::signer::SignError;
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::PublicKey;
 use crate::keyfile::{self, AnyKeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
@@ -437,7 +437,7 @@ impl Management {
     ) -> Result<Made, ManageError> {
         keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let generated = match algorithm {
-            KeyAlgorithm::MlDsa44Ed25519 => CompositeSeed::generate()
+            KeyAlgorithm::MlDsa44Ed25519 => Mldsa44Ed25519Seed::generate()
                 .map(NewSecret::MlDsa44Ed25519)
                 .map_err(|error| error.to_string()),
             KeyAlgorithm::MlDsa87P384 => Mldsa87P384Secret::generate()

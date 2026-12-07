@@ -8,7 +8,7 @@ use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use agent_crabs::composite::ALGORITHM;
+use agent_crabs::composite::mldsa44_ed25519::ALGORITHM;
 use agent_crabs::prompt::protocol::KeyDescription;
 use agent_crabs::prompt::{Answer, BrokerRegistry, Prompt, PromptKind, Purpose};
 use agent_crabs::requester::Requester;

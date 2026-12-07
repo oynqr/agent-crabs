@@ -382,7 +382,7 @@ impl Tickets {
     ) -> Result<Prepared, Refusal> {
         if !matches!(
             request.key.stored,
-            StoredKey::Composite(_) | StoredKey::Mldsa87P384(_)
+            StoredKey::MlDsa44Ed25519(_) | StoredKey::MlDsa87P384(_)
         ) {
             return Err(Refusal::NotEncrypted);
         }

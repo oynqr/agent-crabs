@@ -35,7 +35,7 @@ use crate::agent::message::{
     UNLOCK,
 };
 use crate::client::forget_message;
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{AnyKeyFile, KeyFileOf, Mldsa87P384Algorithm, Mldsa87P384KeyFile};
@@ -102,7 +102,7 @@ fn key_file(salt_secret: &SaltSecret, seed_byte: u8, comment: &str) -> KeyFile {
         label: "Test Key".into(),
     };
     new.finish(
-        &CompositeSeed::from_bytes(&[seed_byte; 64]),
+        &Mldsa44Ed25519Seed::from_bytes(&[seed_byte; 64]),
         comment,
         vec![(
             credential,
@@ -1825,7 +1825,7 @@ struct CreatingSigner {
 
 impl Signer for Arc<CreatingSigner> {
     fn sign(&self, request: &SignRequest<'_>) -> Option<Vec<u8>> {
-        if let StoredKey::Composite(file) = &request.key.stored {
+        if let StoredKey::MlDsa44Ed25519(file) = &request.key.stored {
             self.signed_wraps.lock().unwrap().push(file.wraps().len());
         }
         None
@@ -1846,10 +1846,12 @@ impl Signer for Arc<CreatingSigner> {
 
     fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
         match &request.key.stored {
-            StoredKey::Mldsa87P384(_) => self
+            StoredKey::MlDsa87P384(_) => self
                 .add_wrap_of::<Mldsa87P384Algorithm>(request)
                 .map(Added::any),
-            StoredKey::Composite(_) | StoredKey::Sk(_) => self.add_wrap(request).map(Added::any),
+            StoredKey::MlDsa44Ed25519(_) | StoredKey::Sk(_) => {
+                self.add_wrap(request).map(Added::any)
+            }
         }
     }
 
@@ -1896,7 +1898,7 @@ impl CreatingSigner {
     fn create_mldsa44_ed25519(
         &self,
         request: &CreateRequest<'_>,
-        seed: &CompositeSeed,
+        seed: &Mldsa44Ed25519Seed,
     ) -> Created<KeyFile> {
         self.created.fetch_add(1, Ordering::SeqCst);
         if self.change_salt {
@@ -2015,7 +2017,7 @@ impl CreatingSigner {
 
     fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added<KeyFile>, ManageError> {
         let round = self.added.fetch_add(1, Ordering::SeqCst);
-        let StoredKey::Composite(stored) = &request.key.stored else {
+        let StoredKey::MlDsa44Ed25519(stored) = &request.key.stored else {
             return Err("the key is not encrypted".into());
         };
         let mut file = (**stored).clone();
@@ -3708,7 +3710,10 @@ fn declared_keys_take_certificates_from_the_credentials() {
     assert_eq!(store.keys()[0].public_key, key);
     assert_eq!(store.keys()[1].public_key, certificate);
     assert_eq!(store.keys()[1].comment, store.keys()[0].comment);
-    assert!(matches!(store.keys()[1].stored, StoredKey::Composite(_)));
+    assert!(matches!(
+        store.keys()[1].stored,
+        StoredKey::MlDsa44Ed25519(_)
+    ));
 
     let other = key_file(&SaltSecret::from_bytes(&SALT), 2, "other");
     let (_, other_line) = user_certificate_of(

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use base64ct::{Base64, Base64Unpadded, Encoding as _};
 use sha2::{Digest, Sha256};
 
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519PublicKey;
 use crate::composite::mldsa87_p384::{self, Mldsa87P384PublicKey};
-use crate::composite::{self, CompositeError, CompositePublicKey};
+use crate::composite::{self, CompositeError};
 use crate::hostkey;
 use crate::wire::{self, FormatError, Reader, Writer};
 
@@ -72,7 +73,7 @@ impl From<CompositeError> for SignatureError {
 
 pub(crate) fn certificate_base(algorithm: &str) -> Option<&str> {
     match algorithm {
-        COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
+        COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::mldsa44_ed25519::ALGORITHM),
         MLDSA87_P384_CERTIFICATE_ALGORITHM => Some(mldsa87_p384::ALGORITHM),
         SK_ED25519_CERTIFICATE_ALGORITHM => Some(SK_ED25519_ALGORITHM),
         SK_ECDSA_P256_CERTIFICATE_ALGORITHM => Some(SK_ECDSA_P256_ALGORITHM),
@@ -124,7 +125,7 @@ impl Hash for UserCertificate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PublicKey {
-    MlDsa44Ed25519(CompositePublicKey),
+    MlDsa44Ed25519(Mldsa44Ed25519PublicKey),
     MlDsa87P384(Mldsa87P384PublicKey),
     SkEd25519 {
         key: [u8; ED25519_PUBLIC_KEY_LENGTH],
@@ -137,7 +138,7 @@ pub enum PublicKey {
 impl PublicKey {
     pub fn algorithm(&self) -> &'static str {
         match self {
-            Self::MlDsa44Ed25519(_) => composite::ALGORITHM,
+            Self::MlDsa44Ed25519(_) => composite::mldsa44_ed25519::ALGORITHM,
             Self::MlDsa87P384(_) => mldsa87_p384::ALGORITHM,
             Self::SkEd25519 { .. } => SK_ED25519_ALGORITHM,
             Self::Ed25519(_) => ED25519_ALGORITHM,
@@ -164,9 +165,9 @@ impl PublicKey {
 
     pub fn read(reader: &mut Reader<'_>) -> wire::Result<Self> {
         match reader.str()? {
-            composite::ALGORITHM => Ok(Self::MlDsa44Ed25519(CompositePublicKey::from_bytes(
-                reader.fixed_string()?,
-            ))),
+            composite::mldsa44_ed25519::ALGORITHM => Ok(Self::MlDsa44Ed25519(
+                Mldsa44Ed25519PublicKey::from_bytes(reader.fixed_string()?),
+            )),
             mldsa87_p384::ALGORITHM => Mldsa87P384PublicKey::read(reader).map(Self::MlDsa87P384),
             SK_ED25519_ALGORITHM => Ok(Self::SkEd25519 {
                 key: *reader.fixed_string()?,
@@ -195,7 +196,7 @@ impl PublicKey {
         let name_length = wire::string_length(self.algorithm().len());
         match self {
             Self::MlDsa44Ed25519(_) => {
-                name_length + wire::string_length(composite::PUBLIC_KEY_LENGTH)
+                name_length + wire::string_length(composite::mldsa44_ed25519::PUBLIC_KEY_LENGTH)
             }
             Self::MlDsa87P384(_) => {
                 name_length + wire::string_length(mldsa87_p384::PUBLIC_KEY_LENGTH)
@@ -294,7 +295,8 @@ impl PublicKey {
             Self::Certificate(certificate) => certificate.key.verify(data, signature_blob),
             Self::MlDsa44Ed25519(key) => {
                 let mut reader = self.signature_reader(signature_blob)?;
-                let signature = reader.fixed_string::<{ composite::SIGNATURE_LENGTH }>()?;
+                let signature =
+                    reader.fixed_string::<{ composite::mldsa44_ed25519::SIGNATURE_LENGTH }>()?;
                 reader.finish()?;
                 Ok(key.verify(data, signature)?)
             }
@@ -360,7 +362,7 @@ impl fmt::Display for Fingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composite::CompositeSeed;
+    use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
     use ed25519_dalek::Signer as _;
 
     fn ed25519_signing_key() -> ed25519_dalek::SigningKey {
@@ -376,7 +378,7 @@ mod tests {
 
     fn all_keys() -> [PublicKey; 3] {
         [
-            PublicKey::MlDsa44Ed25519(CompositeSeed::generate().unwrap().public_key()),
+            PublicKey::MlDsa44Ed25519(Mldsa44Ed25519Seed::generate().unwrap().public_key()),
             sk_key(),
             PublicKey::Ed25519(ed25519_signing_key().verifying_key().to_bytes()),
         ]
@@ -430,8 +432,8 @@ mod tests {
     #[test]
     fn composite_key_with_wrong_length_is_an_error() {
         let mut blob = Vec::new();
-        blob.put_str(composite::ALGORITHM);
-        blob.put_string(&[0; composite::PUBLIC_KEY_LENGTH - 1]);
+        blob.put_str(composite::mldsa44_ed25519::ALGORITHM);
+        blob.put_string(&[0; composite::mldsa44_ed25519::PUBLIC_KEY_LENGTH - 1]);
         assert!(PublicKey::from_blob(&blob).is_err());
     }
 
@@ -451,9 +453,12 @@ mod tests {
 
     #[test]
     fn composite_signature_blob_verifies() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let key = PublicKey::MlDsa44Ed25519(seed.public_key());
-        let blob = signature_blob(composite::ALGORITHM, &seed.sign(b"data").unwrap()[..]);
+        let blob = signature_blob(
+            composite::mldsa44_ed25519::ALGORITHM,
+            &seed.sign(b"data").unwrap()[..],
+        );
         key.verify(b"data", &blob).unwrap();
         assert_eq!(key.verify(b"other", &blob), Err(SignatureError::Invalid));
     }
@@ -580,7 +585,7 @@ mod tests {
     #[test]
     fn certificates_need_the_name_of_their_key_type() {
         use crate::agent::destination::testing::{CertificateFields, certificate_named, host};
-        use crate::composite::CompositeSeed;
+        use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 
         let authority = host(9);
         let user_fields = CertificateFields {
@@ -591,7 +596,8 @@ mod tests {
             key: [4; ED25519_PUBLIC_KEY_LENGTH],
             application: "ssh:".into(),
         };
-        let composite = PublicKey::MlDsa44Ed25519(CompositeSeed::from_bytes(&[3; 64]).public_key());
+        let composite =
+            PublicKey::MlDsa44Ed25519(Mldsa44Ed25519Seed::from_bytes(&[3; 64]).public_key());
         let ed25519 = host(1).public_key();
         for (key, alias) in [
             (&sk, "sk-ssh-ed25519@openssh.com-cert-v01@openssh.com"),

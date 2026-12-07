@@ -17,7 +17,7 @@ use super::signer::{FidoSigner, SignError, SignerConfig};
 use super::ticket::TicketRequest;
 use super::ticket::{Refusal, Terminal, TerminalSource, TicketPolicy, TicketPurpose, Tickets};
 use crate::agent::SignPurpose;
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 use crate::ctap::cbor::Value;
 use crate::ctap::credential::{self, GetAssertion, MakeCredential, Verification};
@@ -137,7 +137,7 @@ fn key_file(soft: &SharedSoft, salt_secret: &SaltSecret, uv_required: bool) -> K
         label: "Soft Key".into(),
     };
     new.finish(
-        &CompositeSeed::from_bytes(&[0x66; 64]),
+        &Mldsa44Ed25519Seed::from_bytes(&[0x66; 64]),
         "signer@test",
         vec![(credential, pending, output)],
     )
@@ -148,7 +148,7 @@ pub(super) fn loaded(file: KeyFile) -> Arc<LoadedKey> {
     Arc::new(LoadedKey {
         public_key: PublicKey::MlDsa44Ed25519(file.public_key().clone()),
         comment: file.comment().to_owned(),
-        stored: StoredKey::Composite(Box::new(file)),
+        stored: StoredKey::MlDsa44Ed25519(Box::new(file)),
         source: KeySource::State,
         path: PathBuf::new(),
         constraints: KeyConstraints::default(),
@@ -1404,7 +1404,7 @@ fn keygen_asks_the_pin_of_the_touched_security_key_first() {
     let created = enroll::create(
         &setup.signer,
         &create_request(true),
-        CompositeSeed::generate().unwrap(),
+        Mldsa44Ed25519Seed::generate().unwrap(),
     )
     .unwrap();
     let labels: Vec<String> = created
@@ -1446,7 +1446,7 @@ fn keygen_stops_when_the_choice_of_the_security_key_is_cancelled() {
     let error = enroll::create(
         &setup.signer,
         &create_request(true),
-        CompositeSeed::generate().unwrap(),
+        Mldsa44Ed25519Seed::generate().unwrap(),
     )
     .unwrap_err()
     .to_string();
@@ -1481,7 +1481,7 @@ fn keygen_asks_to_choose_before_each_pin_while_two_security_keys_remain() {
     let created = enroll::create(
         &setup.signer,
         &create_request(true),
-        CompositeSeed::generate().unwrap(),
+        Mldsa44Ed25519Seed::generate().unwrap(),
     )
     .unwrap();
     assert_eq!(created.file.wraps().len(), 3);
@@ -1510,7 +1510,7 @@ fn keygen_without_pins_does_not_ask_to_choose() {
     let created = enroll::create(
         &setup.signer,
         &create_request(false),
-        CompositeSeed::generate().unwrap(),
+        Mldsa44Ed25519Seed::generate().unwrap(),
     )
     .unwrap();
     assert_eq!(created.file.wraps().len(), 2);

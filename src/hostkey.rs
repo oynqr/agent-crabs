@@ -6,8 +6,9 @@ use std::ops::Range;
 
 use sha2::{Digest as _, Sha256, Sha512};
 
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519PublicKey;
 use crate::composite::mldsa87_p384::{self, Mldsa87P384PublicKey};
-use crate::composite::{self, CompositePublicKey};
+use crate::composite::{self};
 #[cfg(test)]
 use crate::key::{COMPOSITE_CERTIFICATE_ALGORITHM, MLDSA87_P384_CERTIFICATE_ALGORITHM};
 use crate::key::{
@@ -186,8 +187,8 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
             })
         }
         ED25519_ALGORITHM => Ok(Plain::Ssh(PublicKey::Ed25519(*reader.fixed_string()?))),
-        composite::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa44Ed25519(
-            CompositePublicKey::from_bytes(reader.fixed_string()?),
+        composite::mldsa44_ed25519::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa44Ed25519(
+            Mldsa44Ed25519PublicKey::from_bytes(reader.fixed_string()?),
         ))),
         mldsa87_p384::ALGORITHM => Ok(Plain::Ssh(PublicKey::MlDsa87P384(
             Mldsa87P384PublicKey::read(reader)?,
@@ -474,7 +475,7 @@ mod tests {
     use rsa::signature::SignatureEncoding as _;
 
     use super::*;
-    use crate::composite::CompositeSeed;
+    use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
     use crate::composite::mldsa87_p384::Mldsa87P384Secret;
     use crate::key::signature_blob;
     use crate::wire::{NEGATIVE_NUMBER, NEGATIVE_SIGN_BIT, Writer as _};
@@ -524,12 +525,15 @@ mod tests {
     }
 
     fn composite_key() -> TestKey {
-        let seed = CompositeSeed::from_bytes(&[5; 64]);
+        let seed = Mldsa44Ed25519Seed::from_bytes(&[5; 64]);
         TestKey {
             blob: PublicKey::MlDsa44Ed25519(seed.public_key()).to_blob(),
             sign: Box::new(move |data| {
                 let signing_key = seed.signing_key();
-                signature_blob(composite::ALGORITHM, &signing_key.sign(data).unwrap()[..])
+                signature_blob(
+                    composite::mldsa44_ed25519::ALGORITHM,
+                    &signing_key.sign(data).unwrap()[..],
+                )
             }),
         }
     }
@@ -802,7 +806,7 @@ mod tests {
     }
 
     fn certificate_base_name(base: &str) -> String {
-        if base == composite::ALGORITHM {
+        if base == composite::mldsa44_ed25519::ALGORITHM {
             COMPOSITE_CERTIFICATE_ALGORITHM.to_owned()
         } else {
             format!("{base}{CERTIFICATE_SUFFIX}")

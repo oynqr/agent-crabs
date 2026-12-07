@@ -10,7 +10,7 @@ use super::log;
 use super::manage::ManageError;
 use super::peer::Peer;
 use super::signer::{FidoSigner, Interaction, Job, SignError, can_verify_user};
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
@@ -51,7 +51,7 @@ pub struct CreateRequest<'a> {
 }
 
 pub enum NewSecret {
-    MlDsa44Ed25519(CompositeSeed),
+    MlDsa44Ed25519(Mldsa44Ed25519Seed),
     MlDsa87P384(Mldsa87P384Secret),
 }
 

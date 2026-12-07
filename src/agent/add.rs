@@ -122,7 +122,7 @@ impl<'a> AddIdentity<'a> {
                 let certificate = reader.string()?;
                 read_sk(reader, Some(certificate))?
             }
-            composite::ALGORITHM
+            composite::mldsa44_ed25519::ALGORITHM
             | mldsa87_p384::ALGORITHM
             | COMPOSITE_CERTIFICATE_ALGORITHM
             | MLDSA87_P384_CERTIFICATE_ALGORITHM => {
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn plaintext_composite_keys_and_certificates_are_recognized() {
         for algorithm in [
-            composite::ALGORITHM,
+            composite::mldsa44_ed25519::ALGORITHM,
             mldsa87_p384::ALGORITHM,
             COMPOSITE_CERTIFICATE_ALGORITHM,
             MLDSA87_P384_CERTIFICATE_ALGORITHM,

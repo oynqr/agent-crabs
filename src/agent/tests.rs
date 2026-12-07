@@ -9,7 +9,7 @@ use super::purpose::{
     CONNECTION_SERVICE, HOSTBOUND_METHOD, PUBLICKEY_METHOD, SignPurpose, USERAUTH_REQUEST,
     UserAuthentication, requires_websafe_check,
 };
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::key::{ED25519_PUBLIC_KEY_LENGTH, PublicKey};
 use crate::prompt::Purpose;
 use crate::sshsig::{self, HashAlgorithm};
@@ -27,7 +27,7 @@ fn sk_key(application: &str) -> PublicKey {
 }
 
 fn composite_key() -> PublicKey {
-    PublicKey::MlDsa44Ed25519(CompositeSeed::from_bytes(&[3; 64]).public_key())
+    PublicKey::MlDsa44Ed25519(Mldsa44Ed25519Seed::from_bytes(&[3; 64]).public_key())
 }
 
 fn host_key_blob() -> Vec<u8> {

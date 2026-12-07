@@ -840,8 +840,8 @@ impl Job {
             self.confirm()?;
         }
         match &self.key.stored {
-            StoredKey::Composite(file) => self.sign_composite::<Mldsa44Ed25519Algorithm>(file),
-            StoredKey::Mldsa87P384(file) => self.sign_composite::<Mldsa87P384Algorithm>(file),
+            StoredKey::MlDsa44Ed25519(file) => self.sign_composite::<Mldsa44Ed25519Algorithm>(file),
+            StoredKey::MlDsa87P384(file) => self.sign_composite::<Mldsa87P384Algorithm>(file),
             StoredKey::Sk(sk) => self.sign_sk(sk, &self.key.public_key),
         }
     }
@@ -964,10 +964,10 @@ impl FidoSigner {
         template: &Prompt,
     ) -> Option<Vec<u8>> {
         let blob = match &request.key.stored {
-            StoredKey::Composite(file) => {
+            StoredKey::MlDsa44Ed25519(file) => {
                 Self::ticket_signature::<Mldsa44Ed25519Algorithm>(file, request, tickets, prepared)?
             }
-            StoredKey::Mldsa87P384(file) => {
+            StoredKey::MlDsa87P384(file) => {
                 Self::ticket_signature::<Mldsa87P384Algorithm>(file, request, tickets, prepared)?
             }
             StoredKey::Sk(_) => return None,
@@ -1018,7 +1018,7 @@ const fn needs_prompt(key: &LoadedKey) -> bool {
         return true;
     }
     match &key.stored {
-        StoredKey::Composite(_) | StoredKey::Mldsa87P384(_) => true,
+        StoredKey::MlDsa44Ed25519(_) | StoredKey::MlDsa87P384(_) => true,
         StoredKey::Sk(sk) => {
             sk.flags & (SK_USER_PRESENCE_REQUIRED | SK_USER_VERIFICATION_REQUIRED) != 0
         }
@@ -1128,10 +1128,10 @@ impl Signer for FidoSigner {
 
     fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
         match &request.key.stored {
-            StoredKey::Mldsa87P384(_) => {
+            StoredKey::MlDsa87P384(_) => {
                 enroll::add::<Mldsa87P384Algorithm>(self, request).map(Added::any)
             }
-            StoredKey::Composite(_) | StoredKey::Sk(_) => {
+            StoredKey::MlDsa44Ed25519(_) | StoredKey::Sk(_) => {
                 enroll::add::<Mldsa44Ed25519Algorithm>(self, request).map(Added::any)
             }
         }

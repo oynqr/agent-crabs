@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::composite::mldsa87_p384::{self, Mldsa87P384Secret};
-use agent_crabs::composite::{self, CompositeSeed};
+use agent_crabs::composite::{self};
 use agent_crabs::hostkey::{self, HostKey};
 use agent_crabs::key::{self, PublicKey};
 use agent_crabs::openssh_key::{self, PrivateKey};
@@ -94,12 +95,12 @@ fn generate_with(program: &str, directory: &Directory, key_type: &str, name: &st
     path
 }
 
-fn sign_with_seed(seed: &CompositeSeed, message: &[u8]) -> Signature {
+fn sign_with_seed(seed: &Mldsa44Ed25519Seed, message: &[u8]) -> Signature {
     sign_with_seed_and_hash(seed, message, HashAlgorithm::Sha512)
 }
 
 fn sign_with_seed_and_hash(
-    seed: &CompositeSeed,
+    seed: &Mldsa44Ed25519Seed,
     message: &[u8],
     hash_algorithm: HashAlgorithm,
 ) -> Signature {
@@ -108,7 +109,10 @@ fn sign_with_seed_and_hash(
         public_key: PublicKey::MlDsa44Ed25519(seed.public_key()),
         namespace: NAMESPACE.to_owned(),
         hash_algorithm,
-        signature_blob: key::signature_blob(composite::ALGORITHM, &seed.sign(&signed).unwrap()[..]),
+        signature_blob: key::signature_blob(
+            composite::mldsa44_ed25519::ALGORITHM,
+            &seed.sign(&signed).unwrap()[..],
+        ),
     }
 }
 
@@ -277,7 +281,7 @@ fn openssh_verifies_signatures_of_imported_keys() {
 #[test]
 fn openssh_verifies_signatures_of_generated_keys() {
     let directory = Directory::new();
-    let seed = CompositeSeed::generate().unwrap();
+    let seed = Mldsa44Ed25519Seed::generate().unwrap();
     let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
     let signature = sign_with_seed(&seed, MESSAGE);
     assert!(openssh_verifies(
@@ -286,7 +290,7 @@ fn openssh_verifies_signatures_of_generated_keys() {
         &signature,
         MESSAGE
     ));
-    let other = CompositeSeed::generate().unwrap();
+    let other = Mldsa44Ed25519Seed::generate().unwrap();
     let foreign = sign_with_seed(&other, MESSAGE);
     let forged = Signature {
         public_key: public_key.clone(),

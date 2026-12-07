@@ -175,16 +175,20 @@ impl Signature {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composite::{self, CompositeSeed};
+    use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
+    use crate::composite::{self};
     use crate::key::signature_blob;
 
-    fn signature_for(seed: &CompositeSeed, message: &[u8]) -> Signature {
+    fn signature_for(seed: &Mldsa44Ed25519Seed, message: &[u8]) -> Signature {
         let signed = signed_data_for_message("file", HashAlgorithm::Sha512, message);
         Signature {
             public_key: PublicKey::MlDsa44Ed25519(seed.public_key()),
             namespace: "file".to_owned(),
             hash_algorithm: HashAlgorithm::Sha512,
-            signature_blob: signature_blob(composite::ALGORITHM, &seed.sign(&signed).unwrap()[..]),
+            signature_blob: signature_blob(
+                composite::mldsa44_ed25519::ALGORITHM,
+                &seed.sign(&signed).unwrap()[..],
+            ),
         }
     }
 
@@ -228,7 +232,7 @@ mod tests {
 
     #[test]
     fn armored_signature_round_trip_and_verification() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let signature = signature_for(&seed, b"message");
         let armored = signature.to_armored();
         let parsed = Signature::from_armored(&armored).unwrap();
@@ -240,7 +244,7 @@ mod tests {
 
     #[test]
     fn signature_with_other_version_is_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let mut data = signature_for(&seed, b"message").encode();
         data[MAGIC.len() + 3] = 2;
         assert_eq!(Signature::parse(&data), Err(UNSUPPORTED_VERSION));
@@ -250,7 +254,7 @@ mod tests {
     fn signatures_with_a_certificate_are_refused() {
         use crate::agent::destination::testing::{CertificateFields, certificate_for, host};
 
-        let seed = CompositeSeed::from_bytes(&[5; 64]);
+        let seed = Mldsa44Ed25519Seed::from_bytes(&[5; 64]);
         let mut signature = signature_for(&seed, b"message");
         let certificate = certificate_for(
             &signature.public_key,

@@ -9,7 +9,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::key::PublicKey;
 use agent_crabs::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
@@ -63,7 +63,7 @@ fn key_file(salt_secret: &SaltSecret) -> KeyFile {
         label: "Test Key".into(),
     };
     new.finish(
-        &CompositeSeed::from_bytes(&[9; 64]),
+        &Mldsa44Ed25519Seed::from_bytes(&[9; 64]),
         COMMENT,
         vec![(
             credential,

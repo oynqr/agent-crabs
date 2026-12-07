@@ -62,28 +62,28 @@ pub struct SkKey {
 
 #[derive(Debug, Clone)]
 pub enum StoredKey {
-    Composite(Box<KeyFile>),
-    Mldsa87P384(Box<Mldsa87P384KeyFile>),
+    MlDsa44Ed25519(Box<KeyFile>),
+    MlDsa87P384(Box<Mldsa87P384KeyFile>),
     Sk(SkKey),
 }
 
 impl StoredKey {
     pub(crate) const fn is_composite(&self) -> bool {
-        matches!(self, Self::Composite(_) | Self::Mldsa87P384(_))
+        matches!(self, Self::MlDsa44Ed25519(_) | Self::MlDsa87P384(_))
     }
 
     pub fn wraps(&self) -> &[Wrap] {
         match self {
-            Self::Composite(file) => file.wraps(),
-            Self::Mldsa87P384(file) => file.wraps(),
+            Self::MlDsa44Ed25519(file) => file.wraps(),
+            Self::MlDsa87P384(file) => file.wraps(),
             Self::Sk(_) => &[],
         }
     }
 
     pub fn key_file(&self) -> Option<AnyKeyFile> {
         match self {
-            Self::Composite(file) => Some(AnyKeyFile::from((**file).clone())),
-            Self::Mldsa87P384(file) => Some(AnyKeyFile::from((**file).clone())),
+            Self::MlDsa44Ed25519(file) => Some(AnyKeyFile::from((**file).clone())),
+            Self::MlDsa87P384(file) => Some(AnyKeyFile::from((**file).clone())),
             Self::Sk(_) => None,
         }
     }
@@ -96,8 +96,8 @@ pub trait StoredAlgorithm: CompositeAlgorithm + Clone + Sized {
 impl StoredAlgorithm for Mldsa44Ed25519Algorithm {
     fn stored_file(stored: &StoredKey) -> Option<&KeyFile> {
         match stored {
-            StoredKey::Composite(file) => Some(file),
-            StoredKey::Mldsa87P384(_) | StoredKey::Sk(_) => None,
+            StoredKey::MlDsa44Ed25519(file) => Some(file),
+            StoredKey::MlDsa87P384(_) | StoredKey::Sk(_) => None,
         }
     }
 }
@@ -105,8 +105,8 @@ impl StoredAlgorithm for Mldsa44Ed25519Algorithm {
 impl StoredAlgorithm for Mldsa87P384Algorithm {
     fn stored_file(stored: &StoredKey) -> Option<&Mldsa87P384KeyFile> {
         match stored {
-            StoredKey::Mldsa87P384(file) => Some(file),
-            StoredKey::Composite(_) | StoredKey::Sk(_) => None,
+            StoredKey::MlDsa87P384(file) => Some(file),
+            StoredKey::MlDsa44Ed25519(_) | StoredKey::Sk(_) => None,
         }
     }
 }
@@ -114,8 +114,8 @@ impl StoredAlgorithm for Mldsa87P384Algorithm {
 impl From<AnyKeyFile> for StoredKey {
     fn from(file: AnyKeyFile) -> Self {
         match file {
-            AnyKeyFile::MlDsa44Ed25519(file) => Self::Composite(Box::new(file)),
-            AnyKeyFile::MlDsa87P384(file) => Self::Mldsa87P384(Box::new(file)),
+            AnyKeyFile::MlDsa44Ed25519(file) => Self::MlDsa44Ed25519(Box::new(file)),
+            AnyKeyFile::MlDsa87P384(file) => Self::MlDsa87P384(Box::new(file)),
         }
     }
 }
@@ -775,7 +775,7 @@ mod tests {
             SaltSecret::from_bytes(&std::array::from_fn(|index| u8::try_from(index).unwrap()));
         let other_salt_secret = SaltSecret::from_bytes(&[0x55; 32]);
         for (name, algorithm) in [
-            ("vector-1", crate::composite::ALGORITHM),
+            ("vector-1", crate::composite::mldsa44_ed25519::ALGORITHM),
             ("vector-2", crate::composite::mldsa87_p384::ALGORITHM),
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -785,7 +785,7 @@ mod tests {
             assert_eq!(key.public_key.algorithm(), algorithm);
             assert_eq!(key.comment, "vector@agent-crabs");
             assert_eq!(
-                matches!(key.stored, StoredKey::Mldsa87P384(_)),
+                matches!(key.stored, StoredKey::MlDsa87P384(_)),
                 name == "vector-2"
             );
             assert!(key.stored.is_composite());

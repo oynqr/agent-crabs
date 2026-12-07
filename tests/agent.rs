@@ -12,7 +12,8 @@ use agent_crabs::agent::message::FAILURE_REPLY;
 use agent_crabs::agent::{
     Identities, Request, SignPurpose, read_message, sign_response, write_reply,
 };
-use agent_crabs::composite::{self, CompositeSeed};
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
+use agent_crabs::composite::{self};
 use agent_crabs::key::{self, PublicKey};
 use agent_crabs::prompt::Purpose;
 
@@ -20,7 +21,8 @@ const COMMENT: &str = "alice@agent-crabs";
 const NAMESPACE: &str = "file";
 const IDENTITY: &str = "alice@example.org";
 const MESSAGE: &[u8] = b"message for the agent test\n";
-const SEED: [u8; composite::SEED_LENGTH] = [42; composite::SEED_LENGTH];
+const SEED: [u8; composite::mldsa44_ed25519::SEED_LENGTH] =
+    [42; composite::mldsa44_ed25519::SEED_LENGTH];
 
 struct Directory(PathBuf);
 
@@ -43,7 +45,7 @@ impl Drop for Directory {
 }
 
 struct Agent {
-    seed: CompositeSeed,
+    seed: Mldsa44Ed25519Seed,
     identities: Identities,
     purposes: Mutex<Sender<Purpose>>,
 }
@@ -58,7 +60,10 @@ impl Agent {
                         let purpose = SignPurpose::parse(data, key_blob).describe();
                         self.purposes.lock().unwrap().send(purpose).unwrap();
                         let signature = self.seed.sign(data).unwrap();
-                        sign_response(&key::signature_blob(composite::ALGORITHM, &signature[..]))
+                        sign_response(&key::signature_blob(
+                            composite::mldsa44_ed25519::ALGORITHM,
+                            &signature[..],
+                        ))
                     }
                     None => FAILURE_REPLY.to_vec(),
                 },
@@ -70,7 +75,7 @@ impl Agent {
 }
 
 fn start_agent(socket: &Path, purposes: Sender<Purpose>) -> PublicKey {
-    let seed = CompositeSeed::from_bytes(&SEED);
+    let seed = Mldsa44Ed25519Seed::from_bytes(&SEED);
     let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
     let mut identities = Identities::new();
     identities.push(public_key.clone(), COMMENT).unwrap();
@@ -167,7 +172,8 @@ fn openssh_uses_the_agent_protocol() {
         .unwrap();
     assert!(verified.status.success(), "{verified:?}");
 
-    let other_key = PublicKey::MlDsa44Ed25519(CompositeSeed::from_bytes(&[1; 64]).public_key());
+    let other_key =
+        PublicKey::MlDsa44Ed25519(Mldsa44Ed25519Seed::from_bytes(&[1; 64]).public_key());
     let other_path = directory.path("other.pub");
     fs::write(&other_path, other_key.to_openssh_line("other")).unwrap();
     let refused = run("ssh-add", &["-T", path_text(&other_path)], &socket);

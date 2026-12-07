@@ -9,7 +9,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
 use super::*;
 use crate::agent::purpose::UserAuthentication;
-use crate::composite::CompositeSeed;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::daemon::keys::{KeyConstraints, KeySource, SkKey};
 use crate::key::{ED25519_ALGORITHM, PublicKey, signature_blob};
 use crate::keyfile::{
@@ -108,7 +108,7 @@ fn composite_key(seed: &[u8; SEED_LENGTH], confirm: bool) -> LoadedKey {
     let output = HmacSecretOutput::from_bytes(&[7; SECRET_LENGTH]);
     let file = new
         .finish(
-            &CompositeSeed::from_bytes(seed),
+            &Mldsa44Ed25519Seed::from_bytes(seed),
             "ticket@test",
             vec![(credential, pending, output)],
         )
@@ -116,7 +116,7 @@ fn composite_key(seed: &[u8; SEED_LENGTH], confirm: bool) -> LoadedKey {
     LoadedKey {
         public_key: PublicKey::MlDsa44Ed25519(file.public_key().clone()),
         comment: file.comment().to_owned(),
-        stored: StoredKey::Composite(Box::new(file)),
+        stored: StoredKey::MlDsa44Ed25519(Box::new(file)),
         source: KeySource::State,
         path: PathBuf::new(),
         constraints: KeyConstraints {

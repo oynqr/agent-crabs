@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use agent_crabs::armor;
+use agent_crabs::composite::mldsa44_ed25519::{Mldsa44Ed25519PublicKey, Mldsa44Ed25519Seed};
 use agent_crabs::composite::mldsa87_p384;
-use agent_crabs::composite::{CompositePublicKey, CompositeSeed};
 use agent_crabs::hostkey::HostKey;
 use agent_crabs::key::{PublicKey, signature_blob};
 use agent_crabs::keyfile::{AnyKeyFile, Mldsa87P384KeyFile};
@@ -64,9 +64,9 @@ fn public_key(line: &str) -> PublicKey {
 #[test]
 fn composite_kat_expands_the_seed_and_verifies() {
     let public = kat_value("pk");
-    let seed = CompositeSeed::from_bytes(kat_value("sk").as_slice().try_into().unwrap());
+    let seed = Mldsa44Ed25519Seed::from_bytes(kat_value("sk").as_slice().try_into().unwrap());
     assert_eq!(&seed.public_key().as_bytes()[..], &public[..]);
-    let key = CompositePublicKey::from_bytes(public.as_slice().try_into().unwrap());
+    let key = Mldsa44Ed25519PublicKey::from_bytes(public.as_slice().try_into().unwrap());
     let message = kat_value("m");
     key.verify(&message, kat_value("s").as_slice().try_into().unwrap())
         .unwrap();

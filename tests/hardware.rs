@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, GetAssertion, HMAC_SECRET_LENGTH, MakeCredential,
     Verification,
@@ -159,7 +159,7 @@ fn a_real_security_key_protects_a_key_file() {
         &credential_id,
         pending.salt.as_bytes(),
     );
-    let seed = CompositeSeed::generate().unwrap();
+    let seed = Mldsa44Ed25519Seed::generate().unwrap();
     let wrap_credential = Credential {
         rp_id: keyfile::RP_ID.into(),
         credential_id: credential_id.clone().into(),

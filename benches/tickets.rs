@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use agent_crabs::agent::SignPurpose;
-use agent_crabs::composite::CompositeSeed;
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use agent_crabs::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 use agent_crabs::daemon::keys::{KeyConstraints, KeySource, LoadedKey, StoredAlgorithm, StoredKey};
 use agent_crabs::daemon::session::Session;
@@ -73,8 +73,8 @@ fn own_pidfd() -> OwnedFd {
 }
 
 fn composite_key() -> LoadedKey {
-    loaded_key(&CompositeSeed::from_bytes(&SEED), |file| {
-        StoredKey::Composite(Box::new(file))
+    loaded_key(&Mldsa44Ed25519Seed::from_bytes(&SEED), |file| {
+        StoredKey::MlDsa44Ed25519(Box::new(file))
     })
 }
 
@@ -242,7 +242,7 @@ fn signatures_from_tickets(criterion: &mut Criterion) {
     let keys = [
         composite_key(),
         loaded_key(&mldsa87_secret, |file| {
-            StoredKey::Mldsa87P384(Box::new(file))
+            StoredKey::MlDsa87P384(Box::new(file))
         }),
     ];
     let prepared: Vec<Prepared> = keys
@@ -259,7 +259,7 @@ fn signatures_from_tickets(criterion: &mut Criterion) {
             tickets.prepare(&request, || Some(description())).unwrap()
         })
         .collect();
-    let mldsa44_secret = CompositeSeed::from_bytes(&SEED);
+    let mldsa44_secret = Mldsa44Ed25519Seed::from_bytes(&SEED);
     assert!(tickets.grant_secret(&prepared[0], mldsa44_secret.secret_bytes()));
     assert!(tickets.grant_secret(&prepared[1], mldsa87_secret.secret_bytes()));
     let mut secret = Zeroizing::new(Mldsa87P384Algorithm::empty_secret());

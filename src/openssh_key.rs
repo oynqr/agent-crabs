@@ -1,6 +1,7 @@
 use crate::armor;
+use crate::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
 use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
-use crate::composite::{self, CompositeSeed};
+use crate::composite::{self};
 use crate::key::{self, PublicKey};
 use crate::wire::{FormatError, Reader};
 
@@ -22,7 +23,7 @@ const BAD_PRIVATE_KEY: FormatError = FormatError("the private key isn't valid");
 
 #[derive(Debug)]
 pub enum PrivateKey {
-    MlDsa44Ed25519(CompositeSeed),
+    MlDsa44Ed25519(Mldsa44Ed25519Seed),
     MlDsa87P384(Mldsa87P384Secret),
     SkEd25519 {
         application: Box<str>,
@@ -84,8 +85,9 @@ fn read_private_key(
     }
     match public_key {
         PublicKey::MlDsa44Ed25519(expected) => {
-            let public = reader.fixed_string::<{ composite::PUBLIC_KEY_LENGTH }>()?;
-            let seed = CompositeSeed::from_bytes(reader.fixed_string()?);
+            let public =
+                reader.fixed_string::<{ composite::mldsa44_ed25519::PUBLIC_KEY_LENGTH }>()?;
+            let seed = Mldsa44Ed25519Seed::from_bytes(reader.fixed_string()?);
             if public != expected.as_bytes() || seed.public_key() != *expected {
                 return Err(PUBLIC_MISMATCH);
             }
@@ -179,7 +181,7 @@ mod tests {
         }
     }
 
-    fn composite_fields(seed: &CompositeSeed) -> Vec<u8> {
+    fn composite_fields(seed: &Mldsa44Ed25519Seed) -> Vec<u8> {
         let mut fields = Vec::new();
         fields.put_string(seed.public_key().as_bytes());
         fields.put_string(seed.as_bytes());
@@ -198,7 +200,7 @@ mod tests {
 
     #[test]
     fn composite_key_is_parsed() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let text = Builder::default().build(&public_key, &composite_fields(&seed), "user@host");
         let file = parse(&text).unwrap();
@@ -276,7 +278,7 @@ mod tests {
 
     #[test]
     fn encrypted_key_is_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let builder = Builder {
             cipher: "aes256-ctr",
@@ -288,7 +290,7 @@ mod tests {
 
     #[test]
     fn check_mismatch_is_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let builder = Builder {
             check: [1, 2],
@@ -300,7 +302,7 @@ mod tests {
 
     #[test]
     fn two_keys_are_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let builder = Builder {
             keys: 2,
@@ -312,7 +314,7 @@ mod tests {
 
     #[test]
     fn bad_padding_is_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let builder = Builder {
             padding_offset: 1,
@@ -324,8 +326,8 @@ mod tests {
 
     #[test]
     fn seed_of_another_key_is_an_error() {
-        let seed = CompositeSeed::generate().unwrap();
-        let other = CompositeSeed::generate().unwrap();
+        let seed = Mldsa44Ed25519Seed::generate().unwrap();
+        let other = Mldsa44Ed25519Seed::generate().unwrap();
         let public_key = PublicKey::MlDsa44Ed25519(seed.public_key());
         let mut fields = Vec::new();
         fields.put_string(seed.public_key().as_bytes());

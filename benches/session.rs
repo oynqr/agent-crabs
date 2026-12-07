@@ -2,7 +2,8 @@
 
 use std::hint::black_box;
 
-use agent_crabs::composite::{self, CompositeSeed};
+use agent_crabs::composite::mldsa44_ed25519::Mldsa44Ed25519Seed;
+use agent_crabs::composite::{self};
 use agent_crabs::daemon::lock::AgentLock;
 use agent_crabs::daemon::session::{MAXIMUM_SESSION_BINDS, Session};
 use agent_crabs::key::{ED25519_ALGORITHM, PublicKey, signature_blob};
@@ -71,13 +72,13 @@ fn ed25519(seed: u8) -> HostKey {
 }
 
 fn composite() -> HostKey {
-    let seed = CompositeSeed::from_bytes(&[5; 64]);
+    let seed = Mldsa44Ed25519Seed::from_bytes(&[5; 64]);
     HostKey {
         name: "mldsa44-ed25519",
         blob: PublicKey::MlDsa44Ed25519(seed.public_key()).to_blob(),
         sign: Box::new(move |data| {
             signature_blob(
-                composite::ALGORITHM,
+                composite::mldsa44_ed25519::ALGORITHM,
                 &seed.signing_key().sign(data).unwrap()[..],
             )
         }),
