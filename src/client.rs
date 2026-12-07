@@ -46,7 +46,7 @@ const NOT_PERMITTED: &str = "The agent rejected the request. The agent might be 
 const SOCKET_HELP: &str = "Use the agent socket at this path. The default is the value of \
                            SSH_AUTH_SOCK. As root, set this option to the socket of the user.";
 const FINGERPRINT_HELP: &str = "The fingerprint of the key.";
-const DEFAULT_MINIMUM_DEVICES: &str = "1";
+const DEFAULT_MINIMUM_DEVICES: u32 = 1;
 
 fn devices() -> RangedU64ValueParser<u32> {
     RangedU64ValueParser::<u32>::new().range(1..=u64::try_from(MAXIMUM_WRAPS).unwrap_or(u64::MAX))
@@ -115,7 +115,7 @@ pub struct NewKeyOptions {
         long = "min-devices",
         value_name = "number",
         value_parser = devices(),
-        default_value = DEFAULT_MINIMUM_DEVICES,
+        default_value_t = DEFAULT_MINIMUM_DEVICES,
         help = "Create the key only if at least this number of security keys is connected."
     )]
     pub(crate) minimum_devices: u32,
@@ -133,7 +133,7 @@ impl Default for NewKeyOptions {
         Self {
             output: None,
             allowed_signers: None,
-            minimum_devices: 1,
+            minimum_devices: DEFAULT_MINIMUM_DEVICES,
             user_verification: false,
             client: ClientOptions::default(),
         }
@@ -155,7 +155,7 @@ pub struct KeygenOptions {
         long = "type",
         value_name = "type",
         value_enum,
-        default_value_t = KeyAlgorithm::MlDsa44Ed25519,
+        default_value_t,
         help = "Set the type of the key."
     )]
     pub(crate) algorithm: KeyAlgorithm,
