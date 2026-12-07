@@ -24,7 +24,7 @@ use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::PublicKey;
 use crate::keyfile::{self, AnyKeyFile, SALT_SECRET_ID_LENGTH, SaltSecret};
 use crate::manage::{
-    EnrollRequest, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
+    EnrollRequest, KeyAlgorithm, KeyInfo, KeyList, KeygenRequest, Made, SaltOrigin, Source, Status,
     UnenrollRequest,
 };
 use crate::openssh_key::{self, PrivateKey};
@@ -444,26 +444,23 @@ impl Management {
         Ok("The agent generated a new salt secret. Export it and store a backup in a secure location.".into())
     }
 
-    pub fn keygen(
+    pub(crate) fn keygen(
         &self,
         caller: &Caller<'_>,
         request: &KeygenRequest,
+        algorithm: KeyAlgorithm,
     ) -> Result<Made, ManageError> {
         keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
-        let seed =
-            CompositeSeed::generate().map_err(|error| format!("Can't generate a key: {error}."))?;
-        self.make(caller, NewSecret::MlDsa44Ed25519(seed), request)
-    }
-
-    pub(crate) fn keygen_mldsa87_p384(
-        &self,
-        caller: &Caller<'_>,
-        request: &KeygenRequest,
-    ) -> Result<Made, ManageError> {
-        keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
-        let secret = Mldsa87P384Secret::generate()
-            .map_err(|error| format!("Can't generate a key: {error}."))?;
-        self.make(caller, NewSecret::MlDsa87P384(secret), request)
+        let generated = match algorithm {
+            KeyAlgorithm::MlDsa44Ed25519 => CompositeSeed::generate()
+                .map(NewSecret::MlDsa44Ed25519)
+                .map_err(|error| error.to_string()),
+            KeyAlgorithm::MlDsa87P384 => Mldsa87P384Secret::generate()
+                .map(NewSecret::MlDsa87P384)
+                .map_err(|error| error.to_string()),
+        };
+        let secret = generated.map_err(|error| format!("Can't generate a key: {error}."))?;
+        self.make(caller, secret, request)
     }
 
     pub(crate) fn import(

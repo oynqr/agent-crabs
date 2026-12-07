@@ -201,6 +201,7 @@ fn keygen_writes_the_public_key_and_the_allowed_signers_line() {
         allowed_signers: Some(allowed.clone()),
         minimum_devices: 2,
         user_verification: true,
+        algorithm: KeyAlgorithm::MlDsa44Ed25519,
     };
     let mut output = Vec::new();
     let mut notes = Vec::new();
@@ -215,11 +216,14 @@ fn keygen_writes_the_public_key_and_the_allowed_signers_line() {
         std::fs::read_to_string(&allowed).unwrap(),
         "user@example.org namespaces=\"git\" ssh-mldsa44-ed25519 AAAAB3\n"
     );
-    let request = manage::encode_keygen(&KeygenRequest {
-        comment: "user@example.org".into(),
-        minimum_devices: 2,
-        user_verification: true,
-    });
+    let request = manage::encode_keygen(
+        &KeygenRequest {
+            comment: "user@example.org".into(),
+            minimum_devices: 2,
+            user_verification: true,
+        },
+        KeyAlgorithm::MlDsa44Ed25519,
+    );
     assert_eq!(
         server.join().unwrap(),
         management_request(KEYGEN_EXTENSION, &request).to_vec()
@@ -422,7 +426,7 @@ fn a_failed_export_write_removes_the_file() {
 }
 
 #[test]
-fn mldsa87_p384_keygen_uses_its_own_extension() {
+fn mldsa87_p384_keygen_sends_its_algorithm() {
     const MLDSA87_P384_KEY_LINE: &str = "ssh-mldsa87-p384 AAAAB3 user@example.org";
     let made = manage::encode_made(&manage::Made {
         line: MLDSA87_P384_KEY_LINE.into(),
@@ -433,23 +437,27 @@ fn mldsa87_p384_keygen_uses_its_own_extension() {
     let options = KeygenOptions {
         socket: Some(path.clone()),
         comment: Some("user@example.org".into()),
+        algorithm: KeyAlgorithm::MlDsa87P384,
         ..KeygenOptions::default()
     };
     let mut output = Vec::new();
-    keygen_mldsa87_p384(&options, &mut output, &mut Vec::new()).unwrap();
+    keygen(&options, &mut output, &mut Vec::new()).unwrap();
     assert!(
         String::from_utf8(output)
             .unwrap()
             .contains(MLDSA87_P384_KEY_LINE)
     );
-    let request = manage::encode_keygen(&KeygenRequest {
-        comment: "user@example.org".into(),
-        minimum_devices: options.minimum_devices,
-        user_verification: false,
-    });
+    let request = manage::encode_keygen(
+        &KeygenRequest {
+            comment: "user@example.org".into(),
+            minimum_devices: options.minimum_devices,
+            user_verification: false,
+        },
+        KeyAlgorithm::MlDsa87P384,
+    );
     assert_eq!(
         server.join().unwrap(),
-        management_request(KEYGEN_MLDSA87_P384_EXTENSION, &request).to_vec()
+        management_request(KEYGEN_EXTENSION, &request).to_vec()
     );
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

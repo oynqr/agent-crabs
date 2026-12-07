@@ -98,8 +98,11 @@ fn keygen_requests_and_replies_are_decoded() {
         minimum_devices: 2,
         user_verification: true,
     };
-    let encoded = encode_keygen(&request);
-    assert_eq!(decode_keygen(&encoded).unwrap(), request);
+    let encoded = encode_keygen(&request, KeyAlgorithm::MlDsa87P384);
+    assert_eq!(
+        decode_keygen(&encoded).unwrap(),
+        (request, KeyAlgorithm::MlDsa87P384)
+    );
     assert!(decode_keygen(&encoded[..encoded.len() - 1]).is_err());
     let mut wrong_boolean = encoded.clone();
     let last = wrong_boolean.len() - 1;
@@ -126,5 +129,5 @@ fn import_requests_carry_the_private_key_last() {
     assert_eq!(decoded, request);
     assert_eq!(private_key, "-----BEGIN KEY-----");
     assert!(decode_import(&encoded[..encoded.len() - 1]).is_err());
-    assert!(decode_import(&encode_keygen(&request)).is_err());
+    assert!(decode_import(&encode_keygen(&request, KeyAlgorithm::MlDsa44Ed25519)).is_err());
 }

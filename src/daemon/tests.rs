@@ -44,8 +44,8 @@ use crate::keyfile::{
 use crate::keyfile::{Mldsa87P384Algorithm, Mldsa87P384KeyFile};
 use crate::manage::{
     self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
-    LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
-    STATUS_EXTENSION, SaltOrigin, UNENROLL_EXTENSION,
+    KeyAlgorithm, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
+    SALT_IMPORT_EXTENSION, STATUS_EXTENSION, SaltOrigin, UNENROLL_EXTENSION,
 };
 use crate::openssh_key::{self, PrivateKey};
 use crate::prompt::{BrokerRegistry, Purpose};
@@ -2062,11 +2062,18 @@ fn creating_daemon(
 }
 
 fn keygen_request(comment: &str) -> Vec<u8> {
-    manage::encode_keygen(&manage::KeygenRequest {
-        comment: comment.into(),
-        minimum_devices: 1,
-        user_verification: false,
-    })
+    keygen_request_for(comment, KeyAlgorithm::MlDsa44Ed25519)
+}
+
+fn keygen_request_for(comment: &str, algorithm: KeyAlgorithm) -> Vec<u8> {
+    manage::encode_keygen(
+        &manage::KeygenRequest {
+            comment: comment.into(),
+            minimum_devices: 1,
+            user_verification: false,
+        },
+        algorithm,
+    )
 }
 
 #[test]
@@ -3913,15 +3920,15 @@ fn certify_and_delete(
 }
 
 #[test]
-fn keygen_makes_mldsa87_p384_keys_on_their_extension() {
+fn keygen_makes_mldsa87_p384_keys_when_asked() {
     let directory = Directory::new();
     let (daemon, signer) = creating_daemon(&directory, Some(SaltSecret::from_bytes(&SALT)), false);
     let made = manage::decode_made(
         &management_call(
             &daemon,
             own_peer(),
-            manage::KEYGEN_MLDSA87_P384_EXTENSION,
-            &keygen_request(NEW_KEY_COMMENT),
+            manage::KEYGEN_EXTENSION,
+            &keygen_request_for(NEW_KEY_COMMENT, KeyAlgorithm::MlDsa87P384),
         )
         .unwrap(),
     )
@@ -3943,13 +3950,7 @@ fn keygen_makes_mldsa87_p384_keys_on_their_extension() {
     assert_eq!(secret.public_key(), *file.public_key());
     assert_eq!(status_of(&daemon).keys, 1);
     assert_eq!(signer.created.load(Ordering::SeqCst), 1);
-    management_call(
-        &daemon,
-        own_peer(),
-        manage::KEYGEN_MLDSA87_P384_EXTENSION,
-        b"broken",
-    )
-    .unwrap_err();
+    management_call(&daemon, own_peer(), manage::KEYGEN_EXTENSION, b"broken").unwrap_err();
 }
 
 #[test]
@@ -3959,8 +3960,8 @@ fn mldsa87_p384_keygen_needs_a_salt_secret_a_valid_comment_and_a_permitted_user(
     let refusal = management_call(
         &daemon,
         own_peer(),
-        manage::KEYGEN_MLDSA87_P384_EXTENSION,
-        &keygen_request(NEW_KEY_COMMENT),
+        manage::KEYGEN_EXTENSION,
+        &keygen_request_for(NEW_KEY_COMMENT, KeyAlgorithm::MlDsa87P384),
     )
     .unwrap_err();
     assert_eq!(refusal, keys::MISSING_SALT_SECRET);
@@ -3969,8 +3970,8 @@ fn mldsa87_p384_keygen_needs_a_salt_secret_a_valid_comment_and_a_permitted_user(
     let refusal = management_call(
         &daemon,
         own_peer(),
-        manage::KEYGEN_MLDSA87_P384_EXTENSION,
-        &keygen_request("bad\ncomment"),
+        manage::KEYGEN_EXTENSION,
+        &keygen_request_for("bad\ncomment", KeyAlgorithm::MlDsa87P384),
     )
     .unwrap_err();
     assert!(refusal.contains("comment"), "{refusal}");
@@ -3982,8 +3983,8 @@ fn mldsa87_p384_keygen_needs_a_salt_secret_a_valid_comment_and_a_permitted_user(
         management_call(
             &daemon,
             stranger,
-            manage::KEYGEN_MLDSA87_P384_EXTENSION,
-            &keygen_request(NEW_KEY_COMMENT)
+            manage::KEYGEN_EXTENSION,
+            &keygen_request_for(NEW_KEY_COMMENT, KeyAlgorithm::MlDsa87P384)
         ),
         Err("failure".into())
     );

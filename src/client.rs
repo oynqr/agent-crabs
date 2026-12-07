@@ -14,9 +14,9 @@ use crate::key::PublicKey;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest,
     FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL, IMPORT_EXTENSION, KEYGEN_EXTENSION,
-    KEYGEN_MLDSA87_P384_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome,
-    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
-    Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
+    KeyAlgorithm, KeyList, KeygenRequest, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, Status, UNCERTIFY_EXTENSION,
+    UNENROLL_EXTENSION, UnenrollRequest,
 };
 use crate::storage::reason;
 use crate::text::is_hidden;
@@ -59,6 +59,7 @@ pub struct KeygenOptions {
     pub allowed_signers: Option<PathBuf>,
     pub(crate) minimum_devices: u32,
     pub(crate) user_verification: bool,
+    pub(crate) algorithm: KeyAlgorithm,
 }
 
 impl Default for KeygenOptions {
@@ -70,6 +71,7 @@ impl Default for KeygenOptions {
             allowed_signers: None,
             minimum_devices: 1,
             user_verification: false,
+            algorithm: KeyAlgorithm::default(),
         }
     }
 }
@@ -446,29 +448,13 @@ pub fn keygen(
     output: &mut impl Write,
     notes: &mut impl Write,
 ) -> io::Result<()> {
-    keygen_with(KEYGEN_EXTENSION, options, output, notes)
-}
-
-pub(crate) fn keygen_mldsa87_p384(
-    options: &KeygenOptions,
-    output: &mut impl Write,
-    notes: &mut impl Write,
-) -> io::Result<()> {
-    keygen_with(KEYGEN_MLDSA87_P384_EXTENSION, options, output, notes)
-}
-
-fn keygen_with(
-    extension: &str,
-    options: &KeygenOptions,
-    output: &mut impl Write,
-    notes: &mut impl Write,
-) -> io::Result<()> {
     let comment = options.comment.clone().unwrap_or_else(default_comment);
     check_outputs(options, &comment)?;
-    let request = manage::encode_keygen(&keygen_request(options, comment.clone()));
+    let request =
+        manage::encode_keygen(&keygen_request(options, comment.clone()), options.algorithm);
     let payload = call_waiting(
         options.socket.as_deref(),
-        extension,
+        KEYGEN_EXTENSION,
         &request,
         KEYGEN_REPLY_TIMEOUT,
     )?;

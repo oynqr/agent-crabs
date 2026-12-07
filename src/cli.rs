@@ -20,6 +20,7 @@ use crate::daemon::ticket::{MAXIMUM_TICKET_MINUTES, TicketOptions, TicketPurpose
 use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
 use crate::keyfile::MAXIMUM_WRAPS;
+use crate::manage::KeyAlgorithm;
 
 use crate::text::NAME;
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -127,7 +128,6 @@ pub enum Command {
     PromptWindow,
     Forget(ForgetOptions),
     Keygen(KeygenOptions),
-    KeygenMldsa87P384(KeygenOptions),
     Import(PathBuf, KeygenOptions),
     Enroll(EnrollOptions),
     Unenroll(KeyCommandOptions),
@@ -599,6 +599,7 @@ fn keygen_options(comment: Option<String>, flags: KeyFlags) -> KeygenOptions {
         allowed_signers: flags.allowed_signers,
         minimum_devices: flags.minimum_devices,
         user_verification: flags.user_verification,
+        algorithm: KeyAlgorithm::default(),
     }
 }
 
@@ -658,11 +659,12 @@ fn daemon_options(daemon: Daemon) -> DaemonOptions {
 fn selected(selected: Selected) -> Result<Command, clap::Error> {
     Ok(match selected {
         Selected::Keygen(keygen) => {
-            let options = keygen_options(keygen.comment, keygen.flags);
-            match keygen.key_type {
-                KeyType::MlDsa44Ed25519 => Command::Keygen(options),
-                KeyType::MlDsa87P384 => Command::KeygenMldsa87P384(options),
-            }
+            let mut options = keygen_options(keygen.comment, keygen.flags);
+            options.algorithm = match keygen.key_type {
+                KeyType::MlDsa44Ed25519 => KeyAlgorithm::MlDsa44Ed25519,
+                KeyType::MlDsa87P384 => KeyAlgorithm::MlDsa87P384,
+            };
+            Command::Keygen(options)
         }
         Selected::Import(import) => {
             Command::Import(import.path, keygen_options(import.comment, import.flags))
@@ -744,9 +746,6 @@ pub fn execute(command: Command, output: &mut impl Write) -> io::Result<()> {
         Command::PromptWindow => dialog::run(),
         Command::Forget(options) => client::forget(&options),
         Command::Keygen(options) => client::keygen(&options, output, &mut io::stderr()),
-        Command::KeygenMldsa87P384(options) => {
-            client::keygen_mldsa87_p384(&options, output, &mut io::stderr())
-        }
         Command::Import(source, options) => {
             client::import(&options, &source, output, &mut io::stderr())
         }
@@ -831,6 +830,7 @@ mod tests {
                 allowed_signers: Some("/tmp/allowed".into()),
                 minimum_devices: 2,
                 user_verification: true,
+                algorithm: KeyAlgorithm::MlDsa44Ed25519,
             })
         );
         assert!(is_help(&parse(["keygen", "--help"])));
@@ -1172,7 +1172,10 @@ mod tests {
     fn keygen_types_are_parsed() {
         assert_eq!(
             parse(["keygen", "-t", "mldsa87-p384"]).unwrap(),
-            Command::KeygenMldsa87P384(KeygenOptions::default())
+            Command::Keygen(KeygenOptions {
+                algorithm: KeyAlgorithm::MlDsa87P384,
+                ..KeygenOptions::default()
+            })
         );
         assert_eq!(
             parse(["keygen", "--type", "mldsa44-ed25519", "-C", "work"]).unwrap(),
@@ -1197,7 +1200,10 @@ mod tests {
         ] {
             assert_eq!(
                 parse(written).unwrap(),
-                Command::KeygenMldsa87P384(KeygenOptions::default())
+                Command::Keygen(KeygenOptions {
+                    algorithm: KeyAlgorithm::MlDsa87P384,
+                    ..KeygenOptions::default()
+                })
             );
         }
         assert_eq!(

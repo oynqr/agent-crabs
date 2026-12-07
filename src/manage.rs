@@ -10,7 +10,6 @@ pub(crate) const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
 pub(crate) const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
 pub(crate) const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
 pub(crate) const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
-pub(crate) const KEYGEN_MLDSA87_P384_EXTENSION: &str = "keygen-mldsa87-p384@agent-crabs";
 pub(crate) const IMPORT_EXTENSION: &str = "import@agent-crabs";
 pub(crate) const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
 pub(crate) const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";
@@ -23,6 +22,8 @@ pub(crate) const FORGET_TERMINAL: u8 = 0;
 pub(crate) const FORGET_ALL: u8 = 1;
 
 const OUTCOME_DONE: u8 = 0;
+const MLDSA44_ED25519_CODE: u8 = 0;
+const MLDSA87_P384_CODE: u8 = 1;
 const OUTCOME_REFUSED: u8 = 1;
 const COUNT_LENGTH: usize = 4;
 const SOURCE_AND_HIDDEN_LENGTH: usize = 2;
@@ -122,6 +123,13 @@ pub struct Status {
     pub salt: SaltOrigin,
     pub(crate) salt_id: Option<[u8; SALT_SECRET_ID_LENGTH]>,
     pub(crate) salt_exported: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum KeyAlgorithm {
+    #[default]
+    MlDsa44Ed25519,
+    MlDsa87P384,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,11 +304,20 @@ pub(crate) fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
     })
 }
 
-pub(crate) fn encode_keygen(request: &KeygenRequest) -> Vec<u8> {
+fn encode_fields(request: &KeygenRequest) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_str(&request.comment);
     output.put_u32(request.minimum_devices);
     output.put_u8(u8::from(request.user_verification));
+    output
+}
+
+pub(crate) fn encode_keygen(request: &KeygenRequest, algorithm: KeyAlgorithm) -> Vec<u8> {
+    let mut output = encode_fields(request);
+    output.put_u8(match algorithm {
+        KeyAlgorithm::MlDsa44Ed25519 => MLDSA44_ED25519_CODE,
+        KeyAlgorithm::MlDsa87P384 => MLDSA87_P384_CODE,
+    });
     output
 }
 
@@ -312,15 +329,20 @@ fn keygen_fields(reader: &mut Reader<'_>) -> Result<KeygenRequest, FormatError> 
     })
 }
 
-pub(crate) fn decode_keygen(contents: &[u8]) -> Result<KeygenRequest, FormatError> {
+pub(crate) fn decode_keygen(contents: &[u8]) -> Result<(KeygenRequest, KeyAlgorithm), FormatError> {
     let mut reader = Reader::new(contents);
     let request = keygen_fields(&mut reader)?;
+    let algorithm = match reader.u8()? {
+        MLDSA44_ED25519_CODE => KeyAlgorithm::MlDsa44Ed25519,
+        MLDSA87_P384_CODE => KeyAlgorithm::MlDsa87P384,
+        _ => return Err(FormatError("unknown key algorithm")),
+    };
     reader.finish()?;
-    Ok(request)
+    Ok((request, algorithm))
 }
 
 pub(crate) fn encode_import(request: &KeygenRequest, private_key: &str) -> Zeroizing<Vec<u8>> {
-    let fields = encode_keygen(request);
+    let fields = encode_fields(request);
     let mut output = Zeroizing::new(Vec::with_capacity(
         fields.len() + LENGTH_PREFIX_LENGTH + private_key.len(),
     ));

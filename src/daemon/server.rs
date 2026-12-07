@@ -40,9 +40,9 @@ use crate::key::{Fingerprint, PublicKey, UserCertificate};
 use crate::keyfile::Mldsa87P384Algorithm;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION,
-    IMPORT_EXTENSION, KEYGEN_EXTENSION, KEYGEN_MLDSA87_P384_EXTENSION, LIST_EXTENSION, Made,
-    Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
-    STATUS_EXTENSION, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION,
+    IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION,
+    SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION, UNCERTIFY_EXTENSION,
+    UNENROLL_EXTENSION,
 };
 use crate::manage::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::prompt::{BrokerRegistry, DeadlineReader};
@@ -201,9 +201,9 @@ fn change_keys(
 ) -> Option<Result<Vec<u8>, ManageError>> {
     let made = |result: Result<Made, ManageError>| result.map(|made| manage::encode_made(&made));
     Some(match name {
-        KEYGEN_EXTENSION => made(management.keygen(caller, &manage::decode_keygen(contents).ok()?)),
-        KEYGEN_MLDSA87_P384_EXTENSION => {
-            made(management.keygen_mldsa87_p384(caller, &manage::decode_keygen(contents).ok()?))
+        KEYGEN_EXTENSION => {
+            let (request, algorithm) = manage::decode_keygen(contents).ok()?;
+            made(management.keygen(caller, &request, algorithm))
         }
         IMPORT_EXTENSION => {
             let (request, private_key) = manage::decode_import(contents).ok()?;
@@ -511,7 +511,6 @@ impl Daemon {
                     LIST_EXTENSION
                     | STATUS_EXTENSION
                     | KEYGEN_EXTENSION
-                    | KEYGEN_MLDSA87_P384_EXTENSION
                     | IMPORT_EXTENSION
                     | ENROLL_EXTENSION
                     | UNENROLL_EXTENSION
@@ -561,18 +560,13 @@ impl Daemon {
             SALT_EXPORT_EXTENSION | SALT_GENERATE_EXTENSION if !contents.is_empty() => {
                 return status(false);
             }
-            KEYGEN_EXTENSION
-            | KEYGEN_MLDSA87_P384_EXTENSION
-            | IMPORT_EXTENSION
-            | ENROLL_EXTENSION
-            | UNENROLL_EXTENSION
-            | DELETE_EXTENSION
-            | EXPORT_EXTENSION
-            | CERTIFY_EXTENSION
-            | UNCERTIFY_EXTENSION => match change_keys(management, &caller, name, contents) {
-                Some(result) => result.map(|reply| payload.extend(reply)),
-                None => return status(false),
-            },
+            KEYGEN_EXTENSION | IMPORT_EXTENSION | ENROLL_EXTENSION | UNENROLL_EXTENSION
+            | DELETE_EXTENSION | EXPORT_EXTENSION | CERTIFY_EXTENSION | UNCERTIFY_EXTENSION => {
+                match change_keys(management, &caller, name, contents) {
+                    Some(result) => result.map(|reply| payload.extend(reply)),
+                    None => return status(false),
+                }
+            }
             _ if peer.uid != ROOT_UID => Err(ManageError::Refused(
                 "Only root can print or change the salt secret.",
             )),
