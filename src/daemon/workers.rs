@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-pub type Job = Box<dyn FnOnce() + Send>;
+pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct State {
@@ -12,7 +12,7 @@ struct State {
     queue: VecDeque<Job>,
 }
 
-pub struct Workers {
+pub(crate) struct Workers {
     name: &'static str,
     maximum_waiting: usize,
     idle_timeout: Duration,
@@ -52,7 +52,8 @@ impl Workers {
             .map(drop)
     }
 
-    pub fn waiting(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
         let state = self.state();
         state.waiting - state.queue.len()
     }

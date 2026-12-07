@@ -10,11 +10,11 @@ use zbus::{Connection, OwnedVariant, Variant};
 
 use super::notices::NotificationId;
 
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
-pub const QUEUE_LENGTH: usize = 16;
-pub const STUCK_AFTER: Duration = Duration::from_secs(4);
-pub const MAXIMUM_WORKER_THREADS: usize = 5;
-pub const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const QUEUE_LENGTH: usize = 16;
+pub(crate) const STUCK_AFTER: Duration = Duration::from_secs(4);
+pub(crate) const MAXIMUM_WORKER_THREADS: usize = 5;
+pub(crate) const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
     "WAYLAND_DISPLAY",
     "DISPLAY",
     "XAUTHORITY",
@@ -28,8 +28,8 @@ pub const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
     "XDG_CONFIG_DIRS",
     "LANG",
 ];
-pub const LOCALE_PREFIX: &str = "LC_";
-pub const DISPLAY_VARIABLES: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
+pub(crate) const LOCALE_PREFIX: &str = "LC_";
+pub(crate) const DISPLAY_VARIABLES: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
 const APPLICATION_NAME: &str = "agent-crabs";
 const APPLICATION_ICON: &str = "dialog-password";
 const NOTIFICATIONS_SERVICE: &str = "org.freedesktop.Notifications";
@@ -41,7 +41,7 @@ const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 const NEW_NOTIFICATION: u32 = 0;
 const SERVER_DEFAULT_EXPIRY: i32 = -1;
 
-pub type Environment = Vec<(String, String)>;
+pub(crate) type Environment = Vec<(String, String)>;
 
 enum Request {
     Notify {
@@ -98,7 +98,7 @@ pub(super) fn spawn_worker(threads: &Arc<AtomicUsize>) -> io::Result<Worker> {
     })
 }
 
-pub fn is_allowed(name: &str) -> bool {
+pub(crate) fn is_allowed(name: &str) -> bool {
     ENVIRONMENT_ALLOWLIST.contains(&name)
         || name
             .strip_prefix(LOCALE_PREFIX)
@@ -120,7 +120,7 @@ pub fn filter_environment(entries: &[String]) -> Environment {
     environment
 }
 
-pub fn has_display(environment: &[(String, String)]) -> bool {
+pub(crate) fn has_display(environment: &[(String, String)]) -> bool {
     environment
         .iter()
         .any(|(name, value)| DISPLAY_VARIABLES.contains(&name.as_str()) && !value.is_empty())

@@ -7,9 +7,9 @@ use nix::sys::socket::sockopt::PeerPidfd;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-pub const MAXIMUM_ANCESTORS: usize = 4;
-pub const MAXIMUM_ARGUMENTS: usize = 32;
-pub const MAXIMUM_ARGUMENT_LENGTH: usize = 256;
+pub(crate) const MAXIMUM_ANCESTORS: usize = 4;
+pub(crate) const MAXIMUM_ARGUMENTS: usize = 32;
+pub(crate) const MAXIMUM_ARGUMENT_LENGTH: usize = 256;
 const MAXIMUM_COMM_LENGTH: usize = 64;
 const MAXIMUM_CMDLINE_LENGTH: u64 = 8192;
 const MAXIMUM_STAT_LENGTH: usize = 4096;
@@ -47,12 +47,12 @@ pub struct Requester {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProcessStat {
-    pub ppid: u32,
-    pub process_group: i32,
+    pub(crate) ppid: u32,
+    pub(crate) process_group: i32,
     pub session: i32,
     pub tty: u32,
-    pub terminal_process_group: i32,
-    pub start_time: u64,
+    pub(crate) terminal_process_group: i32,
+    pub(crate) start_time: u64,
 }
 
 impl ProcessStat {
@@ -60,7 +60,7 @@ impl ProcessStat {
         Self::parse_with_comm(stat).map(|(parsed, _)| parsed)
     }
 
-    pub fn parse_with_comm(stat: &str) -> Option<(Self, &str)> {
+    pub(crate) fn parse_with_comm(stat: &str) -> Option<(Self, &str)> {
         let (head, fields) = stat.rsplit_once(')')?;
         let (_, comm) = head.split_once('(')?;
         let mut fields = fields.split_ascii_whitespace();
@@ -105,7 +105,7 @@ fn read_stat(pid: u32) -> io::Result<(ProcessStat, String)> {
     Ok((parsed, comm.chars().take(MAXIMUM_COMM_LENGTH).collect()))
 }
 
-pub fn tty_name(tty: u32) -> Option<String> {
+pub(crate) fn tty_name(tty: u32) -> Option<String> {
     if tty == NO_TERMINAL {
         return None;
     }
@@ -141,7 +141,7 @@ pub fn arguments(cmdline: &[u8]) -> Vec<String> {
         .collect()
 }
 
-pub fn arguments_are_truncated(cmdline: &[u8], read_limit_reached: bool) -> bool {
+pub(crate) fn arguments_are_truncated(cmdline: &[u8], read_limit_reached: bool) -> bool {
     let cmdline = cmdline.strip_suffix(&[0]).unwrap_or(cmdline);
     read_limit_reached
         || cmdline.split(|byte| *byte == 0).count() > MAXIMUM_ARGUMENTS
@@ -159,7 +159,7 @@ fn read_limited(path: &str, limit: u64) -> io::Result<Vec<u8>> {
     Ok(contents)
 }
 
-pub fn read_into(path: &str, buffer: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_into(path: &str, buffer: &mut [u8]) -> io::Result<usize> {
     let mut file = File::open(path)?;
     let mut filled = 0;
     while filled < buffer.len() {
@@ -184,7 +184,7 @@ fn read_comm(pid: u32) -> io::Result<String> {
         .collect())
 }
 
-pub fn is_alive(pidfd: impl AsFd) -> bool {
+pub(crate) fn is_alive(pidfd: impl AsFd) -> bool {
     let mut descriptors = [PollFd::new(&pidfd, PollFlags::IN)];
     let no_wait = Timespec {
         tv_sec: 0,

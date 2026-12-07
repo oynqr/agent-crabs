@@ -8,8 +8,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use super::device::Transport;
 use super::hid::{PACKET_SIZE, Packet};
 
-pub const SYSFS_HIDRAW: &str = "/sys/class/hidraw";
-pub const DEVICE_DIRECTORY: &str = "/dev";
+pub(crate) const SYSFS_HIDRAW: &str = "/sys/class/hidraw";
+pub(crate) const DEVICE_DIRECTORY: &str = "/dev";
 const FIDO_USAGE_PAGE: u32 = 0xf1d0;
 const CTAPHID_USAGE: u32 = 0x01;
 const LONG_ITEM: u8 = 0xfe;
@@ -21,7 +21,7 @@ const EXTENDED_USAGE_SIZE: usize = 4;
 const REPORT_ID: u8 = 0;
 const MAXIMUM_NAME_LENGTH: usize = 128;
 
-pub fn is_fido_descriptor(descriptor: &[u8]) -> bool {
+pub(crate) fn is_fido_descriptor(descriptor: &[u8]) -> bool {
     let mut usage_page = 0;
     let mut index = 0;
     while index < descriptor.len() {
@@ -67,8 +67,8 @@ pub fn is_fido_descriptor(descriptor: &[u8]) -> bool {
 pub struct DeviceEntry {
     pub path: PathBuf,
     pub name: String,
-    pub vendor: u16,
-    pub product: u16,
+    pub(crate) vendor: u16,
+    pub(crate) product: u16,
 }
 
 fn parse_uevent(text: &str) -> (String, u16, u16) {
@@ -98,7 +98,7 @@ fn parse_uevent(text: &str) -> (String, u16, u16) {
     (name, vendor, product)
 }
 
-pub fn enumerate_in(sysfs: &Path, devices: &Path) -> io::Result<Vec<DeviceEntry>> {
+pub(crate) fn enumerate_in(sysfs: &Path, devices: &Path) -> io::Result<Vec<DeviceEntry>> {
     let mut entries = Vec::new();
     let directory = match fs::read_dir(sysfs) {
         Ok(directory) => directory,
@@ -146,11 +146,11 @@ impl HidrawTransport {
     }
 
     #[cfg(test)]
-    pub fn from_file(file: File) -> Self {
+    pub(crate) fn from_file(file: File) -> Self {
         Self { file }
     }
 
-    pub fn discard_pending(&mut self) -> io::Result<()> {
+    pub(crate) fn discard_pending(&mut self) -> io::Result<()> {
         let no_wait = Timespec::try_from(Duration::ZERO).map_err(io::Error::other)?;
         for _ in 0..MAXIMUM_PENDING_REPORTS {
             let mut descriptors = [PollFd::new(&self.file, PollFlags::IN)];

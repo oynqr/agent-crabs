@@ -10,7 +10,7 @@ const MAXIMUM_ENVIRONMENT_LENGTH: u64 = 256 * 1024;
 const MAXIMUM_FDINFO_LENGTH: u64 = 4096;
 const DISPLAY_VARIABLES: [&[u8]; 2] = [b"WAYLAND_DISPLAY=", b"DISPLAY="];
 
-pub fn pidfd_pid(pidfd: &OwnedFd) -> Option<u32> {
+pub(crate) fn pidfd_pid(pidfd: &OwnedFd) -> Option<u32> {
     let mut fdinfo = String::new();
     File::open(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()))
         .ok()?
@@ -25,7 +25,7 @@ pub fn pidfd_pid(pidfd: &OwnedFd) -> Option<u32> {
         .filter(|pid| *pid > 0)
 }
 
-pub fn environment_has_display(pid: u32) -> bool {
+pub(crate) fn environment_has_display(pid: u32) -> bool {
     let mut environment = Vec::new();
     let Ok(file) = File::open(format!("/proc/{pid}/environ")) else {
         return false;

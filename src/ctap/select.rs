@@ -27,9 +27,9 @@ use super::device::{
 use super::info::{Info, OptionState};
 use super::pin::PinProtocol;
 
-pub const COMMAND_SELECTION: u8 = 0x0b;
-pub const STATUS_LIMIT_EXCEEDED: u8 = 0x15;
-pub const STATUS_REQUEST_TOO_LARGE: u8 = 0x39;
+pub(crate) const COMMAND_SELECTION: u8 = 0x0b;
+pub(crate) const STATUS_LIMIT_EXCEEDED: u8 = 0x15;
+pub(crate) const STATUS_REQUEST_TOO_LARGE: u8 = 0x39;
 const DUMMY_RP_ID: &str = ".dummy";
 const DUMMY_USER_ID: [u8; 1] = [0];
 const DEFAULT_CREDENTIALS_IN_LIST: u64 = 1;
@@ -333,11 +333,11 @@ pub fn verification_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanE
     Err(PlanError::NoUserVerification)
 }
 
-pub fn enrollment_uv_required(info: &Info, requested: bool) -> bool {
+pub(crate) fn enrollment_uv_required(info: &Info, requested: bool) -> bool {
     requested || info.always_uv == OptionState::Enabled
 }
 
-pub fn enrollment_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanError> {
+pub(crate) fn enrollment_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanError> {
     let token_required = info.client_pin == OptionState::Enabled
         && info.make_credential_uv_not_required != OptionState::Enabled;
     verification_plan(
@@ -347,7 +347,7 @@ pub fn enrollment_plan(info: &Info, uv_required: bool) -> Result<UvPlan, PlanErr
 }
 
 #[derive(Debug)]
-pub struct Hotplug {
+pub(crate) struct Hotplug {
     descriptor: OwnedFd,
 }
 

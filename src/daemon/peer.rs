@@ -6,7 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use nix::sys::socket::getsockopt;
 use nix::sys::socket::sockopt::PeerCredentials;
 
-pub const ROOT_UID: u32 = 0;
+pub(crate) const ROOT_UID: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
@@ -27,19 +27,19 @@ impl Peer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SocketKind {
+pub(crate) enum SocketKind {
     Agent,
     Prompt,
 }
 
-pub const fn is_permitted(kind: SocketKind, owner: u32, uid: u32) -> bool {
+pub(crate) const fn is_permitted(kind: SocketKind, owner: u32, uid: u32) -> bool {
     match kind {
         SocketKind::Agent => uid == owner || uid == ROOT_UID,
         SocketKind::Prompt => uid == owner,
     }
 }
 
-pub fn socket_owner(listener: &UnixListener) -> io::Result<u32> {
+pub(crate) fn socket_owner(listener: &UnixListener) -> io::Result<u32> {
     let address = listener.local_addr()?;
     let path = address.as_pathname().ok_or_else(|| {
         io::Error::new(

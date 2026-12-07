@@ -15,28 +15,28 @@ use super::present::{Window, input_timeout};
 use crate::prompt::frame::{MAXIMUM_FRAME_LENGTH, read_frame, write_frame};
 use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION, Prompt, WindowRequest};
 
-pub const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
-pub const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
-pub const POLL_SLICE: Duration = Duration::from_millis(100);
-pub const WINDOW_COMMAND: &str = "prompt-window";
-pub const ANSWER_GRACE: Duration = Duration::from_millis(200);
-pub const CACHE_VARIABLE: &str = "XDG_CACHE_HOME";
-pub const CACHE_DIRECTORY_VARIABLE: &str = "CACHE_DIRECTORY";
-pub const OWN_VARIABLES: [&str; 2] = ["HOME", "XDG_CONFIG_HOME"];
-pub const PLUGIN_PATH_VARIABLE: &str = "QT_PLUGIN_PATH";
+pub(crate) const WINDOW_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const ENVIRONMENT_REUSE: Duration = Duration::from_secs(1);
+pub(crate) const POLL_SLICE: Duration = Duration::from_millis(100);
+pub(crate) const WINDOW_COMMAND: &str = "prompt-window";
+pub(crate) const ANSWER_GRACE: Duration = Duration::from_millis(200);
+pub(crate) const CACHE_VARIABLE: &str = "XDG_CACHE_HOME";
+pub(crate) const CACHE_DIRECTORY_VARIABLE: &str = "CACHE_DIRECTORY";
+pub(crate) const OWN_VARIABLES: [&str; 2] = ["HOME", "XDG_CONFIG_HOME"];
+pub(crate) const PLUGIN_PATH_VARIABLE: &str = "QT_PLUGIN_PATH";
 pub const QT_PLUGIN_PATH: &str = env!("AGENT_CRABS_QT_PLUGIN_PATH");
-pub const CONTROLS_STYLE_VARIABLE: &str = "QT_QUICK_CONTROLS_STYLE";
-pub const CONTROLS_STYLE: &str = "org.kde.desktop";
-pub const QUICK_BACKEND_VARIABLE: &str = "QT_QUICK_BACKEND";
-pub const QUICK_BACKEND: &str = "software";
-pub const FRAME_CALLBACK_TIMEOUT_VARIABLE: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT";
-pub const NO_FRAME_CALLBACK_TIMEOUT: &str = "0";
+pub(crate) const CONTROLS_STYLE_VARIABLE: &str = "QT_QUICK_CONTROLS_STYLE";
+pub(crate) const CONTROLS_STYLE: &str = "org.kde.desktop";
+pub(crate) const QUICK_BACKEND_VARIABLE: &str = "QT_QUICK_BACKEND";
+pub(crate) const QUICK_BACKEND: &str = "software";
+pub(crate) const FRAME_CALLBACK_TIMEOUT_VARIABLE: &str = "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT";
+pub(crate) const NO_FRAME_CALLBACK_TIMEOUT: &str = "0";
 const SELF_EXECUTABLE: &str = "/proc/self/exe";
 const READ_CHUNK: usize = 4096;
 const FRAME_HEADER_LENGTH: usize = 4;
 const OUTPUT_CAPACITY: usize = MAXIMUM_FRAME_LENGTH + FRAME_HEADER_LENGTH;
 
-pub trait EnvironmentSource: Send + Sync {
+pub(crate) trait EnvironmentSource: Send + Sync {
     fn environment(&self) -> Option<Environment>;
 }
 
@@ -52,7 +52,7 @@ impl EnvironmentSource for Bus {
     }
 }
 
-pub struct RecentEnvironment<Source> {
+pub(crate) struct RecentEnvironment<Source> {
     source: Source,
     recent: Mutex<Option<(Instant, Option<Environment>)>>,
 }
@@ -80,16 +80,16 @@ impl<Source: EnvironmentSource> EnvironmentSource for RecentEnvironment<Source> 
     }
 }
 
-pub struct ChildWindow {
+pub(crate) struct ChildWindow {
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
     pub source: Arc<dyn EnvironmentSource>,
-    pub own_environment: Vec<(OsString, OsString)>,
+    pub(crate) own_environment: Vec<(OsString, OsString)>,
     pub timeout: Duration,
-    pub activator: Arc<dyn Activator>,
+    pub(crate) activator: Arc<dyn Activator>,
 }
 
-pub fn own_environment() -> Vec<(OsString, OsString)> {
+pub(crate) fn own_environment() -> Vec<(OsString, OsString)> {
     let mut environment: Vec<(OsString, OsString)> = OWN_VARIABLES
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))

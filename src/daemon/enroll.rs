@@ -29,8 +29,8 @@ use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
 use crate::requester::Requester;
 
-pub const NO_KEY_CREATION: &str = "This agent can't create keys.";
-pub const NO_PROMPT_BROKER: &str =
+pub(crate) const NO_KEY_CREATION: &str = "This agent can't create keys.";
+pub(crate) const NO_PROMPT_BROKER: &str =
     "The prompt service isn't running. Log in to the desktop, or run \"agent-crabs prompt\".";
 const CREDENTIAL_USER_NAME: &str = "agent-crabs";
 const UNNAMED_LABEL: &str = "security key";
@@ -39,8 +39,8 @@ const ADD_OPERATION: &str = "add a security key to the key";
 
 pub struct CreateRequest<'a> {
     pub comment: &'a str,
-    pub minimum_devices: usize,
-    pub user_verification: bool,
+    pub(crate) minimum_devices: usize,
+    pub(crate) user_verification: bool,
     pub salt_secret: Arc<SaltSecret>,
     pub peer: Peer,
     pub client: Option<BorrowedFd<'a>>,
@@ -49,7 +49,7 @@ pub struct CreateRequest<'a> {
 #[derive(Debug)]
 pub struct Created<K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
     pub file: KeyFileOf<K>,
-    pub skipped: Vec<String>,
+    pub(crate) skipped: Vec<String>,
 }
 
 pub fn label(name: &str) -> String {
@@ -412,7 +412,7 @@ where
 
 pub struct AddRequest<'a> {
     pub key: Arc<LoadedKey>,
-    pub user_verification: bool,
+    pub(crate) user_verification: bool,
     pub salt_secret: Arc<SaltSecret>,
     pub peer: Peer,
     pub client: Option<BorrowedFd<'a>>,
@@ -613,13 +613,13 @@ fn key_interaction(
 pub struct ProveRequest<'a, K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
     pub key: Arc<LoadedKey>,
     pub file: KeyFileOf<K>,
-    pub operation: String,
+    pub(crate) operation: String,
     pub salt_secret: Arc<SaltSecret>,
     pub peer: Peer,
     pub client: Option<BorrowedFd<'a>>,
 }
 
-pub fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), String>
+pub(crate) fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), String>
 where
     K: CompositeAlgorithm + 'static,
     KeyFileOf<K>: Send,

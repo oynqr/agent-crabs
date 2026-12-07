@@ -9,20 +9,20 @@ use zeroize::Zeroize;
 pub mod mldsa87_p384;
 
 pub const ALGORITHM: &str = "ssh-mldsa44-ed25519";
-pub const LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
+pub(crate) const LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 
-pub const MLDSA44_SEED_LENGTH: usize = 32;
-pub const ED25519_SEED_LENGTH: usize = 32;
+pub(crate) const MLDSA44_SEED_LENGTH: usize = 32;
+pub(crate) const ED25519_SEED_LENGTH: usize = 32;
 pub const SEED_LENGTH: usize = MLDSA44_SEED_LENGTH + ED25519_SEED_LENGTH;
 
-pub const MLDSA44_PUBLIC_KEY_LENGTH: usize = 1312;
+pub(crate) const MLDSA44_PUBLIC_KEY_LENGTH: usize = 1312;
 pub const ED25519_PUBLIC_KEY_LENGTH: usize = 32;
-pub const PUBLIC_KEY_LENGTH: usize = MLDSA44_PUBLIC_KEY_LENGTH + ED25519_PUBLIC_KEY_LENGTH;
+pub(crate) const PUBLIC_KEY_LENGTH: usize = MLDSA44_PUBLIC_KEY_LENGTH + ED25519_PUBLIC_KEY_LENGTH;
 
-pub const MLDSA44_SIGNATURE_LENGTH: usize = 2420;
-pub const ED25519_SIGNATURE_LENGTH: usize = 64;
-pub const SIGNATURE_LENGTH: usize = MLDSA44_SIGNATURE_LENGTH + ED25519_SIGNATURE_LENGTH;
+pub(crate) const MLDSA44_SIGNATURE_LENGTH: usize = 2420;
+pub(crate) const ED25519_SIGNATURE_LENGTH: usize = 64;
+pub(crate) const SIGNATURE_LENGTH: usize = MLDSA44_SIGNATURE_LENGTH + ED25519_SIGNATURE_LENGTH;
 
 const SHA512_LENGTH: usize = 64;
 const EMPTY_CONTEXT_LENGTH: u8 = 0;
@@ -65,7 +65,7 @@ fn representative<const N: usize>(label: &[u8], message: &[u8]) -> [u8; N] {
     representative
 }
 
-pub fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
+pub(crate) fn message_representative(message: &[u8]) -> [u8; REPRESENTATIVE_LENGTH] {
     representative(LABEL, message)
 }
 

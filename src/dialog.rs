@@ -273,10 +273,10 @@ mod bridge {
     use crate::prompt::frame::write_frame;
     use crate::prompt::protocol::{Answer, BrokerMessage, PROTOCOL_VERSION};
 
-    pub struct Backend {
-        pub asks_pin: bool,
-        pub ready: Option<File>,
-        pub ready_error: Option<io::Error>,
+    pub(crate) struct Backend {
+        pub(crate) asks_pin: bool,
+        pub(crate) ready: Option<File>,
+        pub(crate) ready_error: Option<io::Error>,
         pub answer: Option<Answer>,
     }
 
@@ -330,22 +330,22 @@ const DENY: &str = "Deny";
 const DETAILS: &str = "Details";
 const PIN: &str = "PIN";
 const TITLE_SEPARATOR: &str = " \u{2014} ";
-pub const PIN_TOO_LONG: &str = "The PIN is too long.";
+pub(crate) const PIN_TOO_LONG: &str = "The PIN is too long.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Content {
-    pub title: &'static str,
-    pub icon: &'static str,
-    pub heading: String,
-    pub asks_pin: bool,
+pub(crate) struct Content {
+    pub(crate) title: &'static str,
+    pub(crate) icon: &'static str,
+    pub(crate) heading: String,
+    pub(crate) asks_pin: bool,
     pub accept: &'static str,
-    pub accept_icon: &'static str,
-    pub decline: &'static str,
-    pub cancel: &'static str,
-    pub return_accepts: bool,
+    pub(crate) accept_icon: &'static str,
+    pub(crate) decline: &'static str,
+    pub(crate) cancel: &'static str,
+    pub(crate) return_accepts: bool,
 }
 
-pub fn content(kind: &PromptKind) -> Content {
+pub(crate) fn content(kind: &PromptKind) -> Content {
     let waiting = |title, heading: String| Content {
         title,
         icon: "drive-removable-media-usb-pendrive",
@@ -399,9 +399,9 @@ pub fn content(kind: &PromptKind) -> Content {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Description {
-    pub summary: String,
+    pub(crate) summary: String,
     pub labels: Vec<String>,
-    pub values: Vec<String>,
+    pub(crate) values: Vec<String>,
 }
 
 pub fn description(text: &str) -> Description {
@@ -420,11 +420,11 @@ pub fn description(text: &str) -> Description {
     shown
 }
 
-pub fn window_title(title: &str) -> String {
+pub(crate) fn window_title(title: &str) -> String {
     format!("{title}{TITLE_SEPARATOR}{NAME}")
 }
 
-pub fn accepted_answer(asks_pin: bool, pin: &str) -> Option<Answer> {
+pub(crate) fn accepted_answer(asks_pin: bool, pin: &str) -> Option<Answer> {
     if !asks_pin {
         return Some(Answer::Approved);
     }

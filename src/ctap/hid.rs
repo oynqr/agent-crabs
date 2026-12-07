@@ -1,13 +1,14 @@
 use std::fmt;
 
-pub const PACKET_SIZE: usize = 64;
-pub const BROADCAST_CHANNEL: u32 = 0xffff_ffff;
+pub(crate) const PACKET_SIZE: usize = 64;
+pub(crate) const BROADCAST_CHANNEL: u32 = 0xffff_ffff;
 const INITIALIZATION_HEADER: usize = 7;
 const CONTINUATION_HEADER: usize = 5;
 const INITIALIZATION_DATA: usize = PACKET_SIZE - INITIALIZATION_HEADER;
 const CONTINUATION_DATA: usize = PACKET_SIZE - CONTINUATION_HEADER;
 const MAXIMUM_SEQUENCE: usize = 0x80;
-pub const MAXIMUM_PAYLOAD: usize = INITIALIZATION_DATA + MAXIMUM_SEQUENCE * CONTINUATION_DATA;
+pub(crate) const MAXIMUM_PAYLOAD: usize =
+    INITIALIZATION_DATA + MAXIMUM_SEQUENCE * CONTINUATION_DATA;
 const COMMAND_FLAG: u8 = 0x80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const fn from_byte(byte: u8) -> Option<Self> {
+    pub(crate) const fn from_byte(byte: u8) -> Option<Self> {
         Some(match byte {
             0x01 => Self::Ping,
             0x03 => Self::Message,
@@ -75,7 +76,7 @@ impl fmt::Display for FramingError {
 
 impl std::error::Error for FramingError {}
 
-pub type Packet = [u8; PACKET_SIZE];
+pub(crate) type Packet = [u8; PACKET_SIZE];
 
 pub fn fragment(
     channel: u32,

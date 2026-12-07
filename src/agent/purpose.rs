@@ -4,9 +4,9 @@ use crate::sshsig::SignedData;
 use crate::wire::{self, FormatError, Reader};
 
 pub const USERAUTH_REQUEST: u8 = 50;
-pub const CONNECTION_SERVICE: &[u8] = b"ssh-connection";
-pub const PUBLICKEY_METHOD: &[u8] = b"publickey";
-pub const HOSTBOUND_METHOD: &[u8] = b"publickey-hostbound-v00@openssh.com";
+pub(crate) const CONNECTION_SERVICE: &[u8] = b"ssh-connection";
+pub(crate) const PUBLICKEY_METHOD: &[u8] = b"publickey";
+pub(crate) const HOSTBOUND_METHOD: &[u8] = b"publickey-hostbound-v00@openssh.com";
 const SIGNATURE_FOLLOWS: u8 = 1;
 
 const NOT_USERAUTH: FormatError = FormatError("the data isn't a user authentication request");
@@ -105,6 +105,6 @@ impl<'a> SignPurpose<'a> {
     }
 }
 
-pub fn requires_websafe_check(application: &str) -> bool {
+pub(crate) fn requires_websafe_check(application: &str) -> bool {
     !application.starts_with("ssh:")
 }

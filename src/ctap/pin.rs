@@ -16,15 +16,15 @@ use super::cbor::Value;
 use super::device::{CtapError, Device, NoObserver, Transport};
 use super::info::{Info, OptionState};
 
-pub const COMMAND_CLIENT_PIN: u8 = 0x06;
-pub const BLOCK_LENGTH: usize = 16;
-pub const KEY_LENGTH: usize = 32;
-pub const PROTOCOL_TWO_TOKEN_LENGTH: usize = 32;
-pub const MAXIMUM_PROTOCOL_ONE_TOKEN_LENGTH: usize = 64;
-pub const PIN_HASH_LENGTH: usize = 16;
-pub const PADDED_PIN_LENGTH: usize = 64;
-pub const MINIMUM_PIN_LENGTH: usize = 4;
-pub const MAXIMUM_PIN_LENGTH: usize = 63;
+pub(crate) const COMMAND_CLIENT_PIN: u8 = 0x06;
+pub(crate) const BLOCK_LENGTH: usize = 16;
+pub(crate) const KEY_LENGTH: usize = 32;
+pub(crate) const PROTOCOL_TWO_TOKEN_LENGTH: usize = 32;
+pub(crate) const MAXIMUM_PROTOCOL_ONE_TOKEN_LENGTH: usize = 64;
+pub(crate) const PIN_HASH_LENGTH: usize = 16;
+pub(crate) const PADDED_PIN_LENGTH: usize = 64;
+pub(crate) const MINIMUM_PIN_LENGTH: usize = 4;
+pub(crate) const MAXIMUM_PIN_LENGTH: usize = 63;
 const COORDINATE_LENGTH: usize = 32;
 const SEC1_UNCOMPRESSED: u8 = 0x04;
 const PROTOCOL_ONE_TAG_LENGTH: usize = 16;
@@ -32,36 +32,39 @@ const HKDF_SALT: [u8; KEY_LENGTH] = [0; KEY_LENGTH];
 const HMAC_KEY_INFO: &[u8] = b"CTAP2 HMAC key";
 const AES_KEY_INFO: &[u8] = b"CTAP2 AES key";
 
-pub const COSE_KEY_TYPE: i64 = 1;
-pub const COSE_ALGORITHM: i64 = 3;
-pub const COSE_CURVE: i64 = -1;
-pub const COSE_X: i64 = -2;
-pub const COSE_Y: i64 = -3;
-pub const COSE_KEY_TYPE_EC2: i64 = 2;
-pub const COSE_ALGORITHM_ECDH_ES_HKDF_256: i64 = -25;
-pub const COSE_CURVE_P256: i64 = 1;
+pub(crate) const COSE_KEY_TYPE: i64 = 1;
+pub(crate) const COSE_ALGORITHM: i64 = 3;
+pub(crate) const COSE_CURVE: i64 = -1;
+pub(crate) const COSE_X: i64 = -2;
+pub(crate) const COSE_Y: i64 = -3;
+pub(crate) const COSE_KEY_TYPE_EC2: i64 = 2;
+pub(crate) const COSE_ALGORITHM_ECDH_ES_HKDF_256: i64 = -25;
+pub(crate) const COSE_CURVE_P256: i64 = 1;
 
-pub const PARAMETER_PROTOCOL: u64 = 0x01;
-pub const PARAMETER_SUBCOMMAND: u64 = 0x02;
-pub const PARAMETER_KEY_AGREEMENT: u64 = 0x03;
-pub const PARAMETER_AUTH_PARAM: u64 = 0x04;
-pub const PARAMETER_NEW_PIN: u64 = 0x05;
-pub const PARAMETER_PIN_HASH: u64 = 0x06;
-pub const PARAMETER_PERMISSIONS: u64 = 0x09;
-pub const PARAMETER_RP_ID: u64 = 0x0a;
-pub const RESPONSE_KEY_AGREEMENT: u64 = 0x01;
-pub const RESPONSE_TOKEN: u64 = 0x02;
-pub const RESPONSE_PIN_RETRIES: u64 = 0x03;
-pub const RESPONSE_POWER_CYCLE: u64 = 0x04;
-pub const RESPONSE_UV_RETRIES: u64 = 0x05;
+pub(crate) const PARAMETER_PROTOCOL: u64 = 0x01;
+pub(crate) const PARAMETER_SUBCOMMAND: u64 = 0x02;
+pub(crate) const PARAMETER_KEY_AGREEMENT: u64 = 0x03;
+pub(crate) const PARAMETER_AUTH_PARAM: u64 = 0x04;
+pub(crate) const PARAMETER_NEW_PIN: u64 = 0x05;
+pub(crate) const PARAMETER_PIN_HASH: u64 = 0x06;
+pub(crate) const PARAMETER_PERMISSIONS: u64 = 0x09;
+pub(crate) const PARAMETER_RP_ID: u64 = 0x0a;
+pub(crate) const RESPONSE_KEY_AGREEMENT: u64 = 0x01;
+pub(crate) const RESPONSE_TOKEN: u64 = 0x02;
+pub(crate) const RESPONSE_PIN_RETRIES: u64 = 0x03;
+pub(crate) const RESPONSE_POWER_CYCLE: u64 = 0x04;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const RESPONSE_UV_RETRIES: u64 = 0x05;
 
-pub const SUBCOMMAND_GET_PIN_RETRIES: u64 = 0x01;
-pub const SUBCOMMAND_GET_KEY_AGREEMENT: u64 = 0x02;
-pub const SUBCOMMAND_SET_PIN: u64 = 0x03;
-pub const SUBCOMMAND_GET_PIN_TOKEN: u64 = 0x05;
-pub const SUBCOMMAND_GET_UV_TOKEN: u64 = 0x06;
-pub const SUBCOMMAND_GET_UV_RETRIES: u64 = 0x07;
-pub const SUBCOMMAND_GET_PIN_TOKEN_WITH_PERMISSIONS: u64 = 0x09;
+pub(crate) const SUBCOMMAND_GET_PIN_RETRIES: u64 = 0x01;
+pub(crate) const SUBCOMMAND_GET_KEY_AGREEMENT: u64 = 0x02;
+pub(crate) const SUBCOMMAND_SET_PIN: u64 = 0x03;
+pub(crate) const SUBCOMMAND_GET_PIN_TOKEN: u64 = 0x05;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const SUBCOMMAND_GET_UV_TOKEN: u64 = 0x06;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const SUBCOMMAND_GET_UV_RETRIES: u64 = 0x07;
+pub(crate) const SUBCOMMAND_GET_PIN_TOKEN_WITH_PERMISSIONS: u64 = 0x09;
 
 pub const PERMISSION_MAKE_CREDENTIAL: u64 = 0x01;
 pub const PERMISSION_GET_ASSERTION: u64 = 0x02;
@@ -80,7 +83,8 @@ impl PinProtocol {
         }
     }
 
-    pub const fn from_number(number: u64) -> Option<Self> {
+    #[cfg(any(test, feature = "soft-authenticator"))]
+    pub(crate) const fn from_number(number: u64) -> Option<Self> {
         match number {
             1 => Some(Self::One),
             2 => Some(Self::Two),
@@ -105,7 +109,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Hmac<Sha256> {
     mac
 }
 
-pub fn authenticate(protocol: PinProtocol, key: &[u8], message: &[u8]) -> Vec<u8> {
+pub(crate) fn authenticate(protocol: PinProtocol, key: &[u8], message: &[u8]) -> Vec<u8> {
     let tag = hmac_sha256(key, message).finalize().into_bytes();
     match protocol {
         PinProtocol::One => tag[..PROTOCOL_ONE_TAG_LENGTH].to_vec(),
@@ -139,7 +143,7 @@ fn cbc_decrypt(key: &[u8; KEY_LENGTH], iv: &[u8; BLOCK_LENGTH], data: &mut [u8])
     }
 }
 
-pub struct SharedSecret {
+pub(crate) struct SharedSecret {
     protocol: PinProtocol,
     hmac_key: Zeroizing<[u8; KEY_LENGTH]>,
     aes_key: Zeroizing<[u8; KEY_LENGTH]>,
@@ -181,7 +185,7 @@ impl SharedSecret {
         self.protocol
     }
 
-    pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, CtapError> {
+    pub(crate) fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, CtapError> {
         if !plaintext.len().is_multiple_of(BLOCK_LENGTH) {
             return Err(CtapError::Protocol(
                 "the data isn't a multiple of the block size",
@@ -221,16 +225,17 @@ impl SharedSecret {
         Ok(plaintext)
     }
 
-    pub fn authenticate(&self, message: &[u8]) -> Vec<u8> {
+    pub(crate) fn authenticate(&self, message: &[u8]) -> Vec<u8> {
         authenticate(self.protocol, &self.hmac_key[..], message)
     }
 
+    #[cfg(any(test, feature = "soft-authenticator"))]
     pub fn verify(&self, message: &[u8], tag: &[u8]) -> bool {
         verify(self.protocol, &self.hmac_key[..], message, tag)
     }
 }
 
-pub fn cose_public_key(public_key: &PublicKey) -> Value {
+pub(crate) fn cose_public_key(public_key: &PublicKey) -> Value {
     let encoded = public_key.to_sec1_bytes();
     let (x, y) = encoded[1..].split_at(COORDINATE_LENGTH);
     Value::Map(vec![
@@ -248,7 +253,7 @@ pub fn cose_public_key(public_key: &PublicKey) -> Value {
     ])
 }
 
-pub fn parse_cose_public_key(value: &Value) -> Result<PublicKey, CtapError> {
+pub(crate) fn parse_cose_public_key(value: &Value) -> Result<PublicKey, CtapError> {
     const INVALID: CtapError = CtapError::Protocol("the key agreement key isn't valid");
     let field = |key: i64| value.get(&Value::integer(key));
     if field(COSE_KEY_TYPE) != Some(&Value::integer(COSE_KEY_TYPE_EC2))
@@ -269,7 +274,7 @@ pub fn parse_cose_public_key(value: &Value) -> Result<PublicKey, CtapError> {
     PublicKey::from_sec1_bytes(&encoded).map_err(|_| INVALID)
 }
 
-pub fn new_key_agreement_secret() -> Result<EphemeralSecret, CtapError> {
+pub(crate) fn new_key_agreement_secret() -> Result<EphemeralSecret, CtapError> {
     EphemeralSecret::try_generate_from_rng(&mut SysRng).map_err(randomness_error)
 }
 
@@ -277,7 +282,7 @@ pub(crate) fn randomness_error(error: getrandom::Error) -> CtapError {
     CtapError::Io(std::io::Error::other(error.to_string()))
 }
 
-pub fn agree(
+pub(crate) fn agree(
     protocol: PinProtocol,
     secret: &EphemeralSecret,
     peer: &Value,
@@ -314,8 +319,8 @@ fn base_parameters(protocol: PinProtocol, subcommand: u64) -> Vec<(Value, Value)
 }
 
 pub struct KeyAgreement {
-    pub platform_key: Value,
-    pub shared_secret: SharedSecret,
+    pub(crate) platform_key: Value,
+    pub(crate) shared_secret: SharedSecret,
 }
 
 impl fmt::Debug for KeyAgreement {
@@ -352,7 +357,7 @@ pub fn key_agreement<T: Transport>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retries {
     pub retries: u64,
-    pub power_cycle_required: bool,
+    pub(crate) power_cycle_required: bool,
 }
 
 pub fn pin_retries<T: Transport>(
@@ -394,7 +399,7 @@ impl PinToken {
         self.protocol
     }
 
-    pub fn authenticate(&self, message: &[u8]) -> Vec<u8> {
+    pub(crate) fn authenticate(&self, message: &[u8]) -> Vec<u8> {
         authenticate(self.protocol, &self.token, message)
     }
 }
@@ -405,7 +410,7 @@ pub struct Permissions<'a> {
     pub rp_id: &'a str,
 }
 
-pub fn pin_hash(pin: &[u8]) -> Zeroizing<[u8; PIN_HASH_LENGTH]> {
+pub(crate) fn pin_hash(pin: &[u8]) -> Zeroizing<[u8; PIN_HASH_LENGTH]> {
     let digest = Zeroizing::new(Sha256::digest(pin));
     let mut hash = Zeroizing::new([0; PIN_HASH_LENGTH]);
     hash.copy_from_slice(&digest[..PIN_HASH_LENGTH]);
@@ -498,7 +503,7 @@ pub fn pin_token_for<T: Transport>(
 }
 
 #[cfg(test)]
-pub fn uv_token<T: Transport>(
+pub(crate) fn uv_token<T: Transport>(
     device: &mut Device<T>,
     protocol: PinProtocol,
     permissions: Permissions<'_>,
@@ -508,7 +513,8 @@ pub fn uv_token<T: Transport>(
     uv_token_with(device, &agreement, permissions, deadline)
 }
 
-pub fn uv_token_with<T: Transport>(
+#[cfg(test)]
+pub(crate) fn uv_token_with<T: Transport>(
     device: &mut Device<T>,
     agreement: &KeyAgreement,
     permissions: Permissions<'_>,
@@ -534,7 +540,7 @@ pub fn uv_token_with<T: Transport>(
     )
 }
 
-pub fn padded_pin(pin: &[u8]) -> Result<Zeroizing<[u8; PADDED_PIN_LENGTH]>, CtapError> {
+pub(crate) fn padded_pin(pin: &[u8]) -> Result<Zeroizing<[u8; PADDED_PIN_LENGTH]>, CtapError> {
     if !(MINIMUM_PIN_LENGTH..=MAXIMUM_PIN_LENGTH).contains(&pin.len()) {
         return Err(CtapError::Protocol("the PIN must have 4 to 63 bytes"));
     }

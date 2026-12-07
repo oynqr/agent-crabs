@@ -19,8 +19,8 @@ use crate::keyring::{TicketSerial, TicketStore};
 use crate::prompt::protocol::Description;
 use crate::requester::{ProcessStat, is_alive, read_into};
 
-pub const MAXIMUM_TICKET_MINUTES: u64 = 60;
-pub const SECONDS_PER_MINUTE: u64 = 60;
+pub(crate) const MAXIMUM_TICKET_MINUTES: u64 = 60;
+pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
 const BUSY_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const IDLE_WATCH_INTERVAL: Duration = Duration::from_secs(60);
 const NO_TERMINAL: u32 = 0;
@@ -79,7 +79,7 @@ pub struct TicketOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptionsError {
+pub(crate) enum OptionsError {
     TooLong,
     NoProgram,
 }
@@ -97,7 +97,7 @@ impl fmt::Display for OptionsError {
 }
 
 impl TicketOptions {
-    pub fn policy(&self) -> Result<Option<TicketPolicy>, OptionsError> {
+    pub(crate) fn policy(&self) -> Result<Option<TicketPolicy>, OptionsError> {
         let minutes = self.minutes.unwrap_or_default();
         if minutes == 0 {
             return Ok(None);
@@ -188,14 +188,14 @@ fn read_status(pid: u32) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buffer[..length]).into_owned())
 }
 
-pub fn is_traced(status: &str) -> bool {
+pub(crate) fn is_traced(status: &str) -> bool {
     status
         .lines()
         .find_map(|line| line.strip_prefix(TRACER_FIELD))
         .is_none_or(|tracer| tracer.trim() != NOT_TRACED)
 }
 
-pub const fn in_foreground(stat: &ProcessStat) -> bool {
+pub(crate) const fn in_foreground(stat: &ProcessStat) -> bool {
     stat.process_group == stat.terminal_process_group
 }
 
@@ -331,7 +331,7 @@ pub struct Tickets {
     inner: Arc<Inner>,
 }
 
-pub fn connection_host(
+pub(crate) fn connection_host(
     policy: &TicketPolicy,
     session: &Session,
     purpose: &SignPurpose<'_>,
@@ -374,10 +374,6 @@ impl Tickets {
             terminals,
             inner,
         })
-    }
-
-    pub const fn policy(&self) -> &TicketPolicy {
-        &self.policy
     }
 
     pub fn prepare(
@@ -511,15 +507,15 @@ impl Tickets {
         before - state.entries.len()
     }
 
-    pub fn forget_all(&self) -> usize {
+    pub(crate) fn forget_all(&self) -> usize {
         self.forget_where(|_| true)
     }
 
-    pub fn forget_key(&self, key: Fingerprint) -> usize {
+    pub(crate) fn forget_key(&self, key: Fingerprint) -> usize {
         self.forget_where(|binding| binding.key == key)
     }
 
-    pub fn forget_terminal(&self, tty: u32, session: i32) -> usize {
+    pub(crate) fn forget_terminal(&self, tty: u32, session: i32) -> usize {
         self.forget_where(|binding| binding.tty == tty && binding.session == session)
     }
 

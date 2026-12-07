@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use super::add::AddIdentity;
 use crate::wire::{self, Reader, Writer};
 
-pub const MAXIMUM_MESSAGE_LENGTH: usize = 256 * 1024;
+pub(crate) const MAXIMUM_MESSAGE_LENGTH: usize = 256 * 1024;
 pub const LENGTH_PREFIX_LENGTH: usize = 4;
 const MESSAGE_TYPE_LENGTH: usize = 1;
 
@@ -14,21 +14,21 @@ pub const SUCCESS: u8 = 6;
 pub const REQUEST_IDENTITIES: u8 = 11;
 pub const IDENTITIES_ANSWER: u8 = 12;
 pub const SIGN_REQUEST: u8 = 13;
-pub const SIGN_RESPONSE: u8 = 14;
-pub const REMOVE_ALL_RSA_IDENTITIES: u8 = 9;
-pub const ADD_IDENTITY: u8 = 17;
-pub const REMOVE_IDENTITY: u8 = 18;
-pub const REMOVE_ALL_IDENTITIES: u8 = 19;
-pub const LOCK: u8 = 22;
-pub const UNLOCK: u8 = 23;
-pub const ADD_ID_CONSTRAINED: u8 = 25;
+pub(crate) const SIGN_RESPONSE: u8 = 14;
+pub(crate) const REMOVE_ALL_RSA_IDENTITIES: u8 = 9;
+pub(crate) const ADD_IDENTITY: u8 = 17;
+pub(crate) const REMOVE_IDENTITY: u8 = 18;
+pub(crate) const REMOVE_ALL_IDENTITIES: u8 = 19;
+pub(crate) const LOCK: u8 = 22;
+pub(crate) const UNLOCK: u8 = 23;
+pub(crate) const ADD_ID_CONSTRAINED: u8 = 25;
 pub const EXTENSION: u8 = 27;
-pub const EXTENSION_FAILURE: u8 = 28;
-pub const EXTENSION_RESPONSE: u8 = 29;
+pub(crate) const EXTENSION_FAILURE: u8 = 28;
+pub(crate) const EXTENSION_RESPONSE: u8 = 29;
 
 pub const FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, FAILURE];
-pub const SUCCESS_REPLY: [u8; 5] = [0, 0, 0, 1, SUCCESS];
-pub const EXTENSION_FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, EXTENSION_FAILURE];
+pub(crate) const SUCCESS_REPLY: [u8; 5] = [0, 0, 0, 1, SUCCESS];
+pub(crate) const EXTENSION_FAILURE_REPLY: [u8; 5] = [0, 0, 0, 1, EXTENSION_FAILURE];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request<'a> {

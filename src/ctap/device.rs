@@ -13,25 +13,26 @@ const KEEPALIVE_PROCESSING: u8 = 1;
 const KEEPALIVE_USER_PRESENCE_NEEDED: u8 = 2;
 const CANCEL_GRACE: Duration = Duration::from_millis(500);
 const OBSERVER_INTERVAL: Duration = Duration::from_millis(100);
-pub const STATUS_SUCCESS: u8 = 0x00;
-pub const STATUS_KEEPALIVE_CANCEL: u8 = 0x2d;
-pub const STATUS_ACTION_TIMEOUT: u8 = 0x2f;
-pub const STATUS_USER_ACTION_TIMEOUT: u8 = 0x3a;
-pub const STATUS_UNSUPPORTED_EXTENSION: u8 = 0x16;
-pub const STATUS_CREDENTIAL_EXCLUDED: u8 = 0x19;
-pub const STATUS_UNSUPPORTED_ALGORITHM: u8 = 0x26;
-pub const STATUS_OPERATION_DENIED: u8 = 0x27;
-pub const STATUS_UNSUPPORTED_OPTION: u8 = 0x2b;
-pub const STATUS_NO_CREDENTIALS: u8 = 0x2e;
+pub(crate) const STATUS_SUCCESS: u8 = 0x00;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const STATUS_KEEPALIVE_CANCEL: u8 = 0x2d;
+pub(crate) const STATUS_ACTION_TIMEOUT: u8 = 0x2f;
+pub(crate) const STATUS_USER_ACTION_TIMEOUT: u8 = 0x3a;
+pub(crate) const STATUS_UNSUPPORTED_EXTENSION: u8 = 0x16;
+pub(crate) const STATUS_CREDENTIAL_EXCLUDED: u8 = 0x19;
+pub(crate) const STATUS_UNSUPPORTED_ALGORITHM: u8 = 0x26;
+pub(crate) const STATUS_OPERATION_DENIED: u8 = 0x27;
+pub(crate) const STATUS_UNSUPPORTED_OPTION: u8 = 0x2b;
+pub(crate) const STATUS_NO_CREDENTIALS: u8 = 0x2e;
 pub const STATUS_PIN_INVALID: u8 = 0x31;
-pub const STATUS_PIN_BLOCKED: u8 = 0x32;
-pub const STATUS_PIN_AUTH_INVALID: u8 = 0x33;
-pub const STATUS_PIN_AUTH_BLOCKED: u8 = 0x34;
-pub const STATUS_PIN_NOT_SET: u8 = 0x35;
-pub const STATUS_PIN_REQUIRED: u8 = 0x36;
-pub const STATUS_PIN_POLICY_VIOLATION: u8 = 0x37;
-pub const STATUS_UV_BLOCKED: u8 = 0x3c;
-pub const STATUS_UV_INVALID: u8 = 0x3f;
+pub(crate) const STATUS_PIN_BLOCKED: u8 = 0x32;
+pub(crate) const STATUS_PIN_AUTH_INVALID: u8 = 0x33;
+pub(crate) const STATUS_PIN_AUTH_BLOCKED: u8 = 0x34;
+pub(crate) const STATUS_PIN_NOT_SET: u8 = 0x35;
+pub(crate) const STATUS_PIN_REQUIRED: u8 = 0x36;
+pub(crate) const STATUS_PIN_POLICY_VIOLATION: u8 = 0x37;
+pub(crate) const STATUS_UV_BLOCKED: u8 = 0x3c;
+pub(crate) const STATUS_UV_INVALID: u8 = 0x3f;
 const HID_ERROR_CHANNEL_BUSY: u8 = 0x06;
 
 pub trait Transport {
@@ -161,10 +162,10 @@ impl Observer for NoObserver {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceVersion {
     pub protocol: u8,
-    pub major: u8,
-    pub minor: u8,
-    pub build: u8,
-    pub capabilities: u8,
+    pub(crate) major: u8,
+    pub(crate) minor: u8,
+    pub(crate) build: u8,
+    pub(crate) capabilities: u8,
 }
 
 #[derive(Debug)]
@@ -260,7 +261,7 @@ impl<T: Transport> Device<T> {
     }
 
     #[cfg(test)]
-    pub fn transport_mut(&mut self) -> &mut T {
+    pub(crate) fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
     }
 

@@ -7,14 +7,14 @@ use std::path::Path;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const RANDOM_SUFFIX_LENGTH: usize = 8;
 
-pub fn lowercase_first(text: &str) -> String {
+pub(crate) fn lowercase_first(text: &str) -> String {
     let mut characters = text.chars();
     characters.next().map_or_else(String::new, |first| {
         first.to_lowercase().chain(characters).collect()
     })
 }
 
-pub fn end_with_period(text: &str) -> String {
+pub(crate) fn end_with_period(text: &str) -> String {
     let mut text = text.to_owned();
     if !text.ends_with('.') {
         text.push('.');
@@ -22,7 +22,7 @@ pub fn end_with_period(text: &str) -> String {
     text
 }
 
-pub fn sentence(fragment: &str) -> String {
+pub(crate) fn sentence(fragment: &str) -> String {
     let mut characters = fragment.chars();
     let text: String = characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()
@@ -30,7 +30,7 @@ pub fn sentence(fragment: &str) -> String {
     end_with_period(&text)
 }
 
-pub fn reason(error: &io::Error) -> String {
+pub(crate) fn reason(error: &io::Error) -> String {
     let text = error.to_string();
     let text = text
         .rsplit_once(" (os error ")
@@ -48,7 +48,7 @@ fn random_suffix() -> io::Result<String> {
     Ok(suffix)
 }
 
-pub fn write_atomically(directory: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(directory: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

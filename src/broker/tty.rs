@@ -16,16 +16,16 @@ use super::sanitize::clean;
 use crate::prompt::protocol::{MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose};
 use crate::requester::ProcessStat;
 
-pub const TERMINAL_PREFIXES: [&str; 2] = ["/dev/pts/", "/dev/tty"];
-pub const STANDARD_DESCRIPTORS: [u32; 3] = [0, 1, 2];
-pub const INPUT_SLICE: Duration = Duration::from_millis(100);
+pub(crate) const TERMINAL_PREFIXES: [&str; 2] = ["/dev/pts/", "/dev/tty"];
+pub(crate) const STANDARD_DESCRIPTORS: [u32; 3] = [0, 1, 2];
+pub(crate) const INPUT_SLICE: Duration = Duration::from_millis(100);
 const NAME: &str = "agent-crabs";
 const INTERRUPT: u8 = 0x03;
 const END_OF_TEXT: u8 = 0x04;
 const BACKSPACE: u8 = 0x08;
 const KILL_LINE: u8 = 0x15;
 const ESCAPE: u8 = 0x1b;
-pub const STOP_WAITING: &str = "To stop waiting, press Enter.";
+pub(crate) const STOP_WAITING: &str = "To stop waiting, press Enter.";
 const NO_INPUT: usize = 0;
 const CONTROL_SEQUENCE: u8 = b'[';
 const SINGLE_SHIFT: u8 = b'O';
@@ -41,7 +41,7 @@ const LONE_ESCAPE_WAIT: Duration = Duration::from_millis(50);
 const MAXIMUM_CONFIRM_LENGTH: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputRefusal {
+pub(crate) enum InputRefusal {
     Forwarded,
     NotForeground,
     NotCanonical,
@@ -49,7 +49,7 @@ pub enum InputRefusal {
 }
 
 impl InputRefusal {
-    pub const fn reason(self) -> &'static str {
+    pub(crate) const fn reason(self) -> &'static str {
         match self {
             Self::Forwarded => "the request comes from a forwarded connection",
             Self::NotForeground => {
@@ -89,7 +89,7 @@ pub fn open(path: &str) -> io::Result<File> {
     Ok(terminal)
 }
 
-pub fn open_for(pid: u32, path: &str) -> io::Result<File> {
+pub(crate) fn open_for(pid: u32, path: &str) -> io::Result<File> {
     let terminal = open(path)?;
     let metadata = terminal.metadata()?;
     let held = STANDARD_DESCRIPTORS.iter().any(|descriptor| {
@@ -107,7 +107,7 @@ pub fn open_for(pid: u32, path: &str) -> io::Result<File> {
     Ok(terminal)
 }
 
-pub fn input_refusal(prompt: &Prompt, terminal: &File) -> Option<InputRefusal> {
+pub(crate) fn input_refusal(prompt: &Prompt, terminal: &File) -> Option<InputRefusal> {
     if !prompt.forwarded_via.is_empty() {
         return Some(InputRefusal::Forwarded);
     }
@@ -180,7 +180,7 @@ pub fn quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
-pub fn read_secret(
+pub(crate) fn read_secret(
     terminal: &File,
     maximum_length: usize,
     stopped: &dyn Fn() -> bool,
@@ -273,7 +273,7 @@ fn read_secret_after(
     }
 }
 
-pub fn read_pin(
+pub(crate) fn read_pin(
     terminal: &File,
     shown: &str,
     stopped: &dyn Fn() -> bool,
@@ -284,7 +284,7 @@ pub fn read_pin(
     pin
 }
 
-pub fn wait_for_enter(
+pub(crate) fn wait_for_enter(
     terminal: &File,
     shown: &str,
     stopped: &dyn Fn() -> bool,
@@ -295,7 +295,7 @@ pub fn wait_for_enter(
     read.map(drop)
 }
 
-pub fn read_confirmation(
+pub(crate) fn read_confirmation(
     terminal: &File,
     shown: &str,
     stopped: &dyn Fn() -> bool,
@@ -309,17 +309,17 @@ pub fn read_confirmation(
     }))
 }
 
-pub fn write_line(mut terminal: &File, line: &str) -> io::Result<()> {
+pub(crate) fn write_line(mut terminal: &File, line: &str) -> io::Result<()> {
     let mut text = line.replace('\n', "\r\n");
     text.push_str("\r\n");
     terminal.write_all(text.as_bytes())
 }
 
-pub fn write_text(mut terminal: &File, text: &str) -> io::Result<()> {
+pub(crate) fn write_text(mut terminal: &File, text: &str) -> io::Result<()> {
     terminal.write_all(text.replace('\n', "\r\n").as_bytes())
 }
 
-pub fn purpose_text(purpose: &Purpose) -> String {
+pub(crate) fn purpose_text(purpose: &Purpose) -> String {
     match purpose {
         Purpose::Unknown => "an unknown purpose".into(),
         Purpose::UserAuthentication { user, host_key } => match host_key {
@@ -337,7 +337,7 @@ pub fn purpose_text(purpose: &Purpose) -> String {
     }
 }
 
-pub const DETAIL_SEPARATOR: &str = ": ";
+pub(crate) const DETAIL_SEPARATOR: &str = ": ";
 
 fn push_detail(text: &mut String, label: &str, value: &str) {
     let _ = write!(text, "\n{label}{DETAIL_SEPARATOR}{value}");
@@ -393,7 +393,7 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
     text
 }
 
-pub fn pin_request(retries: Option<u32>) -> String {
+pub(crate) fn pin_request(retries: Option<u32>) -> String {
     match retries {
         Some(1) => "Enter the PIN for the security key (1 attempt remains)".into(),
         Some(retries) => {
@@ -403,7 +403,7 @@ pub fn pin_request(retries: Option<u32>) -> String {
     }
 }
 
-pub fn instruction(kind: &PromptKind) -> String {
+pub(crate) fn instruction(kind: &PromptKind) -> String {
     match kind {
         PromptKind::Touch => "Touch the security key.".into(),
         PromptKind::Select => "Touch the security key that you want to use next.".into(),

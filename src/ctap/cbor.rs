@@ -4,8 +4,8 @@ use std::fmt;
 use minicbor::Decoder;
 use minicbor::data::Type;
 
-pub const MAXIMUM_DEPTH: usize = 8;
-pub const MAXIMUM_ITEMS: u64 = 4096;
+pub(crate) const MAXIMUM_DEPTH: usize = 8;
+pub(crate) const MAXIMUM_ITEMS: u64 = 4096;
 
 const MAJOR_UNSIGNED: u8 = 0;
 const MAJOR_NEGATIVE: u8 = 1;
@@ -38,14 +38,14 @@ impl Value {
         Self::Text(text.to_owned())
     }
 
-    pub fn integer(number: i64) -> Self {
+    pub(crate) fn integer(number: i64) -> Self {
         match u64::try_from(number) {
             Ok(unsigned) => Self::Unsigned(unsigned),
             Err(_) => Self::Negative(number.unsigned_abs() - 1),
         }
     }
 
-    pub fn as_unsigned(&self) -> Option<u64> {
+    pub(crate) fn as_unsigned(&self) -> Option<u64> {
         match self {
             Self::Unsigned(number) => Some(*number),
             _ => None,
@@ -59,28 +59,28 @@ impl Value {
         }
     }
 
-    pub fn as_text(&self) -> Option<&str> {
+    pub(crate) fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
             _ => None,
         }
     }
 
-    pub fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(boolean) => Some(*boolean),
             _ => None,
         }
     }
 
-    pub fn as_array(&self) -> Option<&[Value]> {
+    pub(crate) fn as_array(&self) -> Option<&[Value]> {
         match self {
             Self::Array(items) => Some(items),
             _ => None,
         }
     }
 
-    pub fn as_map(&self) -> Option<&[(Value, Value)]> {
+    pub(crate) fn as_map(&self) -> Option<&[(Value, Value)]> {
         match self {
             Self::Map(entries) => Some(entries),
             _ => None,
@@ -94,11 +94,11 @@ impl Value {
             .map(|(_, value)| value)
     }
 
-    pub fn get_unsigned_key(&self, key: u64) -> Option<&Value> {
+    pub(crate) fn get_unsigned_key(&self, key: u64) -> Option<&Value> {
         self.get(&Self::Unsigned(key))
     }
 
-    pub fn get_text_key(&self, key: &str) -> Option<&Value> {
+    pub(crate) fn get_text_key(&self, key: &str) -> Option<&Value> {
         self.as_map()?
             .iter()
             .find(|(candidate, _)| candidate.as_text() == Some(key))
@@ -193,7 +193,7 @@ fn decode_value(decoder: &mut Decoder<'_>, depth: usize, remaining: &mut u64) ->
     })
 }
 
-pub fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize)> {
+pub(crate) fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize)> {
     let mut decoder = Decoder::new(bytes);
     let mut remaining = MAXIMUM_ITEMS;
     let value = decode_value(&mut decoder, 0, &mut remaining)?;
@@ -236,7 +236,7 @@ fn canonical_order(left: &[u8], right: &[u8]) -> Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }
 
-pub fn encode_into(value: &Value, output: &mut Vec<u8>) {
+pub(crate) fn encode_into(value: &Value, output: &mut Vec<u8>) {
     match value {
         Value::Unsigned(number) => put_head(output, MAJOR_UNSIGNED, *number),
         Value::Negative(number) => put_head(output, MAJOR_NEGATIVE, *number),

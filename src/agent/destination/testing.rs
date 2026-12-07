@@ -8,15 +8,15 @@ use crate::key::{ED25519_ALGORITHM, PublicKey, signature_blob};
 use crate::wire;
 use crate::wire::Writer as _;
 
-pub const ALWAYS_VALID: (u64, u64) = (0, u64::MAX);
-pub const NOW: u64 = 1_800_000_000;
-pub const SESSION_A: &[u8] = &[0xa1; 32];
-pub const SESSION_B: &[u8] = &[0xb2; 32];
-pub const SESSION_C: &[u8] = &[0xc3; 32];
+pub(crate) const ALWAYS_VALID: (u64, u64) = (0, u64::MAX);
+pub(crate) const NOW: u64 = 1_800_000_000;
+pub(crate) const SESSION_A: &[u8] = &[0xa1; 32];
+pub(crate) const SESSION_B: &[u8] = &[0xb2; 32];
+pub(crate) const SESSION_C: &[u8] = &[0xc3; 32];
 const NONCE: [u8; 32] = [9; 32];
 const SERIAL: u64 = 7;
 
-pub struct Host {
+pub(crate) struct Host {
     signing: ed25519_dalek::SigningKey,
     pub blob: Vec<u8>,
 }
@@ -33,10 +33,10 @@ impl Host {
     }
 }
 
-pub struct CertificateFields<'a> {
-    pub principals: &'a [&'a str],
-    pub validity: (u64, u64),
-    pub critical: bool,
+pub(crate) struct CertificateFields<'a> {
+    pub(crate) principals: &'a [&'a str],
+    pub(crate) validity: (u64, u64),
+    pub(crate) critical: bool,
     pub host: bool,
 }
 
@@ -52,7 +52,7 @@ impl Default for CertificateFields<'_> {
 }
 
 impl Host {
-    pub fn signing_key_bytes(&self) -> [u8; 32] {
+    pub(crate) fn signing_key_bytes(&self) -> [u8; 32] {
         self.signing.verifying_key().to_bytes()
     }
 
@@ -65,7 +65,7 @@ pub fn certificate(host: &Host, authority: &Host, fields: &CertificateFields<'_>
     certificate_for(&host.public_key(), authority, fields)
 }
 
-pub fn certificate_for(
+pub(crate) fn certificate_for(
     key: &PublicKey,
     authority: &Host,
     fields: &CertificateFields<'_>,
@@ -73,7 +73,7 @@ pub fn certificate_for(
     certificate_named(key.certificate_algorithm(), key, authority, fields)
 }
 
-pub fn certificate_named(
+pub(crate) fn certificate_named(
     name: &str,
     key: &PublicKey,
     authority: &Host,
@@ -131,7 +131,7 @@ pub fn session(binds: &[(&[u8], &Host, &[u8], bool)]) -> Session {
     session
 }
 
-pub fn hop(user: &str, hostname: &str, keys: &[(&[u8], bool)]) -> Vec<u8> {
+pub(crate) fn hop(user: &str, hostname: &str, keys: &[(&[u8], bool)]) -> Vec<u8> {
     let mut hop = Vec::new();
     hop.put_str(user);
     hop.put_str(hostname);
@@ -143,7 +143,7 @@ pub fn hop(user: &str, hostname: &str, keys: &[(&[u8], bool)]) -> Vec<u8> {
     hop
 }
 
-pub fn origin() -> Vec<u8> {
+pub(crate) fn origin() -> Vec<u8> {
     hop("", "", &[])
 }
 
@@ -157,7 +157,7 @@ pub fn destination(from: &[u8], to: &[u8]) -> Vec<u8> {
     destination
 }
 
-pub fn constraint(destinations: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn constraint(destinations: &[Vec<u8>]) -> Vec<u8> {
     let mut constraint = vec![CONSTRAIN_EXTENSION];
     constraint.put_str(RESTRICT_DESTINATION_EXTENSION);
     constraint.put_string(&destinations.concat());
@@ -166,7 +166,7 @@ pub fn constraint(destinations: &[Vec<u8>]) -> Vec<u8> {
 
 const USERAUTH_REQUEST: u8 = 50;
 
-pub fn userauth(
+pub(crate) fn userauth(
     key: &PublicKey,
     session_id: &[u8],
     user: &str,

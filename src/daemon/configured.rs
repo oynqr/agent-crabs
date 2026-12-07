@@ -14,8 +14,8 @@ use crate::pattern;
 use crate::wire::{Reader, Writer as _};
 
 pub const CONSTRAINTS_NAME: &str = "constraints";
-pub const KNOWN_HOSTS_PREFIX: &str = "known-hosts";
-pub const MAXIMUM_KNOWN_HOSTS_LENGTH: u64 = 4 * 1024 * 1024;
+pub(crate) const KNOWN_HOSTS_PREFIX: &str = "known-hosts";
+pub(crate) const MAXIMUM_KNOWN_HOSTS_LENGTH: u64 = 4 * 1024 * 1024;
 const AUTHORITY_MARKER: &str = "@cert-authority";
 const REVOKED_MARKER: &str = "@revoked";
 const MARKER_START: char = '@';
@@ -382,7 +382,7 @@ impl Configured {
             .unwrap_or_default())
     }
 
-    pub fn for_added(
+    pub(crate) fn for_added(
         &self,
         fingerprint: &Fingerprint,
         added: KeyConstraints,
@@ -396,7 +396,11 @@ impl Configured {
         Ok(self.merged(fingerprint, added))
     }
 
-    pub fn merged(&self, fingerprint: &Fingerprint, added: KeyConstraints) -> KeyConstraints {
+    pub(crate) fn merged(
+        &self,
+        fingerprint: &Fingerprint,
+        added: KeyConstraints,
+    ) -> KeyConstraints {
         let Some(configured) = self.constraints.get(fingerprint.to_string().as_str()) else {
             return added;
         };
@@ -407,7 +411,7 @@ impl Configured {
         }
     }
 
-    pub fn unused<'a>(&'a self, used: &'a HashSet<String>) -> impl Iterator<Item = &'a str> {
+    pub(crate) fn unused<'a>(&'a self, used: &'a HashSet<String>) -> impl Iterator<Item = &'a str> {
         self.constraints
             .keys()
             .chain(self.broken.iter())

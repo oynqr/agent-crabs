@@ -10,9 +10,9 @@ use rustix::net::{
 };
 use zeroize::Zeroizing;
 
-pub const MAXIMUM_FRAME_LENGTH: usize = 64 * 1024;
-pub const MAXIMUM_FRAME_DESCRIPTORS: usize = 1;
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const MAXIMUM_FRAME_LENGTH: usize = 64 * 1024;
+pub(crate) const MAXIMUM_FRAME_DESCRIPTORS: usize = 1;
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEADER_LENGTH: usize = 4;
 
@@ -76,7 +76,7 @@ fn write_all_before(
     Ok(())
 }
 
-pub fn send_frame_before(
+pub(crate) fn send_frame_before(
     stream: &mut UnixStream,
     payload: &[u8],
     descriptor: Option<BorrowedFd<'_>>,
@@ -110,7 +110,7 @@ pub fn send_frame_before(
 }
 
 #[cfg(test)]
-pub fn send_frame_with_descriptor(
+pub(crate) fn send_frame_with_descriptor(
     stream: &mut UnixStream,
     payload: &[u8],
     descriptor: BorrowedFd<'_>,
@@ -147,12 +147,12 @@ pub fn read_frame(stream: &mut impl Read) -> io::Result<Option<Zeroizing<Vec<u8>
     read_body(stream, header).map(Some)
 }
 
-pub struct ReceivedFrame {
+pub(crate) struct ReceivedFrame {
     pub payload: Zeroizing<Vec<u8>>,
-    pub descriptors: Vec<OwnedFd>,
+    pub(crate) descriptors: Vec<OwnedFd>,
 }
 
-pub fn receive_frame(stream: &mut UnixStream) -> io::Result<Option<ReceivedFrame>> {
+pub(crate) fn receive_frame(stream: &mut UnixStream) -> io::Result<Option<ReceivedFrame>> {
     let mut header = [0; HEADER_LENGTH];
     let mut filled = 0;
     let mut descriptors = Vec::new();

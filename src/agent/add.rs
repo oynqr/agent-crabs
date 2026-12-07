@@ -6,13 +6,13 @@ use crate::key::{
 };
 use crate::wire::{FormatError, Reader, Result};
 
-pub const CONSTRAIN_LIFETIME: u8 = 1;
-pub const CONSTRAIN_CONFIRM: u8 = 2;
-pub const CONSTRAIN_EXTENSION: u8 = 255;
-pub const SK_PROVIDER_EXTENSION: &str = "sk-provider@openssh.com";
-pub const INTERNAL_PROVIDER: &str = "internal";
+pub(crate) const CONSTRAIN_LIFETIME: u8 = 1;
+pub(crate) const CONSTRAIN_CONFIRM: u8 = 2;
+pub(crate) const CONSTRAIN_EXTENSION: u8 = 255;
+pub(crate) const SK_PROVIDER_EXTENSION: &str = "sk-provider@openssh.com";
+pub(crate) const INTERNAL_PROVIDER: &str = "internal";
 
-pub const MAXIMUM_KEY_HANDLE_LENGTH: usize = 1024;
+pub(crate) const MAXIMUM_KEY_HANDLE_LENGTH: usize = 1024;
 const KEY_HANDLE_TOO_LONG: FormatError = FormatError("the key handle is too long");
 const LIFETIME_TWICE: FormatError = FormatError("the lifetime constraint is given twice");
 const CONFIRM_TWICE: FormatError = FormatError("the confirm constraint is given twice");
@@ -40,7 +40,7 @@ pub enum AddedKey<'a> {
 pub struct Constraints<'a> {
     pub lifetime: Option<u32>,
     pub confirm: bool,
-    pub sk_provider: Option<&'a str>,
+    pub(crate) sk_provider: Option<&'a str>,
     pub destinations: Option<&'a [u8]>,
 }
 
@@ -82,7 +82,7 @@ impl<'a> Constraints<'a> {
         Ok(constraints)
     }
 
-    pub fn has_internal_provider(&self) -> bool {
+    pub(crate) fn has_internal_provider(&self) -> bool {
         self.sk_provider
             .is_none_or(|provider| provider.eq_ignore_ascii_case(INTERNAL_PROVIDER))
     }

@@ -5,9 +5,9 @@ use crate::key::Fingerprint;
 use crate::wire::{FormatError, Reader};
 
 pub const MAXIMUM_SESSION_BINDS: usize = 16;
-pub const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
-pub const MAXIMUM_HOST_KEY_LENGTH: usize = 32 * 1024;
-pub const UNVERIFIED_HOST: &str = "a host that the agent didn't verify";
+pub(crate) const MAXIMUM_SESSION_ID_LENGTH: usize = 128;
+pub(crate) const MAXIMUM_HOST_KEY_LENGTH: usize = 32 * 1024;
+pub(crate) const UNVERIFIED_HOST: &str = "a host that the agent didn't verify";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
@@ -81,7 +81,7 @@ impl SessionBind {
         &self.record[usize::from(self.session_id_length)..]
     }
 
-    pub const fn forwarded(&self) -> bool {
+    pub(crate) const fn forwarded(&self) -> bool {
         self.forwarded
     }
 
@@ -124,19 +124,19 @@ impl Session {
         &self.binds
     }
 
-    pub const fn bind_attempted(&self) -> bool {
+    pub(crate) const fn bind_attempted(&self) -> bool {
         self.bind_attempted
     }
 
-    pub const fn bind_failed(&self) -> bool {
+    pub(crate) const fn bind_failed(&self) -> bool {
         self.bind_failed
     }
 
-    pub const fn forwarding_seen(&self) -> bool {
+    pub(crate) const fn forwarding_seen(&self) -> bool {
         self.forwarding_seen
     }
 
-    pub fn forwarding_chain(&self) -> Vec<String> {
+    pub(crate) fn forwarding_chain(&self) -> Vec<String> {
         let mut chain = Vec::new();
         let mut unverified = self.unverified_hops.iter().peekable();
         for (position, bind) in self.binds.iter().filter(|bind| bind.forwarded).enumerate() {

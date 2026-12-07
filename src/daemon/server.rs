@@ -52,20 +52,20 @@ use crate::requester::ProcessStat;
 use crate::wire::{Reader, Writer as _};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
-pub const EVICTION_MARGIN: usize = 16;
+pub(crate) const EVICTION_MARGIN: usize = 16;
 pub const MINIMUM_IDLE_TIME: Duration = Duration::from_secs(1);
-pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
-pub const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-pub const MAXIMUM_PENDING_BROKERS: usize = 4;
-pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
-pub const MAXIMUM_WAITING_WORKERS: usize = 8;
-pub const QUERY_EXTENSION: &str = "query";
-pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
-pub const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
-pub const ROOT_UID: u32 = 0;
+pub(crate) const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const MAXIMUM_PENDING_BROKERS: usize = 4;
+pub(crate) const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const MAXIMUM_WAITING_WORKERS: usize = 8;
+pub(crate) const QUERY_EXTENSION: &str = "query";
+pub(crate) const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
+pub(crate) const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
+pub(crate) const ROOT_UID: u32 = 0;
 const SECRET_REPLY_CAPACITY: usize = 256;
 const REPLY_HEADER_LENGTH: usize = 2;
-pub const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const NO_TERMINAL: u32 = 0;
 
@@ -386,7 +386,7 @@ impl Daemon {
     }
 
     #[cfg(test)]
-    pub const fn owner(&self) -> u32 {
+    pub(crate) const fn owner(&self) -> u32 {
         self.owner
     }
 
@@ -406,7 +406,7 @@ impl Daemon {
     }
 
     #[cfg(test)]
-    pub fn key_count(&self) -> usize {
+    pub(crate) fn key_count(&self) -> usize {
         self.store().keys().len()
     }
 
@@ -644,7 +644,7 @@ impl Daemon {
         true
     }
 
-    pub fn vendor_extension_permitted(&self, peer: Peer, session: &Session) -> bool {
+    pub(crate) fn vendor_extension_permitted(&self, peer: Peer, session: &Session) -> bool {
         !session.bind_attempted() && (peer.uid == self.owner || peer.uid == ROOT_UID)
     }
 

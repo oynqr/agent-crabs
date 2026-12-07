@@ -11,11 +11,11 @@ use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM, MLDSA87_P384_CERTIFI
 use crate::wire::{self, FormatError, Reader, Writer};
 
 pub const ED25519_ALGORITHM: &str = "ssh-ed25519";
-pub const SK_ED25519_ALGORITHM: &str = "sk-ssh-ed25519@openssh.com";
-pub const ED25519_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
-pub const SK_ED25519_CERTIFICATE_ALGORITHM: &str = "sk-ssh-ed25519-cert-v01@openssh.com";
+pub(crate) const SK_ED25519_ALGORITHM: &str = "sk-ssh-ed25519@openssh.com";
+pub(crate) const ED25519_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
+pub(crate) const SK_ED25519_CERTIFICATE_ALGORITHM: &str = "sk-ssh-ed25519-cert-v01@openssh.com";
 pub const ED25519_PUBLIC_KEY_LENGTH: usize = 32;
-pub const ED25519_SIGNATURE_LENGTH: usize = 64;
+pub(crate) const ED25519_SIGNATURE_LENGTH: usize = 64;
 
 const SHA256_LENGTH: usize = 32;
 const SK_SIGNED_DATA_LENGTH: usize = SHA256_LENGTH + 1 + size_of::<u32>() + SHA256_LENGTH;
@@ -114,7 +114,7 @@ impl PublicKey {
         }
     }
 
-    pub fn certificate_algorithm(&self) -> &'static str {
+    pub(crate) fn certificate_algorithm(&self) -> &'static str {
         match self {
             Self::MlDsa44Ed25519(_) => COMPOSITE_CERTIFICATE_ALGORITHM,
             Self::MlDsa87P384(_) => MLDSA87_P384_CERTIFICATE_ALGORITHM,
@@ -146,7 +146,7 @@ impl PublicKey {
         }
     }
 
-    pub fn from_blob(blob: &[u8]) -> wire::Result<Self> {
+    pub(crate) fn from_blob(blob: &[u8]) -> wire::Result<Self> {
         if Reader::new(blob)
             .str()
             .is_ok_and(|algorithm| hostkey::certificate_base(algorithm).is_some())
@@ -160,7 +160,7 @@ impl PublicKey {
         Ok(key)
     }
 
-    pub fn blob_length(&self) -> usize {
+    pub(crate) fn blob_length(&self) -> usize {
         let name_length = wire::string_length(self.algorithm().len());
         match self {
             Self::MlDsa44Ed25519(_) => {
@@ -179,7 +179,7 @@ impl PublicKey {
         }
     }
 
-    pub fn write_blob(&self, output: &mut Vec<u8>) {
+    pub(crate) fn write_blob(&self, output: &mut Vec<u8>) {
         match self {
             Self::MlDsa44Ed25519(key) => {
                 output.put_str(self.algorithm());

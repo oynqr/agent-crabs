@@ -8,15 +8,15 @@ use std::path::Path;
 
 use listenfd::ListenFd;
 
-pub const AGENT_SOCKET_NAME: &str = "agent";
-pub const PROMPT_SOCKET_NAME: &str = "prompt";
-pub const NAMES_VARIABLE: &str = "LISTEN_FDNAMES";
-pub const PID_VARIABLE: &str = "LISTEN_PID";
+pub(crate) const AGENT_SOCKET_NAME: &str = "agent";
+pub(crate) const PROMPT_SOCKET_NAME: &str = "prompt";
+pub(crate) const NAMES_VARIABLE: &str = "LISTEN_FDNAMES";
+pub(crate) const PID_VARIABLE: &str = "LISTEN_PID";
 const NAME_SEPARATOR: char = ':';
 const PRIVATE_SOCKET_MODE: u32 = 0o600;
 
 #[derive(Debug)]
-pub enum ActivationError {
+pub(crate) enum ActivationError {
     NoSockets,
     NoNames,
     OtherProcess,
@@ -65,12 +65,12 @@ impl From<io::Error> for ActivationError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SocketIndices {
+pub(crate) struct SocketIndices {
     pub agent: usize,
     pub prompt: usize,
 }
 
-pub fn socket_indices(names: &str) -> Result<SocketIndices, ActivationError> {
+pub(crate) fn socket_indices(names: &str) -> Result<SocketIndices, ActivationError> {
     let invalid = || ActivationError::Names(names.to_owned());
     let mut agent = None;
     let mut prompt = None;
@@ -108,7 +108,7 @@ fn take(
     Ok(listener)
 }
 
-pub fn from_environment() -> Result<Listeners, ActivationError> {
+pub(crate) fn from_environment() -> Result<Listeners, ActivationError> {
     let pid = env::var(PID_VARIABLE).map_err(|_| ActivationError::NoSockets)?;
     if pid.parse::<u32>().ok() != Some(std::process::id()) {
         return Err(ActivationError::OtherProcess);

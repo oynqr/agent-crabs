@@ -11,15 +11,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use super::frame::WRITE_TIMEOUT;
+pub(crate) use super::frame::WRITE_TIMEOUT;
 use super::frame::{MAXIMUM_FRAME_LENGTH, read_frame, send_frame_before};
 use super::protocol::{
     Answer, BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt, TicketUse,
 };
 use crate::wire::FormatError;
 
-pub const DESCRIBE_TIMEOUT: Duration = Duration::from_millis(200);
-pub const QUEUE_LENGTH: usize = 64;
+pub(crate) const DESCRIBE_TIMEOUT: Duration = Duration::from_millis(200);
+pub(crate) const QUEUE_LENGTH: usize = 64;
 
 #[derive(Debug)]
 pub enum RegisterError {
@@ -67,7 +67,7 @@ pub fn remaining(deadline: Instant) -> Option<Duration> {
         .filter(|duration| !duration.is_zero())
 }
 
-pub struct DeadlineReader<'a> {
+pub(crate) struct DeadlineReader<'a> {
     pub stream: &'a UnixStream,
     pub deadline: Instant,
 }
@@ -238,7 +238,7 @@ impl PendingPrompt {
         }
     }
 
-    pub fn try_answer(&mut self) -> Option<Answer> {
+    pub(crate) fn try_answer(&mut self) -> Option<Answer> {
         if self.finished {
             return None;
         }
@@ -323,7 +323,7 @@ impl BrokerRegistry {
             .cloned()
     }
 
-    pub fn is_registered(&self) -> bool {
+    pub(crate) fn is_registered(&self) -> bool {
         self.connection().is_some()
     }
 
@@ -397,7 +397,7 @@ impl BrokerRegistry {
         self.open_prompt_for(prompt, None)
     }
 
-    pub fn open_prompt_for(
+    pub(crate) fn open_prompt_for(
         &self,
         mut prompt: Prompt,
         requester: Option<BorrowedFd<'_>>,
@@ -445,13 +445,13 @@ impl BrokerRegistry {
         }
     }
 
-    pub fn device_missing(&self, prompt: Prompt) {
+    pub(crate) fn device_missing(&self, prompt: Prompt) {
         if let Some(connection) = self.connection() {
             let _ = connection.send(&DaemonMessage::DeviceMissing(Box::new(prompt)), None);
         }
     }
 
-    pub fn ticket_used(&self, ticket: TicketUse) {
+    pub(crate) fn ticket_used(&self, ticket: TicketUse) {
         if let Some(connection) = self.connection() {
             let _ = connection.send(&DaemonMessage::TicketUsed(Box::new(ticket)), None);
         }

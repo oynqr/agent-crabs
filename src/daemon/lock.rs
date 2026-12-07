@@ -7,10 +7,10 @@ use sha2::{Digest as _, Sha512};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
-pub const SALT_LENGTH: usize = 16;
-pub const DIGEST_LENGTH: usize = 64;
-pub const FAILURE_DELAY_STEP: Duration = Duration::from_millis(100);
-pub const MAXIMUM_FAILURE_STEPS: u32 = 100;
+pub(crate) const SALT_LENGTH: usize = 16;
+pub(crate) const DIGEST_LENGTH: usize = 64;
+pub(crate) const FAILURE_DELAY_STEP: Duration = Duration::from_millis(100);
+pub(crate) const MAXIMUM_FAILURE_STEPS: u32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockError {
@@ -53,11 +53,11 @@ impl AgentLock {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
-    pub fn is_locked(&self) -> bool {
+    pub(crate) fn is_locked(&self) -> bool {
         self.state().secret.is_some()
     }
 

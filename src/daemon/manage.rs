@@ -26,7 +26,7 @@ use crate::manage::{
 use crate::openssh_key::{self, PrivateKey};
 use crate::storage::{reason, sentence, write_atomically};
 
-pub const EXPORTS_DIRECTORY: &str = "exports";
+pub(crate) const EXPORTS_DIRECTORY: &str = "exports";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const NO_BACKUP_NOTE: &str = "The salt secret has no backup. As root, replace <user> with your user name and run \"agent-crabs salt-secret export --socket /run/agent-crabs/<user>/agent.sock\". Store the output in a secure location.";
 const NOT_COMPOSITE: &str = "The file has no ssh-mldsa44-ed25519 or ssh-mldsa87-p384 private key.";
@@ -328,7 +328,7 @@ impl Management {
         }
     }
 
-    pub fn dependents(&self, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> Vec<String> {
+    pub(crate) fn dependents(&self, id: Option<&[u8; SALT_SECRET_ID_LENGTH]>) -> Vec<String> {
         let mut paths = key_files(&self.state.join(KEYS_DIRECTORY), "");
         paths.extend(key_files(&self.state.join(EXPORTS_DIRECTORY), ""));
         if let Some(credentials) = &self.credentials {
@@ -341,7 +341,7 @@ impl Management {
             .collect()
     }
 
-    pub fn export_salt(&self) -> Result<Zeroizing<String>, String> {
+    pub(crate) fn export_salt(&self) -> Result<Zeroizing<String>, String> {
         let _store = self.store();
         let secret = self
             .salt
@@ -352,7 +352,11 @@ impl Management {
         Ok(salt::to_text(&secret))
     }
 
-    pub fn import_salt(&self, text: &str, keys: &RwLock<KeyStore>) -> Result<String, String> {
+    pub(crate) fn import_salt(
+        &self,
+        text: &str,
+        keys: &RwLock<KeyStore>,
+    ) -> Result<String, String> {
         let mut store = self.store();
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
@@ -381,7 +385,7 @@ impl Management {
         Ok(message)
     }
 
-    pub fn generate_salt(&self, keys: &RwLock<KeyStore>) -> Result<String, String> {
+    pub(crate) fn generate_salt(&self, keys: &RwLock<KeyStore>) -> Result<String, String> {
         let mut store = self.store();
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
@@ -403,7 +407,7 @@ impl Management {
         self.make(caller, NewSecret::MlDsa44Ed25519(seed), request)
     }
 
-    pub fn keygen_mldsa87_p384(
+    pub(crate) fn keygen_mldsa87_p384(
         &self,
         caller: &Caller<'_>,
         request: &KeygenRequest,
@@ -414,7 +418,7 @@ impl Management {
         self.make(caller, NewSecret::MlDsa87P384(secret), request)
     }
 
-    pub fn import(
+    pub(crate) fn import(
         &self,
         caller: &Caller<'_>,
         request: &KeygenRequest,
@@ -501,7 +505,11 @@ impl Management {
         Ok(Made { line, notes })
     }
 
-    pub fn enroll(&self, caller: &Caller<'_>, request: &EnrollRequest) -> Result<Made, String> {
+    pub(crate) fn enroll(
+        &self,
+        caller: &Caller<'_>,
+        request: &EnrollRequest,
+    ) -> Result<Made, String> {
         let (key, original) = find_encrypted(caller.keys, &request.fingerprint)?;
         let secret = self
             .salt
@@ -594,7 +602,11 @@ impl Management {
         Ok((directory, name))
     }
 
-    pub fn unenroll(&self, caller: &Caller<'_>, request: &UnenrollRequest) -> Result<Made, String> {
+    pub(crate) fn unenroll(
+        &self,
+        caller: &Caller<'_>,
+        request: &UnenrollRequest,
+    ) -> Result<Made, String> {
         let (key, original) = find_encrypted(caller.keys, &request.fingerprint)?;
         let index = wrap_index(&original, &request.security_key)?;
         let label = original.wraps()[index].credential.label.to_string();
@@ -644,7 +656,7 @@ impl Management {
         })
     }
 
-    pub fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
+    pub(crate) fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
         let (key, original) = find_encrypted(caller.keys, fingerprint)?;
         let id = self.salt.current().map(|secret| secret.id());
         self.refuse_changed(&mut self.store(), caller.keys, &key, &original, id.as_ref())?;

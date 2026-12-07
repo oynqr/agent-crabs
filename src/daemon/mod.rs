@@ -1,8 +1,8 @@
 pub mod activation;
 pub mod configured;
 pub mod destination;
-pub mod enroll;
-pub mod fido;
+pub(crate) mod enroll;
+pub(crate) mod fido;
 pub mod keys;
 pub mod lock;
 pub mod log;
@@ -13,7 +13,7 @@ pub mod server;
 pub mod session;
 pub mod signer;
 pub mod ticket;
-pub mod workers;
+pub(crate) mod workers;
 
 #[cfg(test)]
 mod signer_tests;
@@ -46,23 +46,23 @@ use server::Daemon;
 use signer::{FidoSigner, SignerConfig};
 use ticket::{ProcTerminals, TicketOptions, Tickets};
 
-pub const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
-pub const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
+pub(crate) const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
+pub(crate) const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
 const PATH_LIST_SEPARATOR: u8 = b':';
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DaemonOptions {
-    pub agent_socket: Option<PathBuf>,
-    pub prompt_socket: Option<PathBuf>,
-    pub state_directory: Option<PathBuf>,
-    pub log_level: Option<Level>,
-    pub touch_timeout: Option<u64>,
-    pub device_wait: Option<u64>,
+    pub(crate) agent_socket: Option<PathBuf>,
+    pub(crate) prompt_socket: Option<PathBuf>,
+    pub(crate) state_directory: Option<PathBuf>,
+    pub(crate) log_level: Option<Level>,
+    pub(crate) touch_timeout: Option<u64>,
+    pub(crate) device_wait: Option<u64>,
     pub tickets: TicketOptions,
 }
 
 impl DaemonOptions {
-    pub fn signer_config(&self) -> SignerConfig {
+    pub(crate) fn signer_config(&self) -> SignerConfig {
         let defaults = SignerConfig::default();
         SignerConfig {
             touch_timeout: self
@@ -97,7 +97,7 @@ fn failed(context: &str) -> impl FnOnce(io::Error) -> DaemonError + '_ {
     move |error| DaemonError(format!("{context}: {}.", crate::storage::reason(&error)))
 }
 
-pub fn first_path(list: &OsStr) -> Option<PathBuf> {
+pub(crate) fn first_path(list: &OsStr) -> Option<PathBuf> {
     list.as_bytes()
         .split(|&byte| byte == PATH_LIST_SEPARATOR)
         .next()

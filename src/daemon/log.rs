@@ -14,7 +14,7 @@ pub enum Level {
 }
 
 impl Level {
-    pub fn from_name(name: &str) -> Option<Self> {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
             "error" => Some(Self::Error),
             "warning" => Some(Self::Warning),
@@ -32,7 +32,7 @@ impl Level {
 
 static MAXIMUM_LEVEL: AtomicU8 = AtomicU8::new(Level::Info.priority());
 
-pub fn set_level(level: Level) {
+pub(crate) fn set_level(level: Level) {
     MAXIMUM_LEVEL.store(level.priority(), Ordering::Relaxed);
 }
 
@@ -52,7 +52,7 @@ impl fmt::Write for Sanitizer<'_> {
     }
 }
 
-pub fn journal_line(level: Level, arguments: fmt::Arguments<'_>) -> String {
+pub(crate) fn journal_line(level: Level, arguments: fmt::Arguments<'_>) -> String {
     let mut line = format!("<{}>", level.priority());
     let _ = Sanitizer(&mut line).write_fmt(arguments);
     line.push('\n');
@@ -71,7 +71,7 @@ pub fn error(arguments: fmt::Arguments<'_>) {
     write(Level::Error, arguments);
 }
 
-pub fn warning(arguments: fmt::Arguments<'_>) {
+pub(crate) fn warning(arguments: fmt::Arguments<'_>) {
     write(Level::Warning, arguments);
 }
 

@@ -15,7 +15,7 @@ use crate::ctap::hidraw::{self, DeviceEntry, HidrawTransport};
 use crate::ctap::select::Hotplug;
 use crate::ctap::{Device, Info, Transport, get_info};
 
-pub type AnyTransport = Box<dyn Transport + Send>;
+pub(crate) type AnyTransport = Box<dyn Transport + Send>;
 
 const OPEN_SHARE_DIVISOR: u32 = 2;
 const IDLE_LIFETIME: Duration = Duration::from_secs(20);
@@ -221,13 +221,13 @@ impl Drop for BusyClaim<'_> {
     }
 }
 
-pub struct Candidate {
+pub(crate) struct Candidate {
     pub label: String,
     pub device: Device<AnyTransport>,
     pub info: Info,
 }
 
-pub trait DeviceSource: Send + Sync {
+pub(crate) trait DeviceSource: Send + Sync {
     fn open(&self, deadline: Instant) -> Vec<Candidate>;
 
     fn close_idle(&self) {}
@@ -238,9 +238,9 @@ pub trait DeviceSource: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HidrawSource;
+pub(crate) struct HidrawSource;
 
-pub fn open_candidate(
+pub(crate) fn open_candidate(
     label: String,
     transport: AnyTransport,
     deadline: Instant,
@@ -254,11 +254,11 @@ pub fn open_candidate(
     })
 }
 
-pub fn open_deadline(now: Instant, deadline: Instant) -> Instant {
+pub(crate) fn open_deadline(now: Instant, deadline: Instant) -> Instant {
     now + deadline.saturating_duration_since(now) / OPEN_SHARE_DIVISOR
 }
 
-pub fn open_in_parallel<Item, Opened>(
+pub(crate) fn open_in_parallel<Item, Opened>(
     items: Vec<Item>,
     deadline: Instant,
     open: impl Fn(Item) -> Option<Opened> + Send + Sync + 'static,
@@ -396,7 +396,7 @@ impl DeviceSource for HidrawSource {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-pub struct FidoManager {
+pub(crate) struct FidoManager {
     jobs: Sender<(Instant, Job)>,
 }
 

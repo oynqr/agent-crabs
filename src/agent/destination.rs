@@ -1,9 +1,9 @@
 use crate::hostkey::{self, HostKey, certificate_base};
 use crate::wire::{FormatError, Reader, Result};
 
-pub const RESTRICT_DESTINATION_EXTENSION: &str = "restrict-destination-v00@openssh.com";
-pub const MAXIMUM_DESTINATIONS: usize = 1024;
-pub const MAXIMUM_USER_PATTERN_LENGTH: usize = 256;
+pub(crate) const RESTRICT_DESTINATION_EXTENSION: &str = "restrict-destination-v00@openssh.com";
+pub(crate) const MAXIMUM_DESTINATIONS: usize = 1024;
+pub(crate) const MAXIMUM_USER_PATTERN_LENGTH: usize = 256;
 
 const NO_DESTINATIONS: FormatError = FormatError("the destination constraint is empty");
 const TOO_MANY_DESTINATIONS: FormatError =
@@ -29,7 +29,7 @@ pub struct HopKey {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hop {
     pub user: Option<Box<str>>,
-    pub hostname: Option<Box<str>>,
+    pub(crate) hostname: Option<Box<str>>,
     pub keys: Box<[HopKey]>,
 }
 
@@ -118,6 +118,6 @@ pub fn parse(data: &[u8]) -> Result<Box<[Destination]>> {
 }
 
 #[cfg(test)]
-pub mod testing;
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

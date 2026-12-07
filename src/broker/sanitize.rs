@@ -1,5 +1,5 @@
-pub const REPLACEMENT: char = '\u{fffd}';
-pub const MAXIMUM_SHOWN_LENGTH: usize = 256;
+pub(crate) const REPLACEMENT: char = '\u{fffd}';
+pub(crate) const MAXIMUM_SHOWN_LENGTH: usize = 256;
 const ELLIPSIS: &str = "...";
 
 const FORMAT_RANGES: [(char, char); 22] = [
@@ -27,7 +27,7 @@ const FORMAT_RANGES: [(char, char); 22] = [
     ('\u{f0000}', '\u{10ffff}'),
 ];
 
-pub fn is_unsafe(character: char) -> bool {
+pub(crate) fn is_unsafe(character: char) -> bool {
     character.is_control()
         || FORMAT_RANGES
             .iter()
@@ -38,7 +38,7 @@ pub fn clean(text: &str) -> String {
     clean_to(text, MAXIMUM_SHOWN_LENGTH)
 }
 
-pub fn clean_to(text: &str, maximum_characters: usize) -> String {
+pub(crate) fn clean_to(text: &str, maximum_characters: usize) -> String {
     let mut cleaned = String::with_capacity(text.len().min(maximum_characters * 4));
     for (count, character) in text.chars().enumerate() {
         if count == maximum_characters {

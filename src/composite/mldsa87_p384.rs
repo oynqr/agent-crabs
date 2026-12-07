@@ -9,21 +9,21 @@ use super::{CompositeError, PREFIX, SHA512_LENGTH, representative};
 use crate::wire::{self, FormatError, Reader, Writer as _};
 
 pub const ALGORITHM: &str = "ssh-mldsa87-p384";
-pub const LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";
+pub(crate) const LABEL: &[u8] = b"COMPSIG-MLDSA87-ECDSA-P384-SHA512";
 
-pub const MLDSA87_SEED_LENGTH: usize = 32;
-pub const P384_SCALAR_LENGTH: usize = 48;
+pub(crate) const MLDSA87_SEED_LENGTH: usize = 32;
+pub(crate) const P384_SCALAR_LENGTH: usize = 48;
 pub const SECRET_LENGTH: usize = MLDSA87_SEED_LENGTH + P384_SCALAR_LENGTH;
 
 pub const MLDSA87_PUBLIC_KEY_LENGTH: usize = 2592;
 const POINT_TAG_LENGTH: usize = 1;
-pub const P384_POINT_LENGTH: usize = POINT_TAG_LENGTH + 2 * P384_SCALAR_LENGTH;
-pub const PUBLIC_KEY_LENGTH: usize =
+pub(crate) const P384_POINT_LENGTH: usize = POINT_TAG_LENGTH + 2 * P384_SCALAR_LENGTH;
+pub(crate) const PUBLIC_KEY_LENGTH: usize =
     MLDSA87_PUBLIC_KEY_LENGTH + wire::string_length(P384_POINT_LENGTH);
 
 pub const MLDSA87_SIGNATURE_LENGTH: usize = 4627;
 const SIGN_BYTE_LENGTH: usize = 1;
-pub const MAXIMUM_SIGNATURE_LENGTH: usize =
+pub(crate) const MAXIMUM_SIGNATURE_LENGTH: usize =
     MLDSA87_SIGNATURE_LENGTH + 2 * wire::string_length(SIGN_BYTE_LENGTH + P384_SCALAR_LENGTH);
 
 const UNCOMPRESSED_POINT: u8 = 4;
@@ -158,7 +158,7 @@ impl Mldsa87P384Secret {
         Ok(secret)
     }
 
-    pub fn from_openssh(private: &[u8]) -> Result<Self, CompositeError> {
+    pub(crate) fn from_openssh(private: &[u8]) -> Result<Self, CompositeError> {
         let mut reader = Reader::new(private);
         let seed = reader
             .array::<MLDSA87_SEED_LENGTH>()

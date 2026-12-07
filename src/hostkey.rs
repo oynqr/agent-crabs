@@ -15,27 +15,32 @@ use crate::key::{
 use crate::pattern;
 use crate::wire::{self, FormatError, Reader, Result, fixed_number, unsigned_number};
 
-pub const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
-pub const ECDSA_P384_ALGORITHM: &str = "ecdsa-sha2-nistp384";
-pub const ECDSA_P521_ALGORITHM: &str = "ecdsa-sha2-nistp521";
-pub const RSA_ALGORITHM: &str = "ssh-rsa";
-pub const RSA_SHA256_ALGORITHM: &str = "rsa-sha2-256";
+pub(crate) const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
+pub(crate) const ECDSA_P384_ALGORITHM: &str = "ecdsa-sha2-nistp384";
+pub(crate) const ECDSA_P521_ALGORITHM: &str = "ecdsa-sha2-nistp521";
+pub(crate) const RSA_ALGORITHM: &str = "ssh-rsa";
+pub(crate) const RSA_SHA256_ALGORITHM: &str = "rsa-sha2-256";
 pub const RSA_SHA512_ALGORITHM: &str = "rsa-sha2-512";
-pub const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
-pub const ED25519_HOST_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
-pub const ECDSA_P256_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp256-cert-v01@openssh.com";
-pub const ECDSA_P384_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp384-cert-v01@openssh.com";
-pub const ECDSA_P521_CERTIFICATE_ALGORITHM: &str = "ecdsa-sha2-nistp521-cert-v01@openssh.com";
-pub const RSA_CERTIFICATE_ALGORITHM: &str = "ssh-rsa-cert-v01@openssh.com";
-pub const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
-pub const MLDSA87_P384_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa87-p384-cert";
-pub const MINIMUM_RSA_BITS: usize = 1024;
-pub const MAXIMUM_RSA_BITS: usize = 16384;
-pub const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
-pub const SK_ECDSA_P256_CERTIFICATE_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com";
-pub const USER_CERTIFICATE: u32 = 1;
-pub const HOST_CERTIFICATE: u32 = 2;
-pub const MAXIMUM_PRINCIPALS: usize = 256;
+#[cfg(test)]
+pub(crate) const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
+pub(crate) const ED25519_HOST_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
+pub(crate) const ECDSA_P256_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com";
+pub(crate) const ECDSA_P384_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com";
+pub(crate) const ECDSA_P521_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com";
+pub(crate) const RSA_CERTIFICATE_ALGORITHM: &str = "ssh-rsa-cert-v01@openssh.com";
+pub(crate) const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
+pub(crate) const MLDSA87_P384_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa87-p384-cert";
+pub(crate) const MINIMUM_RSA_BITS: usize = 1024;
+pub(crate) const MAXIMUM_RSA_BITS: usize = 16384;
+pub(crate) const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
+pub(crate) const SK_ECDSA_P256_CERTIFICATE_ALGORITHM: &str =
+    "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com";
+pub(crate) const USER_CERTIFICATE: u32 = 1;
+pub(crate) const HOST_CERTIFICATE: u32 = 2;
+pub(crate) const MAXIMUM_PRINCIPALS: usize = 256;
 
 const P256_FIELD_LENGTH: usize = 32;
 const P384_FIELD_LENGTH: usize = 48;
@@ -228,7 +233,7 @@ fn read_plain(algorithm: &str, reader: &mut Reader<'_>, role: Role) -> Result<Pl
     }
 }
 
-pub fn certificate_base(algorithm: &str) -> Option<&str> {
+pub(crate) fn certificate_base(algorithm: &str) -> Option<&str> {
     match algorithm {
         COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
         MLDSA87_P384_CERTIFICATE_ALGORITHM => Some(mldsa87_p384::ALGORITHM),
@@ -337,7 +342,7 @@ fn check_options(options: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn check_authority(blob: &[u8]) -> Result<()> {
+pub(crate) fn check_authority(blob: &[u8]) -> Result<()> {
     parse_authority(blob).map(drop)
 }
 

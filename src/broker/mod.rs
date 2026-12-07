@@ -1,6 +1,6 @@
 pub mod dbus;
 pub mod describe;
-pub mod kwin;
+pub(crate) mod kwin;
 pub mod notices;
 pub mod present;
 pub mod sanitize;
@@ -33,12 +33,12 @@ use crate::prompt::protocol::{
 use notices::{Coalescer, Notice};
 use present::{Notifier, Presenter, Window};
 
-pub const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
+pub(crate) const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
 pub const SOCKET_NAME: &str = "prompt.sock";
-pub const AGENT_SOCKET_FILE_NAME: &str = "agent.sock";
-pub const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
-pub const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
-pub const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+pub(crate) const AGENT_SOCKET_FILE_NAME: &str = "agent.sock";
+pub(crate) const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
+pub(crate) const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
+pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(30);
 const RETRY_FACTOR: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub struct BrokerOptions {
     pub socket: Option<PathBuf>,
 }
 
-pub fn default_socket() -> io::Result<PathBuf> {
+pub(crate) fn default_socket() -> io::Result<PathBuf> {
     let user = std::env::var("USER").map_err(|_| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -61,7 +61,7 @@ pub fn default_socket() -> io::Result<PathBuf> {
     })
 }
 
-pub fn user_socket(user: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn user_socket(user: &str, name: &str) -> Option<PathBuf> {
     if user.is_empty() || user.contains('/') || user == "." || user == ".." {
         return None;
     }
@@ -75,7 +75,7 @@ struct Ids {
 }
 
 #[derive(Default)]
-pub struct PromptState {
+pub(crate) struct PromptState {
     ids: Mutex<Ids>,
     disconnected: AtomicBool,
 }
@@ -96,11 +96,11 @@ impl PromptState {
         }
     }
 
-    pub fn is_closed(&self, id: u32) -> bool {
+    pub(crate) fn is_closed(&self, id: u32) -> bool {
         self.disconnected.load(Ordering::Acquire) || self.ids().closed.contains(&id)
     }
 
-    pub fn waiting(&self) -> usize {
+    pub(crate) fn waiting(&self) -> usize {
         self.ids().waiting.len()
     }
 
@@ -124,7 +124,7 @@ impl Writer {
     }
 }
 
-pub struct QueuedPrompt {
+pub(crate) struct QueuedPrompt {
     pub prompt: Box<Prompt>,
     pub pidfd: Option<OwnedFd>,
 }
@@ -163,7 +163,7 @@ fn announce_all(notices: &Receiver<Notice>, presenter: &Presenter) {
     }
 }
 
-pub fn harden() -> io::Result<()> {
+pub(crate) fn harden() -> io::Result<()> {
     set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(io::Error::from)
 }
 
@@ -270,12 +270,12 @@ fn read_messages(
 }
 
 #[derive(Default)]
-pub struct Reports {
+pub(crate) struct Reports {
     last: Option<String>,
 }
 
 impl Reports {
-    pub fn is_new(&mut self, report: &str, after_stable_connection: bool) -> bool {
+    pub(crate) fn is_new(&mut self, report: &str, after_stable_connection: bool) -> bool {
         if after_stable_connection {
             self.last = None;
         }
@@ -287,7 +287,7 @@ impl Reports {
     }
 }
 
-pub fn serve_forever(
+pub(crate) fn serve_forever(
     connect: &mut dyn FnMut() -> io::Result<UnixStream>,
     window: &Arc<dyn Window>,
     notifier: &Arc<dyn Notifier>,

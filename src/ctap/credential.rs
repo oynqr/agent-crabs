@@ -10,59 +10,62 @@ use super::info::{
 };
 use super::pin::{self, KeyAgreement, PinProtocol, PinToken};
 
-pub const COMMAND_MAKE_CREDENTIAL: u8 = 0x01;
-pub const COMMAND_GET_ASSERTION: u8 = 0x02;
-pub const RP_ID_HASH_LENGTH: usize = 32;
+pub(crate) const COMMAND_MAKE_CREDENTIAL: u8 = 0x01;
+pub(crate) const COMMAND_GET_ASSERTION: u8 = 0x02;
+pub(crate) const RP_ID_HASH_LENGTH: usize = 32;
 pub const CLIENT_DATA_HASH_LENGTH: usize = 32;
 pub const HMAC_SECRET_LENGTH: usize = 32;
-pub const USER_ID_LENGTH: usize = 32;
+pub(crate) const USER_ID_LENGTH: usize = 32;
 
-pub const FLAG_USER_PRESENT: u8 = 0x01;
-pub const FLAG_USER_VERIFIED: u8 = 0x04;
-pub const FLAG_ATTESTED_CREDENTIAL: u8 = 0x40;
-pub const FLAG_EXTENSIONS: u8 = 0x80;
+pub(crate) const FLAG_USER_PRESENT: u8 = 0x01;
+pub(crate) const FLAG_USER_VERIFIED: u8 = 0x04;
+pub(crate) const FLAG_ATTESTED_CREDENTIAL: u8 = 0x40;
+pub(crate) const FLAG_EXTENSIONS: u8 = 0x80;
 
-pub const CRED_PROTECT_UV_OPTIONAL: u64 = 1;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const CRED_PROTECT_UV_OPTIONAL: u64 = 1;
 pub const CRED_PROTECT_UV_OPTIONAL_WITH_LIST: u64 = 2;
-pub const CRED_PROTECT_UV_REQUIRED: u64 = 3;
+pub(crate) const CRED_PROTECT_UV_REQUIRED: u64 = 3;
 
-pub const ALGORITHM_EDDSA: i64 = -8;
-pub const ALGORITHM_ES256: i64 = -7;
-pub const CREDENTIAL_TYPE: &str = "public-key";
+pub(crate) const ALGORITHM_EDDSA: i64 = -8;
+pub(crate) const ALGORITHM_ES256: i64 = -7;
+pub(crate) const CREDENTIAL_TYPE: &str = "public-key";
 const SIGN_COUNT_LENGTH: usize = 4;
 const CREDENTIAL_ID_LENGTH_LENGTH: usize = 2;
 
-pub const MAKE_CREDENTIAL_CLIENT_DATA_HASH: u64 = 0x01;
-pub const MAKE_CREDENTIAL_RP: u64 = 0x02;
-pub const MAKE_CREDENTIAL_USER: u64 = 0x03;
-pub const MAKE_CREDENTIAL_PARAMETERS: u64 = 0x04;
-pub const MAKE_CREDENTIAL_EXCLUDE_LIST: u64 = 0x05;
-pub const MAKE_CREDENTIAL_EXTENSIONS: u64 = 0x06;
-pub const MAKE_CREDENTIAL_OPTIONS: u64 = 0x07;
-pub const MAKE_CREDENTIAL_AUTH_PARAM: u64 = 0x08;
-pub const MAKE_CREDENTIAL_PROTOCOL: u64 = 0x09;
-pub const MAKE_CREDENTIAL_RESPONSE_FORMAT: u64 = 0x01;
-pub const MAKE_CREDENTIAL_RESPONSE_AUTH_DATA: u64 = 0x02;
-pub const MAKE_CREDENTIAL_RESPONSE_ATTESTATION: u64 = 0x03;
+pub(crate) const MAKE_CREDENTIAL_CLIENT_DATA_HASH: u64 = 0x01;
+pub(crate) const MAKE_CREDENTIAL_RP: u64 = 0x02;
+pub(crate) const MAKE_CREDENTIAL_USER: u64 = 0x03;
+pub(crate) const MAKE_CREDENTIAL_PARAMETERS: u64 = 0x04;
+pub(crate) const MAKE_CREDENTIAL_EXCLUDE_LIST: u64 = 0x05;
+pub(crate) const MAKE_CREDENTIAL_EXTENSIONS: u64 = 0x06;
+pub(crate) const MAKE_CREDENTIAL_OPTIONS: u64 = 0x07;
+pub(crate) const MAKE_CREDENTIAL_AUTH_PARAM: u64 = 0x08;
+pub(crate) const MAKE_CREDENTIAL_PROTOCOL: u64 = 0x09;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const MAKE_CREDENTIAL_RESPONSE_FORMAT: u64 = 0x01;
+pub(crate) const MAKE_CREDENTIAL_RESPONSE_AUTH_DATA: u64 = 0x02;
+#[cfg(any(test, feature = "soft-authenticator"))]
+pub(crate) const MAKE_CREDENTIAL_RESPONSE_ATTESTATION: u64 = 0x03;
 
-pub const GET_ASSERTION_RP_ID: u64 = 0x01;
-pub const GET_ASSERTION_CLIENT_DATA_HASH: u64 = 0x02;
-pub const GET_ASSERTION_ALLOW_LIST: u64 = 0x03;
-pub const GET_ASSERTION_EXTENSIONS: u64 = 0x04;
-pub const GET_ASSERTION_OPTIONS: u64 = 0x05;
-pub const GET_ASSERTION_AUTH_PARAM: u64 = 0x06;
-pub const GET_ASSERTION_PROTOCOL: u64 = 0x07;
-pub const GET_ASSERTION_RESPONSE_CREDENTIAL: u64 = 0x01;
-pub const GET_ASSERTION_RESPONSE_AUTH_DATA: u64 = 0x02;
-pub const GET_ASSERTION_RESPONSE_SIGNATURE: u64 = 0x03;
+pub(crate) const GET_ASSERTION_RP_ID: u64 = 0x01;
+pub(crate) const GET_ASSERTION_CLIENT_DATA_HASH: u64 = 0x02;
+pub(crate) const GET_ASSERTION_ALLOW_LIST: u64 = 0x03;
+pub(crate) const GET_ASSERTION_EXTENSIONS: u64 = 0x04;
+pub(crate) const GET_ASSERTION_OPTIONS: u64 = 0x05;
+pub(crate) const GET_ASSERTION_AUTH_PARAM: u64 = 0x06;
+pub(crate) const GET_ASSERTION_PROTOCOL: u64 = 0x07;
+pub(crate) const GET_ASSERTION_RESPONSE_CREDENTIAL: u64 = 0x01;
+pub(crate) const GET_ASSERTION_RESPONSE_AUTH_DATA: u64 = 0x02;
+pub(crate) const GET_ASSERTION_RESPONSE_SIGNATURE: u64 = 0x03;
 
-pub const HMAC_SECRET_KEY_AGREEMENT: u64 = 0x01;
-pub const HMAC_SECRET_SALT_ENCRYPTED: u64 = 0x02;
-pub const HMAC_SECRET_SALT_AUTH: u64 = 0x03;
-pub const HMAC_SECRET_PROTOCOL: u64 = 0x04;
+pub(crate) const HMAC_SECRET_KEY_AGREEMENT: u64 = 0x01;
+pub(crate) const HMAC_SECRET_SALT_ENCRYPTED: u64 = 0x02;
+pub(crate) const HMAC_SECRET_SALT_AUTH: u64 = 0x03;
+pub(crate) const HMAC_SECRET_PROTOCOL: u64 = 0x04;
 
-pub const OPTION_UP: &str = "up";
-pub const OPTION_UV: &str = "uv";
+pub(crate) const OPTION_UP: &str = "up";
+pub(crate) const OPTION_UV: &str = "uv";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Verification<'a> {
@@ -72,7 +75,7 @@ pub enum Verification<'a> {
 }
 
 impl Verification<'_> {
-    pub const fn verifies_user(self) -> bool {
+    pub(crate) const fn verifies_user(self) -> bool {
         !matches!(self, Self::Presence)
     }
 
@@ -97,18 +100,18 @@ impl Verification<'_> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttestedCredential {
+pub(crate) struct AttestedCredential {
     pub aaguid: [u8; AAGUID_LENGTH],
     pub credential_id: Vec<u8>,
     pub public_key: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticatorData {
+pub(crate) struct AuthenticatorData {
     pub flags: u8,
-    pub sign_count: u32,
-    pub attested_credential: Option<AttestedCredential>,
-    pub extensions: Option<Value>,
+    pub(crate) sign_count: u32,
+    pub(crate) attested_credential: Option<AttestedCredential>,
+    pub(crate) extensions: Option<Value>,
 }
 
 impl AuthenticatorData {
@@ -125,7 +128,7 @@ impl AuthenticatorData {
     }
 }
 
-pub fn rp_id_hash(rp_id: &str) -> [u8; RP_ID_HASH_LENGTH] {
+pub(crate) fn rp_id_hash(rp_id: &str) -> [u8; RP_ID_HASH_LENGTH] {
     Sha256::digest(rp_id.as_bytes()).into()
 }
 
@@ -142,7 +145,7 @@ fn take_cbor(bytes: &mut &[u8]) -> Result<Value, CtapError> {
     Ok(value)
 }
 
-pub fn parse_authenticator_data(
+pub(crate) fn parse_authenticator_data(
     mut bytes: &[u8],
     rp_id: &str,
 ) -> Result<AuthenticatorData, CtapError> {
@@ -462,7 +465,7 @@ pub struct GetAssertion<'a> {
 #[derive(Debug)]
 pub struct Assertion {
     pub flags: u8,
-    pub sign_count: u32,
+    pub(crate) sign_count: u32,
     pub authenticator_data: Vec<u8>,
     pub signature: Vec<u8>,
     pub hmac_secret_output: Option<Zeroizing<[u8; HMAC_SECRET_LENGTH]>>,

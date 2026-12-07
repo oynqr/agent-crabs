@@ -13,7 +13,8 @@ pub mod soft;
 
 use std::time::Instant;
 
-pub use device::{CtapError, Device, Keepalive, NoObserver, Observer, Transport};
+pub use device::{CtapError, Device, NoObserver};
+pub(crate) use device::{Observer, Transport};
 pub use info::Info;
 
 pub fn get_info<T: Transport>(

@@ -21,10 +21,10 @@ use crate::manage::{
 use crate::storage::reason;
 use crate::wire::{Reader, Writer as _};
 
-pub const AGENT_SOCKET_VARIABLE: &str = "SSH_AUTH_SOCK";
-pub const FORGET_EXTENSION: &str = "forget@agent-crabs";
-pub const FORGET_TERMINAL: u8 = 0;
-pub const FORGET_ALL: u8 = 1;
+pub(crate) const AGENT_SOCKET_VARIABLE: &str = "SSH_AUTH_SOCK";
+pub(crate) const FORGET_EXTENSION: &str = "forget@agent-crabs";
+pub(crate) const FORGET_TERMINAL: u8 = 0;
+pub(crate) const FORGET_ALL: u8 = 1;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KEYGEN_REPLY_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAXIMUM_PRIVATE_KEY_LENGTH: usize = 64 * 1024;
@@ -59,8 +59,8 @@ pub struct KeygenOptions {
     pub comment: Option<String>,
     pub output: Option<PathBuf>,
     pub allowed_signers: Option<PathBuf>,
-    pub minimum_devices: u32,
-    pub user_verification: bool,
+    pub(crate) minimum_devices: u32,
+    pub(crate) user_verification: bool,
 }
 
 impl Default for KeygenOptions {
@@ -80,14 +80,14 @@ impl Default for KeygenOptions {
 pub struct EnrollOptions {
     pub socket: Option<PathBuf>,
     pub key: String,
-    pub user_verification: bool,
+    pub(crate) user_verification: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyCommandOptions {
     pub socket: Option<PathBuf>,
     pub key: String,
-    pub security_key: String,
+    pub(crate) security_key: String,
     pub output: Option<PathBuf>,
 }
 
@@ -97,14 +97,14 @@ pub struct ForgetOptions {
     pub all: bool,
 }
 
-pub fn forget_message(all: bool) -> Vec<u8> {
+pub(crate) fn forget_message(all: bool) -> Vec<u8> {
     let mut message = vec![EXTENSION];
     message.put_str(FORGET_EXTENSION);
     message.put_u8(if all { FORGET_ALL } else { FORGET_TERMINAL });
     message
 }
 
-pub fn forget_request(all: bool) -> Vec<u8> {
+pub(crate) fn forget_request(all: bool) -> Vec<u8> {
     let message = forget_message(all);
     let mut frame = Vec::with_capacity(LENGTH_PREFIX_LENGTH + message.len());
     frame.put_u32(u32::try_from(message.len()).expect("the forget request is short"));
@@ -153,7 +153,7 @@ fn connect_waiting(socket: Option<&Path>, timeout: Duration) -> io::Result<UnixS
     Ok(stream)
 }
 
-pub fn management_request(name: &str, contents: &[u8]) -> Zeroizing<Vec<u8>> {
+pub(crate) fn management_request(name: &str, contents: &[u8]) -> Zeroizing<Vec<u8>> {
     let mut frame = Zeroizing::new(Vec::with_capacity(
         LENGTH_PREFIX_LENGTH + 1 + LENGTH_PREFIX_LENGTH + name.len() + contents.len(),
     ));
@@ -202,7 +202,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-pub fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for character in text.chars() {
         if is_hidden(character) {
@@ -214,7 +214,7 @@ pub fn printable(text: &str) -> String {
     shown
 }
 
-pub fn format_list(list: &KeyList) -> String {
+pub(crate) fn format_list(list: &KeyList) -> String {
     let mut text = String::new();
     for key in &list.keys {
         let _ = writeln!(text, "{}", printable(&key.line));
@@ -248,7 +248,7 @@ pub fn format_list(list: &KeyList) -> String {
     text
 }
 
-pub fn format_status(status: &Status) -> String {
+pub(crate) fn format_status(status: &Status) -> String {
     let mut text = String::new();
     let state = if status.locked { "locked" } else { "unlocked" };
     let _ = writeln!(text, "agent: {state}");
@@ -285,7 +285,7 @@ pub fn status(options: &ClientOptions, output: &mut impl Write) -> io::Result<()
     output.write_all(format_status(&status).as_bytes())
 }
 
-pub fn read_salt_text(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn read_salt_text(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut buffer = Zeroizing::new([0; MAXIMUM_SALT_TEXT_LENGTH]);
     let mut filled = 0;
     loop {
@@ -329,7 +329,7 @@ pub fn salt_secret(
     output.write_all(b"\n")
 }
 
-pub fn default_comment() -> String {
+pub(crate) fn default_comment() -> String {
     let user = env::var(USER_VARIABLE)
         .ok()
         .filter(|user| !user.is_empty())
@@ -354,7 +354,7 @@ fn is_principal(text: &str) -> bool {
         })
 }
 
-pub fn allowed_signers_line(principal: &str, public_key_line: &str) -> Option<String> {
+pub(crate) fn allowed_signers_line(principal: &str, public_key_line: &str) -> Option<String> {
     let mut fields = public_key_line.split(' ');
     let algorithm = fields.next().filter(|field| !field.is_empty())?;
     let key = fields.next().filter(|field| !field.is_empty())?;
@@ -451,7 +451,7 @@ pub fn keygen(
     keygen_with(KEYGEN_EXTENSION, options, output, notes)
 }
 
-pub fn keygen_mldsa87_p384(
+pub(crate) fn keygen_mldsa87_p384(
     options: &KeygenOptions,
     output: &mut impl Write,
     notes: &mut impl Write,
@@ -477,7 +477,7 @@ fn keygen_with(
     write_made(options, &comment, &payload, output, notes)
 }
 
-pub fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut buffer = Zeroizing::new(vec![0; MAXIMUM_PRIVATE_KEY_LENGTH + 1]);
     let mut filled = 0;
     loop {
@@ -498,7 +498,7 @@ pub fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u
     Ok(buffer)
 }
 
-pub fn import(
+pub(crate) fn import(
     options: &KeygenOptions,
     source: &Path,
     output: &mut impl Write,
@@ -540,7 +540,7 @@ pub fn import(
     )
 }
 
-pub fn enroll(options: &EnrollOptions, output: &mut impl Write) -> io::Result<()> {
+pub(crate) fn enroll(options: &EnrollOptions, output: &mut impl Write) -> io::Result<()> {
     let request = manage::encode_enroll(&EnrollRequest {
         fingerprint: options.key.clone(),
         user_verification: options.user_verification,
@@ -568,7 +568,7 @@ fn show_notes(payload: &[u8], output: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub(crate) fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
     let request = manage::encode_unenroll(&UnenrollRequest {
         fingerprint: options.key.clone(),
         security_key: options.security_key.clone(),
@@ -582,7 +582,7 @@ pub fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> io::Res
     show_notes(&payload, output)
 }
 
-pub fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub(crate) fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
     let payload = call_waiting(
         options.socket.as_deref(),
         DELETE_EXTENSION,
@@ -687,7 +687,7 @@ fn write_or_remove(path: &Path, file: &mut impl Write, text: &[u8]) -> io::Resul
     })
 }
 
-pub fn forget(options: &ForgetOptions) -> io::Result<()> {
+pub(crate) fn forget(options: &ForgetOptions) -> io::Result<()> {
     let mut stream = connect(options.socket.as_deref())?;
     stream.write_all(&forget_request(options.all))?;
     let reply = read_message(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;

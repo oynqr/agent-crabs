@@ -21,10 +21,10 @@ use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
 use crate::keyfile::MAXIMUM_WRAPS;
 
-pub const NAME: &str = env!("CARGO_PKG_NAME");
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HELP_WIDTH: usize = 79;
-pub const MAXIMUM_WAIT_SECONDS: u64 = 3600;
+pub(crate) const NAME: &str = env!("CARGO_PKG_NAME");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const HELP_WIDTH: usize = 79;
+pub(crate) const MAXIMUM_WAIT_SECONDS: u64 = 3600;
 
 const ABOUT: &str = "agent-crabs is an SSH agent that stores post-quantum SSH keys in encrypted \
                      form. To use a key, you touch a FIDO2 security key.";

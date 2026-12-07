@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use crate::prompt::protocol::{KeyDescription, Prompt, Purpose, TicketUse};
 use crate::requester::Requester;
 
-pub const UPDATE_INTERVAL: Duration = Duration::from_secs(10);
-pub const QUIET_PERIOD: Duration = Duration::from_secs(60);
-pub const MAXIMUM_GROUP_AGE: Duration = Duration::from_secs(300);
+pub(crate) const UPDATE_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const QUIET_PERIOD: Duration = Duration::from_secs(60);
+pub(crate) const MAXIMUM_GROUP_AGE: Duration = Duration::from_secs(300);
 pub const MAXIMUM_GROUPS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +153,7 @@ impl Coalescer {
         self.groups.push(group);
     }
 
-    pub fn tick(&mut self, now: Instant, shown: &mut impl Show) {
+    pub(crate) fn tick(&mut self, now: Instant, shown: &mut impl Show) {
         for group in &mut self.groups {
             if group.has_update() && now >= group.update_due() {
                 group.show(now, shown);
@@ -163,7 +163,7 @@ impl Coalescer {
             .retain(|group| group.has_update() || now < group.quiet_since());
     }
 
-    pub fn next_deadline(&self) -> Option<Instant> {
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.groups
             .iter()
             .map(|group| {

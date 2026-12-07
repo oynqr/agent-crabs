@@ -56,7 +56,7 @@ impl Default for Identities {
 }
 
 #[derive(Debug)]
-pub struct IdentitiesBuilder {
+pub(crate) struct IdentitiesBuilder {
     identities: Identities,
     answer: Vec<u8>,
 }
@@ -92,7 +92,7 @@ impl Identities {
         }
     }
 
-    pub fn from_keys<'a>(
+    pub(crate) fn from_keys<'a>(
         keys: impl IntoIterator<Item = (PublicKey, &'a str)>,
     ) -> Result<Self, IdentityError> {
         let mut builder = IdentitiesBuilder::default();
@@ -142,7 +142,7 @@ impl Identities {
         Ok(())
     }
 
-    pub fn shared_answer(&self) -> Arc<[u8]> {
+    pub(crate) fn shared_answer(&self) -> Arc<[u8]> {
         Arc::clone(&self.answer)
     }
 

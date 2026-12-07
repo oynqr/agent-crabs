@@ -6,18 +6,18 @@ use crate::wire::{self, FormatError, Reader, Writer as _};
 
 pub const LIST_EXTENSION: &str = "list@agent-crabs";
 pub const STATUS_EXTENSION: &str = "status@agent-crabs";
-pub const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
-pub const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
-pub const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
-pub const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
-pub const KEYGEN_MLDSA87_P384_EXTENSION: &str = "keygen-mldsa87-p384@agent-crabs";
-pub const IMPORT_EXTENSION: &str = "import@agent-crabs";
-pub const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
-pub const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";
-pub const DELETE_EXTENSION: &str = "delete@agent-crabs";
+pub(crate) const SALT_EXPORT_EXTENSION: &str = "salt-secret-export@agent-crabs";
+pub(crate) const SALT_IMPORT_EXTENSION: &str = "salt-secret-import@agent-crabs";
+pub(crate) const SALT_GENERATE_EXTENSION: &str = "salt-secret-generate@agent-crabs";
+pub(crate) const KEYGEN_EXTENSION: &str = "keygen@agent-crabs";
+pub(crate) const KEYGEN_MLDSA87_P384_EXTENSION: &str = "keygen-mldsa87-p384@agent-crabs";
+pub(crate) const IMPORT_EXTENSION: &str = "import@agent-crabs";
+pub(crate) const ENROLL_EXTENSION: &str = "enroll@agent-crabs";
+pub(crate) const UNENROLL_EXTENSION: &str = "unenroll@agent-crabs";
+pub(crate) const DELETE_EXTENSION: &str = "delete@agent-crabs";
 pub const EXPORT_EXTENSION: &str = "export@agent-crabs";
-pub const CERTIFY_EXTENSION: &str = "certify@agent-crabs";
-pub const UNCERTIFY_EXTENSION: &str = "uncertify@agent-crabs";
+pub(crate) const CERTIFY_EXTENSION: &str = "certify@agent-crabs";
+pub(crate) const UNCERTIFY_EXTENSION: &str = "uncertify@agent-crabs";
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;
@@ -117,33 +117,33 @@ pub struct Status {
     pub hidden: u32,
     pub tickets: u32,
     pub salt: SaltOrigin,
-    pub salt_id: Option<[u8; SALT_SECRET_ID_LENGTH]>,
-    pub salt_exported: bool,
+    pub(crate) salt_id: Option<[u8; SALT_SECRET_ID_LENGTH]>,
+    pub(crate) salt_exported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeygenRequest {
     pub comment: String,
-    pub minimum_devices: u32,
-    pub user_verification: bool,
+    pub(crate) minimum_devices: u32,
+    pub(crate) user_verification: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnrollRequest {
+pub(crate) struct EnrollRequest {
     pub fingerprint: String,
-    pub user_verification: bool,
+    pub(crate) user_verification: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnenrollRequest {
+pub(crate) struct UnenrollRequest {
     pub fingerprint: String,
-    pub security_key: String,
+    pub(crate) security_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
     pub line: String,
-    pub notes: Vec<String>,
+    pub(crate) notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +194,7 @@ pub fn reply(outcome: &Outcome<'_>, message: &mut Vec<u8>) {
     }
 }
 
-pub fn parse_reply(contents: &[u8]) -> Result<Outcome<'_>, FormatError> {
+pub(crate) fn parse_reply(contents: &[u8]) -> Result<Outcome<'_>, FormatError> {
     let mut reader = Reader::new(contents);
     match reader.u8()? {
         OUTCOME_DONE => Ok(Outcome::Done(&contents[1..])),
@@ -215,7 +215,7 @@ fn strings_length(values: &[String]) -> usize {
             .sum::<usize>()
 }
 
-pub fn encode_list(list: &KeyList) -> Vec<u8> {
+pub(crate) fn encode_list(list: &KeyList) -> Vec<u8> {
     let keys_length: usize = list
         .keys
         .iter()
@@ -238,7 +238,7 @@ pub fn encode_list(list: &KeyList) -> Vec<u8> {
     output
 }
 
-pub fn decode_list(payload: &[u8]) -> Result<KeyList, FormatError> {
+pub(crate) fn decode_list(payload: &[u8]) -> Result<KeyList, FormatError> {
     let mut reader = Reader::new(payload);
     let count = reader.u32()?;
     let mut keys = Vec::new();
@@ -255,7 +255,7 @@ pub fn decode_list(payload: &[u8]) -> Result<KeyList, FormatError> {
     Ok(KeyList { keys, problems })
 }
 
-pub fn encode_status(status: &Status) -> Vec<u8> {
+pub(crate) fn encode_status(status: &Status) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_u8(u8::from(status.locked));
     output.put_u32(status.keys);
@@ -267,7 +267,7 @@ pub fn encode_status(status: &Status) -> Vec<u8> {
     output
 }
 
-pub fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
+pub(crate) fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
     let mut reader = Reader::new(payload);
     let locked = boolean(&mut reader)?;
     let keys = reader.u32()?;
@@ -293,7 +293,7 @@ pub fn decode_status(payload: &[u8]) -> Result<Status, FormatError> {
     })
 }
 
-pub fn encode_keygen(request: &KeygenRequest) -> Vec<u8> {
+pub(crate) fn encode_keygen(request: &KeygenRequest) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_str(&request.comment);
     output.put_u32(request.minimum_devices);
@@ -309,14 +309,14 @@ fn keygen_fields(reader: &mut Reader<'_>) -> Result<KeygenRequest, FormatError> 
     })
 }
 
-pub fn decode_keygen(contents: &[u8]) -> Result<KeygenRequest, FormatError> {
+pub(crate) fn decode_keygen(contents: &[u8]) -> Result<KeygenRequest, FormatError> {
     let mut reader = Reader::new(contents);
     let request = keygen_fields(&mut reader)?;
     reader.finish()?;
     Ok(request)
 }
 
-pub fn encode_import(request: &KeygenRequest, private_key: &str) -> Zeroizing<Vec<u8>> {
+pub(crate) fn encode_import(request: &KeygenRequest, private_key: &str) -> Zeroizing<Vec<u8>> {
     let fields = encode_keygen(request);
     let mut output = Zeroizing::new(Vec::with_capacity(
         fields.len() + LENGTH_PREFIX_LENGTH + private_key.len(),
@@ -326,7 +326,7 @@ pub fn encode_import(request: &KeygenRequest, private_key: &str) -> Zeroizing<Ve
     output
 }
 
-pub fn decode_import(contents: &[u8]) -> Result<(KeygenRequest, &str), FormatError> {
+pub(crate) fn decode_import(contents: &[u8]) -> Result<(KeygenRequest, &str), FormatError> {
     let mut reader = Reader::new(contents);
     let request = keygen_fields(&mut reader)?;
     let private_key = reader.str()?;
@@ -334,14 +334,14 @@ pub fn decode_import(contents: &[u8]) -> Result<(KeygenRequest, &str), FormatErr
     Ok((request, private_key))
 }
 
-pub fn encode_enroll(request: &EnrollRequest) -> Vec<u8> {
+pub(crate) fn encode_enroll(request: &EnrollRequest) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_str(&request.fingerprint);
     output.put_u8(u8::from(request.user_verification));
     output
 }
 
-pub fn decode_enroll(contents: &[u8]) -> Result<EnrollRequest, FormatError> {
+pub(crate) fn decode_enroll(contents: &[u8]) -> Result<EnrollRequest, FormatError> {
     let mut reader = Reader::new(contents);
     let fingerprint = reader.str()?.to_owned();
     let user_verification = boolean(&mut reader)?;
@@ -352,14 +352,14 @@ pub fn decode_enroll(contents: &[u8]) -> Result<EnrollRequest, FormatError> {
     })
 }
 
-pub fn encode_unenroll(request: &UnenrollRequest) -> Vec<u8> {
+pub(crate) fn encode_unenroll(request: &UnenrollRequest) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_str(&request.fingerprint);
     output.put_str(&request.security_key);
     output
 }
 
-pub fn decode_unenroll(contents: &[u8]) -> Result<UnenrollRequest, FormatError> {
+pub(crate) fn decode_unenroll(contents: &[u8]) -> Result<UnenrollRequest, FormatError> {
     let mut reader = Reader::new(contents);
     let fingerprint = reader.str()?.to_owned();
     let security_key = reader.str()?.to_owned();
@@ -370,13 +370,13 @@ pub fn decode_unenroll(contents: &[u8]) -> Result<UnenrollRequest, FormatError> 
     })
 }
 
-pub fn encode_text(text: &str) -> Vec<u8> {
+pub(crate) fn encode_text(text: &str) -> Vec<u8> {
     let mut output = Vec::with_capacity(LENGTH_PREFIX_LENGTH + text.len());
     output.put_str(text);
     output
 }
 
-pub fn decode_text(contents: &[u8]) -> Result<String, FormatError> {
+pub(crate) fn decode_text(contents: &[u8]) -> Result<String, FormatError> {
     let mut reader = Reader::new(contents);
     let text = reader.str()?.to_owned();
     reader.finish()?;
@@ -387,18 +387,18 @@ pub fn encode_fingerprint(fingerprint: &str) -> Vec<u8> {
     encode_text(fingerprint)
 }
 
-pub fn decode_fingerprint(contents: &[u8]) -> Result<String, FormatError> {
+pub(crate) fn decode_fingerprint(contents: &[u8]) -> Result<String, FormatError> {
     decode_text(contents)
 }
 
-pub fn encode_made(made: &Made) -> Vec<u8> {
+pub(crate) fn encode_made(made: &Made) -> Vec<u8> {
     let mut output = Vec::new();
     output.put_str(&made.line);
     put_strings(&mut output, &made.notes);
     output
 }
 
-pub fn decode_made(payload: &[u8]) -> Result<Made, FormatError> {
+pub(crate) fn decode_made(payload: &[u8]) -> Result<Made, FormatError> {
     let mut reader = Reader::new(payload);
     let line = reader.str()?.to_owned();
     let notes = strings(&mut reader)?;

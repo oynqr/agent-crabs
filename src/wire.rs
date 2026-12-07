@@ -18,12 +18,12 @@ const TRAILING_DATA: FormatError = FormatError("the data has unexpected bytes at
 const WRONG_LENGTH: FormatError = FormatError("a string has the wrong length");
 const NOT_UTF8: FormatError = FormatError("a string isn't valid UTF-8");
 const NUL_IN_TEXT: FormatError = FormatError("a string contains a NUL character");
-pub const NEGATIVE_NUMBER: FormatError = FormatError("a number is negative");
-pub const NUMBER_TOO_LARGE: FormatError = FormatError("a number is too large");
+pub(crate) const NEGATIVE_NUMBER: FormatError = FormatError("a number is negative");
+pub(crate) const NUMBER_TOO_LARGE: FormatError = FormatError("a number is too large");
 
 pub const NEGATIVE_SIGN_BIT: u8 = 0x80;
 
-pub fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
+pub(crate) fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
     if bytes
         .first()
         .is_some_and(|first| first & NEGATIVE_SIGN_BIT != 0)
@@ -37,7 +37,7 @@ pub fn unsigned_number(bytes: &[u8]) -> Result<&[u8]> {
     Ok(&bytes[start..])
 }
 
-pub fn fixed_number<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+pub(crate) fn fixed_number<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
     let digits = unsigned_number(bytes)?;
     if digits.len() > N {
         return Err(NUMBER_TOO_LARGE);
@@ -99,7 +99,7 @@ impl<'a> Reader<'a> {
         self.bytes(length)
     }
 
-    pub fn text_bytes(&mut self) -> Result<&'a [u8]> {
+    pub(crate) fn text_bytes(&mut self) -> Result<&'a [u8]> {
         let bytes = self.string()?;
         if bytes.contains(&0) {
             return Err(NUL_IN_TEXT);
@@ -111,11 +111,11 @@ impl<'a> Reader<'a> {
         std::str::from_utf8(self.text_bytes()?).map_err(|_| NOT_UTF8)
     }
 
-    pub fn fixed_string<const N: usize>(&mut self) -> Result<&'a [u8; N]> {
+    pub(crate) fn fixed_string<const N: usize>(&mut self) -> Result<&'a [u8; N]> {
         self.string()?.try_into().map_err(|_| WRONG_LENGTH)
     }
 
-    pub fn sized_string<T: for<'b> TryFrom<&'b [u8]>>(&mut self) -> Result<T> {
+    pub(crate) fn sized_string<T: for<'b> TryFrom<&'b [u8]>>(&mut self) -> Result<T> {
         T::try_from(self.string()?).map_err(|_| WRONG_LENGTH)
     }
 
@@ -176,7 +176,7 @@ impl Writer for Vec<u8> {
     }
 }
 
-pub const fn string_length(content_length: usize) -> usize {
+pub(crate) const fn string_length(content_length: usize) -> usize {
     size_of::<u32>() + content_length
 }
 

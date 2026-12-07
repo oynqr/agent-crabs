@@ -40,9 +40,9 @@ use crate::requester::Requester;
 use crate::storage::sentence;
 use crate::wire::Writer as _;
 
-pub const SK_USER_PRESENCE_REQUIRED: u8 = 0x01;
-pub const SK_USER_VERIFICATION_REQUIRED: u8 = 0x04;
-pub const MAXIMUM_PIN_ATTEMPTS: usize = 3;
+pub(crate) const SK_USER_PRESENCE_REQUIRED: u8 = 0x01;
+pub(crate) const SK_USER_VERIFICATION_REQUIRED: u8 = 0x04;
+pub(crate) const MAXIMUM_PIN_ATTEMPTS: usize = 3;
 const WAIT_SLICE: Duration = Duration::from_millis(250);
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const REPROBE_INTERVAL: Duration = Duration::from_secs(2);
@@ -57,11 +57,11 @@ impl Drop for SetOnDrop<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignerConfig {
-    pub touch_timeout: Duration,
-    pub pin_timeout: Duration,
-    pub device_wait: Duration,
-    pub probe_timeout: Duration,
+pub(crate) struct SignerConfig {
+    pub(crate) touch_timeout: Duration,
+    pub(crate) pin_timeout: Duration,
+    pub(crate) device_wait: Duration,
+    pub(crate) probe_timeout: Duration,
 }
 
 impl Default for SignerConfig {
@@ -82,7 +82,7 @@ impl SignerConfig {
 }
 
 #[derive(Debug)]
-pub enum SignError {
+pub(crate) enum SignError {
     NoDevice,
     NotShown,
     Declined,
@@ -193,10 +193,10 @@ fn client_gone(client: &OwnedFd) -> bool {
             .intersects(PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR)
 }
 
-pub struct RequestObserver<'a> {
+pub(crate) struct RequestObserver<'a> {
     prompt: Option<&'a mut PendingPrompt>,
     client: Option<&'a OwnedFd>,
-    pub stopped: bool,
+    pub(crate) stopped: bool,
 }
 
 impl Observer for RequestObserver<'_> {
@@ -228,7 +228,7 @@ enum Located {
     },
 }
 
-pub struct Interaction {
+pub(crate) struct Interaction {
     pub source: Arc<dyn DeviceSource>,
     pub registry: Arc<BrokerRegistry>,
     pub config: SignerConfig,
@@ -238,13 +238,13 @@ pub struct Interaction {
     pub deadline: Instant,
 }
 
-pub struct VerifiedPin {
+pub(crate) struct VerifiedPin {
     pub agreement: KeyAgreement,
     pub token: PinToken,
     pub pin: Zeroizing<Vec<u8>>,
 }
 
-pub struct Job {
+pub(crate) struct Job {
     interaction: Interaction,
     salt_secret: Option<Arc<SaltSecret>>,
     key: Arc<LoadedKey>,
@@ -267,7 +267,7 @@ impl DerefMut for Job {
 }
 
 impl Interaction {
-    pub fn set_operation(&mut self, operation: String) {
+    pub(crate) fn set_operation(&mut self, operation: String) {
         self.template.purpose = Purpose::Management { operation };
     }
 
@@ -278,13 +278,13 @@ impl Interaction {
         }
     }
 
-    pub fn soon(&self, duration: Duration) -> Instant {
+    pub(crate) fn soon(&self, duration: Duration) -> Instant {
         Instant::now()
             .checked_add(duration)
             .map_or(self.deadline, |soon| soon.min(self.deadline))
     }
 
-    pub fn client_gone(&self) -> bool {
+    pub(crate) fn client_gone(&self) -> bool {
         self.client.as_ref().is_some_and(client_gone)
     }
 
@@ -320,7 +320,10 @@ impl Interaction {
         Ok(pending)
     }
 
-    pub fn observer<'a>(&'a self, prompt: Option<&'a mut PendingPrompt>) -> RequestObserver<'a> {
+    pub(crate) fn observer<'a>(
+        &'a self,
+        prompt: Option<&'a mut PendingPrompt>,
+    ) -> RequestObserver<'a> {
         RequestObserver {
             prompt,
             client: self.client.as_ref(),
@@ -328,7 +331,7 @@ impl Interaction {
         }
     }
 
-    pub fn locate<T>(
+    pub(crate) fn locate<T>(
         &self,
         labels: &[String],
         mut locate: impl FnMut(Vec<Candidate>, Instant) -> Option<T>,
@@ -402,7 +405,7 @@ impl Interaction {
             .map(|verified| (verified.agreement, verified.token))
     }
 
-    pub fn verify_with_pin(
+    pub(crate) fn verify_with_pin(
         &self,
         candidate: &mut Candidate,
         protocol: PinProtocol,
@@ -454,7 +457,7 @@ impl Interaction {
         Err(SignError::PinAttempts)
     }
 
-    pub fn choose(&self, mut candidates: Vec<Candidate>) -> Result<Candidate, SignError> {
+    pub(crate) fn choose(&self, mut candidates: Vec<Candidate>) -> Result<Candidate, SignError> {
         if candidates.len() == 1
             && let Some(candidate) = candidates.pop()
         {
@@ -649,7 +652,7 @@ impl Job {
         })
     }
 
-    pub fn for_key(
+    pub(crate) fn for_key(
         interaction: Interaction,
         salt_secret: Option<Arc<SaltSecret>>,
         key: Arc<LoadedKey>,
@@ -667,7 +670,7 @@ impl Job {
         &self.key
     }
 
-    pub fn unlock_any<K: CompositeAlgorithm>(
+    pub(crate) fn unlock_any<K: CompositeAlgorithm>(
         &self,
         file: &KeyFileOf<K>,
     ) -> Result<(usize, HmacSecretOutput), SignError> {
@@ -838,7 +841,7 @@ impl Job {
     }
 }
 
-pub struct FidoSigner {
+pub(crate) struct FidoSigner {
     manager: FidoManager,
     source: Arc<dyn DeviceSource>,
     registry: Arc<BrokerRegistry>,
@@ -860,7 +863,7 @@ impl FidoSigner {
         Self::with_salt(manager, source, registry, salt, config)
     }
 
-    pub fn with_salt(
+    pub(crate) fn with_salt(
         manager: FidoManager,
         source: Arc<dyn DeviceSource>,
         registry: Arc<BrokerRegistry>,
@@ -877,7 +880,7 @@ impl FidoSigner {
         }
     }
 
-    pub fn set_tickets(&mut self, tickets: Arc<Tickets>) {
+    pub(crate) fn set_tickets(&mut self, tickets: Arc<Tickets>) {
         self.tickets = Some(tickets);
     }
 
@@ -885,11 +888,11 @@ impl FidoSigner {
         self.config
     }
 
-    pub fn is_registered(&self) -> bool {
+    pub(crate) fn is_registered(&self) -> bool {
         self.registry.is_registered()
     }
 
-    pub fn interaction(
+    pub(crate) fn interaction(
         &self,
         template: Prompt,
         requester: Option<OwnedFd>,
@@ -998,7 +1001,7 @@ impl FidoSigner {
     }
 }
 
-pub fn can_verify_user(candidate: &Candidate) -> bool {
+pub(crate) fn can_verify_user(candidate: &Candidate) -> bool {
     candidate.info.client_pin == OptionState::Enabled
         || candidate.info.user_verification == OptionState::Enabled
 }

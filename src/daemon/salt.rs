@@ -11,8 +11,8 @@ use super::keys::require_regular_file;
 use crate::keyfile::{SALT_SECRET_ID_LENGTH, SECRET_LENGTH, SaltSecret};
 use crate::storage::write_atomically;
 
-pub const SALT_SECRET_NAME: &str = "salt-secret";
-pub const SALT_MARKER_NAME: &str = "salt-secret-exported";
+pub(crate) const SALT_SECRET_NAME: &str = "salt-secret";
+pub(crate) const SALT_MARKER_NAME: &str = "salt-secret-exported";
 const READ_ONLY_MODE: u32 = 0o400;
 const SALT_TEXT_CAPACITY: usize = 64;
 
@@ -141,38 +141,38 @@ pub fn store(state: &Path, secret: &SaltSecret) -> io::Result<()> {
     )
 }
 
-pub fn stored_id(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
+pub(crate) fn stored_id(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
     read_secret(&state.join(SALT_SECRET_NAME))
         .ok()
         .flatten()
         .map(|secret| secret.id())
 }
 
-pub fn write_marker(state: &Path, id: &[u8; SALT_SECRET_ID_LENGTH]) -> io::Result<()> {
+pub(crate) fn write_marker(state: &Path, id: &[u8; SALT_SECRET_ID_LENGTH]) -> io::Result<()> {
     write_atomically(state, SALT_MARKER_NAME, id)
 }
 
-pub fn read_marker(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
+pub(crate) fn read_marker(state: &Path) -> Option<[u8; SALT_SECRET_ID_LENGTH]> {
     let path = state.join(SALT_MARKER_NAME);
     require_regular_file(&path).ok()?;
     fs::read(path).ok()?.try_into().ok()
 }
 
-pub fn remove_marker(state: &Path) -> io::Result<()> {
+pub(crate) fn remove_marker(state: &Path) -> io::Result<()> {
     match fs::remove_file(state.join(SALT_MARKER_NAME)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }
 
-pub fn to_text(secret: &SaltSecret) -> Zeroizing<String> {
+pub(crate) fn to_text(secret: &SaltSecret) -> Zeroizing<String> {
     let mut buffer = Zeroizing::new([0; SALT_TEXT_CAPACITY]);
     let text = Base64::encode(secret.as_bytes(), &mut *buffer)
         .expect("the salt secret text fits in the buffer");
     Zeroizing::new(text.to_owned())
 }
 
-pub fn from_text(text: &str) -> Option<SaltSecret> {
+pub(crate) fn from_text(text: &str) -> Option<SaltSecret> {
     let mut bytes = Zeroizing::new([0; SECRET_LENGTH]);
     let decoded = Base64::decode(text.trim(), &mut *bytes).ok()?;
     (decoded.len() == SECRET_LENGTH).then(|| SaltSecret::from_bytes(&bytes))
@@ -197,7 +197,7 @@ impl SaltCell {
             .clone()
     }
 
-    pub fn replace(&self, secret: SaltSecret) {
+    pub(crate) fn replace(&self, secret: SaltSecret) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(secret));
     }
 }

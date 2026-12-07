@@ -7,6 +7,7 @@ pub mod purpose;
 #[cfg(test)]
 mod tests;
 
-pub use identities::{Identities, Identity, IdentityError};
+pub use identities::Identities;
+pub(crate) use identities::IdentityError;
 pub use message::{Request, read_message, sign_response, write_reply};
-pub use purpose::{SignPurpose, UserAuthentication};
+pub use purpose::SignPurpose;

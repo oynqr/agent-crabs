@@ -50,7 +50,7 @@ impl TicketSerial {
     }
 }
 
-pub fn ticket_permissions() -> KeyPermissions {
+pub(crate) fn ticket_permissions() -> KeyPermissions {
     KeyPermissionsBuilder::builder()
         .posessor(Permission::VIEW | Permission::READ | Permission::SEARCH)
         .build()
@@ -114,7 +114,7 @@ impl TicketStore {
         Ok(())
     }
 
-    pub fn remove(&self, ticket: TicketSerial) -> Result<(), KeyringError> {
+    pub(crate) fn remove(&self, ticket: TicketSerial) -> Result<(), KeyringError> {
         match ticket.key().invalidate() {
             Ok(()) => Ok(()),
             Err(error) => self

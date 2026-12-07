@@ -115,7 +115,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-pub fn check_sign(
+pub(crate) fn check_sign(
     destinations: &[Destination],
     session: &Session,
     purpose: &SignPurpose<'_>,

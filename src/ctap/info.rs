@@ -1,17 +1,17 @@
 use super::cbor::Value;
 use super::device::CtapError;
 
-pub const COMMAND_GET_INFO: u8 = 0x04;
-pub const AAGUID_LENGTH: usize = 16;
-pub const KEY_VERSIONS: u64 = 0x01;
-pub const KEY_EXTENSIONS: u64 = 0x02;
-pub const KEY_AAGUID: u64 = 0x03;
-pub const KEY_OPTIONS: u64 = 0x04;
-pub const KEY_MAXIMUM_MESSAGE_SIZE: u64 = 0x05;
-pub const KEY_PIN_PROTOCOLS: u64 = 0x06;
-pub const KEY_MAXIMUM_CREDENTIAL_COUNT: u64 = 0x07;
-pub const KEY_MAXIMUM_CREDENTIAL_ID_LENGTH: u64 = 0x08;
-pub const KEY_FIRMWARE_VERSION: u64 = 0x0e;
+pub(crate) const COMMAND_GET_INFO: u8 = 0x04;
+pub(crate) const AAGUID_LENGTH: usize = 16;
+pub(crate) const KEY_VERSIONS: u64 = 0x01;
+pub(crate) const KEY_EXTENSIONS: u64 = 0x02;
+pub(crate) const KEY_AAGUID: u64 = 0x03;
+pub(crate) const KEY_OPTIONS: u64 = 0x04;
+pub(crate) const KEY_MAXIMUM_MESSAGE_SIZE: u64 = 0x05;
+pub(crate) const KEY_PIN_PROTOCOLS: u64 = 0x06;
+pub(crate) const KEY_MAXIMUM_CREDENTIAL_COUNT: u64 = 0x07;
+pub(crate) const KEY_MAXIMUM_CREDENTIAL_ID_LENGTH: u64 = 0x08;
+pub(crate) const KEY_FIRMWARE_VERSION: u64 = 0x0e;
 const DEFAULT_MAXIMUM_MESSAGE_SIZE: u64 = 1024;
 const MAXIMUM_LIST_ENTRIES: usize = 64;
 
@@ -25,29 +25,29 @@ pub enum OptionState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
-    pub versions: Vec<String>,
-    pub extensions: Vec<String>,
+    pub(crate) versions: Vec<String>,
+    pub(crate) extensions: Vec<String>,
     pub aaguid: [u8; AAGUID_LENGTH],
     pub client_pin: OptionState,
-    pub user_verification: OptionState,
-    pub always_uv: OptionState,
-    pub pin_uv_auth_token: OptionState,
-    pub make_credential_uv_not_required: OptionState,
-    pub no_mc_ga_permissions_with_client_pin: OptionState,
+    pub(crate) user_verification: OptionState,
+    pub(crate) always_uv: OptionState,
+    pub(crate) pin_uv_auth_token: OptionState,
+    pub(crate) make_credential_uv_not_required: OptionState,
+    pub(crate) no_mc_ga_permissions_with_client_pin: OptionState,
     pub credential_protect: bool,
-    pub authenticator_selection: bool,
-    pub maximum_message_size: u64,
+    pub(crate) authenticator_selection: bool,
+    pub(crate) maximum_message_size: u64,
     pub pin_protocols: Vec<u64>,
-    pub maximum_credential_count: Option<u64>,
-    pub maximum_credential_id_length: Option<u64>,
-    pub firmware_version: Option<u64>,
+    pub(crate) maximum_credential_count: Option<u64>,
+    pub(crate) maximum_credential_id_length: Option<u64>,
+    pub(crate) firmware_version: Option<u64>,
 }
 
 const VERSION_FIDO_2_1: &str = "FIDO_2_1";
 const VERSION_FIDO_2_2: &str = "FIDO_2_2";
-pub const EXTENSION_HMAC_SECRET: &str = "hmac-secret";
-pub const EXTENSION_HMAC_SECRET_MC: &str = "hmac-secret-mc";
-pub const EXTENSION_CRED_PROTECT: &str = "credProtect";
+pub(crate) const EXTENSION_HMAC_SECRET: &str = "hmac-secret";
+pub(crate) const EXTENSION_HMAC_SECRET_MC: &str = "hmac-secret-mc";
+pub(crate) const EXTENSION_CRED_PROTECT: &str = "credProtect";
 
 fn texts(value: Option<&Value>, field: &'static str) -> Result<Vec<String>, CtapError> {
     let Some(value) = value else {
@@ -159,7 +159,7 @@ impl Info {
         })
     }
 
-    pub fn has_extension(&self, name: &str) -> bool {
+    pub(crate) fn has_extension(&self, name: &str) -> bool {
         self.extensions.iter().any(|extension| extension == name)
     }
 

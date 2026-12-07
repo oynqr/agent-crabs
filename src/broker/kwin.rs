@@ -10,19 +10,19 @@ use zbus::Connection;
 
 use super::dbus::{CALL_TIMEOUT, connect, is_connection_error};
 
-pub const KWIN_SERVICE: &str = "org.kde.KWin";
-pub const SCRIPTING_PATH: &str = "/Scripting";
-pub const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
-pub const PLUGIN_PREFIX: &str = "agent-crabs-activate";
-pub const RUNTIME_DIRECTORY_VARIABLE: &str = "RUNTIME_DIRECTORY";
-pub const USER_RUNTIME_VARIABLE: &str = "XDG_RUNTIME_DIR";
-pub const OWN_DIRECTORY: &str = "agent-crabs-prompt";
+pub(crate) const KWIN_SERVICE: &str = "org.kde.KWin";
+pub(crate) const SCRIPTING_PATH: &str = "/Scripting";
+pub(crate) const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
+pub(crate) const PLUGIN_PREFIX: &str = "agent-crabs-activate";
+pub(crate) const RUNTIME_DIRECTORY_VARIABLE: &str = "RUNTIME_DIRECTORY";
+pub(crate) const USER_RUNTIME_VARIABLE: &str = "XDG_RUNTIME_DIR";
+pub(crate) const OWN_DIRECTORY: &str = "agent-crabs-prompt";
 const PID_PLACEHOLDER: &str = "PROMPT_WINDOW_PID";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const UNLOAD_ATTEMPTS: usize = 2;
 
-pub const ACTIVATION_SCRIPT: &str = "const target = PROMPT_WINDOW_PID;
+pub(crate) const ACTIVATION_SCRIPT: &str = "const target = PROMPT_WINDOW_PID;
 function activate(window) {
     if (window.pid !== target) {
         return false;
@@ -40,16 +40,16 @@ if (!workspace.windowList().some(activate)) {
 }
 ";
 
-pub fn activation_script(pid: u32) -> String {
+pub(crate) fn activation_script(pid: u32) -> String {
     ACTIVATION_SCRIPT.replace(PID_PLACEHOLDER, &pid.to_string())
 }
 
-pub trait Activator: Send + Sync {
+pub(crate) trait Activator: Send + Sync {
     fn activate(&self, pid: u32) -> Option<Box<dyn Send>>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NoActivator;
+pub(crate) struct NoActivator;
 
 impl Activator for NoActivator {
     fn activate(&self, _: u32) -> Option<Box<dyn Send>> {
@@ -57,9 +57,9 @@ impl Activator for NoActivator {
     }
 }
 
-pub struct ScriptFile {
+pub(crate) struct ScriptFile {
     pub path: PathBuf,
-    pub plugin: String,
+    pub(crate) plugin: String,
 }
 
 impl ScriptFile {
@@ -87,7 +87,7 @@ impl Drop for ScriptFile {
     }
 }
 
-pub fn script_directory() -> Option<PathBuf> {
+pub(crate) fn script_directory() -> Option<PathBuf> {
     std::env::var_os(RUNTIME_DIRECTORY_VARIABLE)
         .map(PathBuf::from)
         .or_else(|| {
@@ -98,7 +98,7 @@ pub fn script_directory() -> Option<PathBuf> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScriptJob {
+pub(crate) enum ScriptJob {
     Run { path: PathBuf, plugin: String },
     Unload { plugin: String },
 }
@@ -211,7 +211,7 @@ fn serve(jobs: &Receiver<ScriptJob>) {
     }
 }
 
-pub struct KwinActivator {
+pub(crate) struct KwinActivator {
     jobs: Sender<ScriptJob>,
     directory: PathBuf,
     sequence: AtomicU64,
@@ -226,7 +226,7 @@ impl KwinActivator {
         Ok(Self::with_queue(directory, jobs))
     }
 
-    pub const fn with_queue(directory: PathBuf, jobs: Sender<ScriptJob>) -> Self {
+    pub(crate) const fn with_queue(directory: PathBuf, jobs: Sender<ScriptJob>) -> Self {
         Self {
             jobs,
             directory,

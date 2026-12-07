@@ -14,14 +14,14 @@ use crate::cli::MAXIMUM_WAIT_SECONDS;
 use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
 use crate::requester::{Requester, is_alive};
 
-pub const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
 const NAME: &str = "agent-crabs";
-pub const TICKET_SUMMARY: &str = "Key signed without a prompt";
-pub const DEVICE_MISSING_SUMMARY: &str = "Security key not connected";
-pub const PIN_IN_WINDOW: &str =
+pub(crate) const TICKET_SUMMARY: &str = "Key signed without a prompt";
+pub(crate) const DEVICE_MISSING_SUMMARY: &str = "Security key not connected";
+pub(crate) const PIN_IN_WINDOW: &str =
     "agent-crabs: To enter the PIN, use the prompt window instead of this terminal.";
-pub const WINDOW_FAILED: &str = "agent-crabs: The prompt window didn't open.";
-pub const MAXIMUM_PENDING_LINES: usize = 16;
+pub(crate) const WINDOW_FAILED: &str = "agent-crabs: The prompt window didn't open.";
+pub(crate) const MAXIMUM_PENDING_LINES: usize = 16;
 
 pub trait Window: Send + Sync {
     fn available(&self) -> bool;
@@ -77,13 +77,13 @@ impl Window for NoWindow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Presentation {
+pub(crate) enum Presentation {
     Window,
     Terminal(String),
     Unavailable,
 }
 
-pub fn decide(
+pub(crate) fn decide(
     window_available: bool,
     requester_has_display: bool,
     terminal: Option<&str>,
@@ -100,9 +100,9 @@ pub fn decide(
     Presentation::Unavailable
 }
 
-pub const DEVICE_WAIT_LIMIT: Duration = Duration::from_secs(MAXIMUM_WAIT_SECONDS);
+pub(crate) const DEVICE_WAIT_LIMIT: Duration = Duration::from_secs(MAXIMUM_WAIT_SECONDS);
 
-pub const fn input_timeout(kind: &PromptKind, usual: Duration) -> Duration {
+pub(crate) const fn input_timeout(kind: &PromptKind, usual: Duration) -> Duration {
     if matches!(kind, PromptKind::NoDevice { .. }) {
         DEVICE_WAIT_LIMIT
     } else {
@@ -117,7 +117,7 @@ const fn needs_input(kind: &PromptKind) -> bool {
     )
 }
 
-pub fn escape_markup(text: &str) -> String {
+pub(crate) fn escape_markup(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
@@ -130,7 +130,7 @@ pub fn escape_markup(text: &str) -> String {
     escaped
 }
 
-pub struct Requested<'prompt> {
+pub(crate) struct Requested<'prompt> {
     pub prompt: &'prompt Prompt,
     pub terminal: Option<&'prompt str>,
     pub text: String,
@@ -143,10 +143,10 @@ fn program_file(pid: u32, pidfd: &OwnedFd) -> Option<String> {
     is_alive(pidfd).then_some(exe).flatten()
 }
 
-pub struct Presenter {
+pub(crate) struct Presenter {
     pub window: Arc<dyn Window>,
     pub notifier: Arc<dyn Notifier>,
-    pub writer: Arc<Writer>,
+    pub(crate) writer: Arc<Writer>,
     terminals: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pending: Mutex<HashMap<String, PendingLines>>,
 }
@@ -157,7 +157,7 @@ struct PendingLines {
     dropped: usize,
 }
 
-pub fn dropped_text(count: usize) -> String {
+pub(crate) fn dropped_text(count: usize) -> String {
     let keys = if count == 1 { "key" } else { "keys" };
     format!("{NAME}: {count} more {keys} signed without a prompt.")
 }
@@ -394,16 +394,16 @@ impl Presenter {
     }
 
     #[cfg(test)]
-    pub fn ticket_used(&self, ticket: &TicketUse) {
+    pub(crate) fn ticket_used(&self, ticket: &TicketUse) {
         self.announce(&Notice::TicketUsed(Box::new(ticket.clone())), 1, None);
     }
 
     #[cfg(test)]
-    pub fn device_missing(&self, prompt: &Prompt) {
+    pub(crate) fn device_missing(&self, prompt: &Prompt) {
         self.announce(&Notice::DeviceMissing(Box::new(prompt.clone())), 1, None);
     }
 
-    pub fn announce(
+    pub(crate) fn announce(
         &self,
         notice: &Notice,
         count: u32,
@@ -477,7 +477,7 @@ fn connect_text(prompt: &Prompt) -> String {
     }
 }
 
-pub fn device_missing_text(prompt: &Prompt) -> String {
+pub(crate) fn device_missing_text(prompt: &Prompt) -> String {
     let connect = connect_text(prompt);
     format!(
         "The program {} (process {}) asked to use the key {} for {}, but no security key that can decrypt the key is connected. {connect}",
@@ -488,7 +488,7 @@ pub fn device_missing_text(prompt: &Prompt) -> String {
     )
 }
 
-pub fn ticket_text(ticket: &TicketUse) -> String {
+pub(crate) fn ticket_text(ticket: &TicketUse) -> String {
     format!(
         "The key {} ({}) signed without a prompt for {}. The program was {} (process {}).",
         quoted(&ticket.key.comment),

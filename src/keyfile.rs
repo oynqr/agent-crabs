@@ -27,10 +27,10 @@ const WRAP_CONTEXT: &[u8] = b"agent-crabs wrap v1";
 const PAYLOAD_CONTEXT: &[u8] = b"agent-crabs payload v1";
 
 pub const SECRET_LENGTH: usize = 32;
-pub const FILE_ID_LENGTH: usize = 32;
-pub const SALT_SECRET_ID_LENGTH: usize = 16;
-pub const SALT_NONCE_LENGTH: usize = 32;
-pub const AAGUID_LENGTH: usize = 16;
+pub(crate) const FILE_ID_LENGTH: usize = 32;
+pub(crate) const SALT_SECRET_ID_LENGTH: usize = 16;
+pub(crate) const SALT_NONCE_LENGTH: usize = 32;
+pub(crate) const AAGUID_LENGTH: usize = 16;
 const NONCE_LENGTH: usize = 24;
 const TAG_LENGTH: usize = 16;
 const DEK_LENGTH: usize = 32;
@@ -40,10 +40,10 @@ const MLDSA87_P384_PAYLOAD_LENGTH: usize = mldsa87_p384::SECRET_LENGTH + TAG_LEN
 const UNSUPPORTED_ALGORITHM: FormatError =
     FormatError("the key isn't an ssh-mldsa44-ed25519 or ssh-mldsa87-p384 key");
 
-pub const MAXIMUM_WRAPS: usize = 16;
-pub const MAXIMUM_COMMENT_LENGTH: usize = 1024;
-pub const MAXIMUM_CREDENTIAL_ID_LENGTH: usize = 1024;
-pub const MAXIMUM_LABEL_LENGTH: usize = 256;
+pub(crate) const MAXIMUM_WRAPS: usize = 16;
+pub(crate) const MAXIMUM_COMMENT_LENGTH: usize = 1024;
+pub(crate) const MAXIMUM_CREDENTIAL_ID_LENGTH: usize = 1024;
+pub(crate) const MAXIMUM_LABEL_LENGTH: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyFileError {
@@ -283,11 +283,11 @@ impl WrapFlags {
         Self(flags)
     }
 
-    pub const fn uv_required(self) -> bool {
+    pub(crate) const fn uv_required(self) -> bool {
         self.0 & Self::UV_REQUIRED != 0
     }
 
-    pub const fn cred_protect_pin(self) -> bool {
+    pub(crate) const fn cred_protect_pin(self) -> bool {
         self.0 & Self::CRED_PROTECT_PIN != 0
     }
 
@@ -350,14 +350,14 @@ const HIDDEN_CHARACTERS: [(char, char); 10] = [
     ('\u{e0020}', '\u{e007f}'),
 ];
 
-pub fn is_hidden(character: char) -> bool {
+pub(crate) fn is_hidden(character: char) -> bool {
     character.is_control()
         || HIDDEN_CHARACTERS
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
 
-pub fn check_comment(comment: &str) -> Result<(), KeyFileError> {
+pub(crate) fn check_comment(comment: &str) -> Result<(), KeyFileError> {
     check_text(comment, MAXIMUM_COMMENT_LENGTH, "comment")
 }
 
@@ -762,7 +762,7 @@ impl<K: CompositeAlgorithm> KeyFileOf<K> {
         }
     }
 
-    pub fn decrypt_seed(&self, dek: &Dek) -> Result<K::Secret, KeyFileError> {
+    pub(crate) fn decrypt_seed(&self, dek: &Dek) -> Result<K::Secret, KeyFileError> {
         let opened = self.open_payload(dek)?;
         let secret = K::secret_from_bytes(&opened)?;
         self.checked_signing_key(&secret)?;
@@ -791,7 +791,7 @@ impl<K: CompositeAlgorithm> KeyFileOf<K> {
         self.checked_signing_key(&K::secret_from_bytes(&opened)?)
     }
 
-    pub fn decrypt_seed_and_key(
+    pub(crate) fn decrypt_seed_and_key(
         &self,
         index: usize,
         output: &HmacSecretOutput,
@@ -809,7 +809,7 @@ impl<K: CompositeAlgorithm> KeyFileOf<K> {
         self.checked_signing_key(&K::secret_from_bytes(secret.as_ref())?)
     }
 
-    pub fn add_wrap(
+    pub(crate) fn add_wrap(
         &mut self,
         dek: &Dek,
         credential: Credential,
@@ -861,7 +861,7 @@ impl<K: CompositeAlgorithm> KeyFileOf<K> {
         Ok(())
     }
 
-    pub fn remove_wrap(&mut self, index: usize) -> Result<Wrap, KeyFileError> {
+    pub(crate) fn remove_wrap(&mut self, index: usize) -> Result<Wrap, KeyFileError> {
         if index >= self.wraps.len() {
             return Err(KeyFileError::NoWrap(index));
         }
@@ -1009,7 +1009,7 @@ impl AnyKeyFile {
         armor::encode(&self.encode(), ARMOR_LABEL)
     }
 
-    pub fn remove_wrap(&mut self, index: usize) -> Result<Wrap, KeyFileError> {
+    pub(crate) fn remove_wrap(&mut self, index: usize) -> Result<Wrap, KeyFileError> {
         match self {
             Self::MlDsa44Ed25519(file) => file.remove_wrap(index),
             Self::MlDsa87P384(file) => file.remove_wrap(index),
@@ -1116,7 +1116,7 @@ impl fmt::Debug for NewKeyFile {
 }
 
 #[cfg(test)]
-pub trait HmacSecret {
+pub(crate) trait HmacSecret {
     type Error;
 
     fn hmac_secret(

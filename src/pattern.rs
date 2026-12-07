@@ -1,4 +1,4 @@
-pub fn is_match(text: &str, pattern: &str) -> bool {
+pub(crate) fn is_match(text: &str, pattern: &str) -> bool {
     let text = text.as_bytes();
     let pattern = pattern.as_bytes();
     let (mut position, mut next) = (0, 0);

@@ -20,14 +20,15 @@ use crate::keyfile::{
 use crate::openssh_key::{self, PrivateKey};
 use crate::storage::{end_with_period, lowercase_first, reason};
 
-pub const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
-pub const KEYS_DIRECTORY: &str = "keys";
-pub const KEY_SUFFIX: &str = ".key";
-pub const CERTIFICATE_FILE_SUFFIX: &str = "-cert.pub";
-pub const NOT_A_CERTIFICATE_OF_THE_KEY: &str = "The file isn't a user certificate of the key.";
-pub const DECLARED_KEY_PREFIX: &str = "key-";
-pub const DECLARED_SK_KEY_PREFIX: &str = "sk-";
-pub const MISSING_SALT_SECRET: &str =
+pub(crate) const MAXIMUM_KEY_FILE_LENGTH: u64 = 64 * 1024;
+pub(crate) const KEYS_DIRECTORY: &str = "keys";
+pub(crate) const KEY_SUFFIX: &str = ".key";
+pub(crate) const CERTIFICATE_FILE_SUFFIX: &str = "-cert.pub";
+pub(crate) const NOT_A_CERTIFICATE_OF_THE_KEY: &str =
+    "The file isn't a user certificate of the key.";
+pub(crate) const DECLARED_KEY_PREFIX: &str = "key-";
+pub(crate) const DECLARED_SK_KEY_PREFIX: &str = "sk-";
+pub(crate) const MISSING_SALT_SECRET: &str =
     "The salt secret is missing. Import its backup with \"agent-crabs salt-secret import\".";
 const HIDDEN_PREFIX: char = '.';
 
@@ -41,7 +42,7 @@ pub enum KeySource {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyConstraints {
     pub confirm: bool,
-    pub expires: Option<Instant>,
+    pub(crate) expires: Option<Instant>,
     pub destinations: Option<Arc<[Destination]>>,
 }
 
@@ -66,7 +67,7 @@ pub enum StoredKey {
 }
 
 impl StoredKey {
-    pub const fn is_composite(&self) -> bool {
+    pub(crate) const fn is_composite(&self) -> bool {
         matches!(self, Self::Composite(_) | Self::Mldsa87P384(_))
     }
 
@@ -173,13 +174,13 @@ impl KeyStore {
         self.identities.shared_answer()
     }
 
-    pub fn has_destinations(&self) -> bool {
+    pub(crate) fn has_destinations(&self) -> bool {
         self.visible
             .iter()
             .any(|key| key.constraints.destinations.is_some())
     }
 
-    pub fn answer_where(&self, keep: impl Fn(&LoadedKey) -> bool) -> Arc<[u8]> {
+    pub(crate) fn answer_where(&self, keep: impl Fn(&LoadedKey) -> bool) -> Arc<[u8]> {
         Identities::from_keys(
             self.visible
                 .iter()
@@ -200,11 +201,11 @@ impl KeyStore {
         &self.visible
     }
 
-    pub fn needs_expiry(&self, now: Instant) -> bool {
+    pub(crate) fn needs_expiry(&self, now: Instant) -> bool {
         self.next_expiry.is_some_and(|expiry| now >= expiry)
     }
 
-    pub fn expire(&mut self, now: Instant) {
+    pub(crate) fn expire(&mut self, now: Instant) {
         if self.needs_expiry(now) {
             let removed = &mut self.removed;
             self.entries.retain_mut(|entry| {
@@ -271,7 +272,7 @@ impl KeyStore {
         Ok(())
     }
 
-    pub fn remove(&mut self, blob: &[u8]) -> bool {
+    pub(crate) fn remove(&mut self, blob: &[u8]) -> bool {
         let Some(key) = self.find(blob).map(Arc::clone) else {
             return false;
         };
@@ -293,7 +294,7 @@ impl KeyStore {
         self.entries.iter().map(|entry| (&entry.key, entry.hidden))
     }
 
-    pub fn reload(&mut self, loaded: Self) -> Result<(), IdentityError> {
+    pub(crate) fn reload(&mut self, loaded: Self) -> Result<(), IdentityError> {
         let configured = &loaded.configured;
         let mut entries = Vec::with_capacity(loaded.entries.len());
         for entry in loaded.entries {
@@ -351,7 +352,7 @@ impl KeyStore {
         Ok(())
     }
 
-    pub fn remove_all(&mut self) {
+    pub(crate) fn remove_all(&mut self) {
         self.entries
             .retain(|entry| entry.key.source != KeySource::Runtime);
         for entry in &mut self.entries {
@@ -392,7 +393,7 @@ fn next_expiry(entries: &[Entry]) -> Option<Instant> {
         .min()
 }
 
-pub fn require_regular_file(path: &Path) -> io::Result<()> {
+pub(crate) fn require_regular_file(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_file() {
         Ok(())
     } else {
@@ -427,11 +428,11 @@ fn with_constraints(key: Arc<LoadedKey>, constraints: KeyConstraints) -> Arc<Loa
     })
 }
 
-pub fn read_bounded(path: &Path) -> io::Result<String> {
+pub(crate) fn read_bounded(path: &Path) -> io::Result<String> {
     read_bounded_to(path, MAXIMUM_KEY_FILE_LENGTH)
 }
 
-pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
+pub(crate) fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(untrusted_file_flags())
@@ -461,7 +462,7 @@ pub fn read_bounded_to(path: &Path, maximum: u64) -> io::Result<String> {
     Ok(text)
 }
 
-pub fn sorted_entries(directory: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+pub(crate) fn sorted_entries(directory: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -583,17 +584,17 @@ fn has_files(directory: &Path, matches: impl Fn(&str) -> bool) -> bool {
     }
 }
 
-pub fn has_stored_keys(state: &Path) -> bool {
+pub(crate) fn has_stored_keys(state: &Path) -> bool {
     let is_key = |name: &str| name.ends_with(KEY_SUFFIX);
     has_files(&state.join(KEYS_DIRECTORY), is_key)
         || has_files(&state.join(EXPORTS_DIRECTORY), is_key)
 }
 
-pub fn has_declared_keys(credentials: &Path) -> bool {
+pub(crate) fn has_declared_keys(credentials: &Path) -> bool {
     has_files(credentials, |name| name.starts_with(DECLARED_KEY_PREFIX))
 }
 
-pub fn is_ignored(name: &str) -> bool {
+pub(crate) fn is_ignored(name: &str) -> bool {
     name.starts_with(HIDDEN_PREFIX)
 }
 

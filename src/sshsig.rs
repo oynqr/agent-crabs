@@ -4,8 +4,8 @@ use crate::armor;
 use crate::key::{PublicKey, SignatureError};
 use crate::wire::{self, FormatError, Reader, Writer};
 
-pub const MAGIC: &[u8] = b"SSHSIG";
-pub const VERSION: u32 = 1;
+pub(crate) const MAGIC: &[u8] = b"SSHSIG";
+pub(crate) const VERSION: u32 = 1;
 const ARMOR_LABEL: &str = "SSH SIGNATURE";
 const NOT_SSHSIG: FormatError = FormatError("the data isn't an SSH signature");
 const UNSUPPORTED_VERSION: FormatError = FormatError("the SSH signature version isn't supported");
@@ -28,7 +28,7 @@ impl HashAlgorithm {
         }
     }
 
-    pub fn from_name(name: &str) -> wire::Result<Self> {
+    pub(crate) fn from_name(name: &str) -> wire::Result<Self> {
         match name {
             "sha256" => Ok(Self::Sha256),
             "sha512" => Ok(Self::Sha512),
@@ -36,14 +36,14 @@ impl HashAlgorithm {
         }
     }
 
-    pub const fn output_length(self) -> usize {
+    pub(crate) const fn output_length(self) -> usize {
         match self {
             Self::Sha256 => 32,
             Self::Sha512 => 64,
         }
     }
 
-    pub fn digest(self, message: &[u8]) -> Vec<u8> {
+    pub(crate) fn digest(self, message: &[u8]) -> Vec<u8> {
         match self {
             Self::Sha256 => Sha256::digest(message).to_vec(),
             Self::Sha512 => Sha512::digest(message).to_vec(),

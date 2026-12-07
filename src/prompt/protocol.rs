@@ -6,14 +6,14 @@ use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
 pub const PROTOCOL_VERSION: u32 = 5;
-pub const MAXIMUM_LIST_LENGTH: usize = 64;
-pub const MAXIMUM_TEXT_LENGTH: usize = 1024;
-pub const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
-pub const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
-pub const TRUNCATION_MARK: &str = "...";
+pub(crate) const MAXIMUM_LIST_LENGTH: usize = 64;
+pub(crate) const MAXIMUM_TEXT_LENGTH: usize = 1024;
+pub(crate) const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
+pub(crate) const MAXIMUM_LIST_TEXT_LENGTH: usize = 4096;
+pub(crate) const TRUNCATION_MARK: &str = "...";
 const NUL: char = '\0';
 const NUL_REPLACEMENT: &str = "?";
-pub const MAXIMUM_PIN_LENGTH: usize = 255;
+pub(crate) const MAXIMUM_PIN_LENGTH: usize = 255;
 
 const DAEMON_HELLO: u8 = 1;
 const DAEMON_PROMPT: u8 = 2;
