@@ -229,3 +229,11 @@ I personally set strict guidelines and requirements to ensure decent quality.
 The general design and plan of the project was *not* conceived by Claude, but
 by myself. Furthermore, I actively use and test this application, as it is my
 default SSH agent.
+
+Commit signing
+--------------
+
+All commits in this repository are signed by a shiny new ``ssh-mldsa87-p384``
+key. As GitHub currently does not support this key type, all commits will show
+as ``Unverified`` for now. I would love to post the public key here, but it is
+*large*.
