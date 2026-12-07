@@ -175,6 +175,10 @@ fn seconds() -> RangedU64ValueParser<u64> {
     RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_WAIT_SECONDS)
 }
 
+fn positive_seconds() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(1..=MAXIMUM_WAIT_SECONDS)
+}
+
 fn minutes() -> RangedU64ValueParser<u64> {
     RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_TICKET_MINUTES)
 }
@@ -394,7 +398,7 @@ struct Daemon {
     prompt_socket: Option<PathBuf>,
     #[arg(long, value_name = "path", value_hint = ValueHint::DirPath, help = "Store keys and the salt secret in this directory.")]
     state_directory: Option<PathBuf>,
-    #[arg(long, value_name = "seconds", value_parser = seconds(), help = "Wait this number of seconds for a touch.")]
+    #[arg(long, value_name = "seconds", value_parser = positive_seconds(), help = "Wait this number of seconds for a touch.")]
     touch_timeout: Option<u64>,
     #[arg(
         long,
@@ -1203,6 +1207,19 @@ mod tests {
         assert_eq!(
             parse(["keygen", "-t", "rsa"]).unwrap_err().kind(),
             ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn a_touch_timeout_needs_at_least_one_second() {
+        assert!(parse(["daemon", "--touch-timeout", "0"]).is_err());
+        assert_eq!(
+            parse(["daemon", "--touch-timeout", "1", "--device-wait", "0"]).unwrap(),
+            Command::Daemon(DaemonOptions {
+                touch_timeout: Some(1),
+                device_wait: Some(0),
+                ..DaemonOptions::default()
+            })
         );
     }
 }
