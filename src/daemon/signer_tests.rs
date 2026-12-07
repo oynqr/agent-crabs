@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::enroll::CreateRequest;
+use super::enroll::{self, CreateRequest};
 use super::fido::{AnyTransport, Candidate, DeviceSource, FidoManager, open_candidate};
 use super::keys::{KeyConstraints, KeySource, LoadedKey, SkKey, StoredKey};
 use super::peer::Peer;
@@ -1401,10 +1401,12 @@ fn keygen_asks_the_pin_of_the_touched_security_key_first() {
             _ => Vec::new(),
         }),
     );
-    let created = setup
-        .signer
-        .create(&create_request(true), CompositeSeed::generate().unwrap())
-        .unwrap();
+    let created = enroll::create(
+        &setup.signer,
+        &create_request(true),
+        CompositeSeed::generate().unwrap(),
+    )
+    .unwrap();
     let labels: Vec<String> = created
         .file
         .wraps()
@@ -1441,11 +1443,13 @@ fn keygen_stops_when_the_choice_of_the_security_key_is_cancelled() {
             _ => Vec::new(),
         }),
     );
-    let error = setup
-        .signer
-        .create(&create_request(true), CompositeSeed::generate().unwrap())
-        .unwrap_err()
-        .to_string();
+    let error = enroll::create(
+        &setup.signer,
+        &create_request(true),
+        CompositeSeed::generate().unwrap(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(error.contains(&SignError::Declined.to_string()), "{error}");
     assert_eq!(prompt_kinds(&broker)[0], "Select");
     assert!(
@@ -1474,10 +1478,12 @@ fn keygen_asks_to_choose_before_each_pin_while_two_security_keys_remain() {
             _ => Vec::new(),
         }),
     );
-    let created = setup
-        .signer
-        .create(&create_request(true), CompositeSeed::generate().unwrap())
-        .unwrap();
+    let created = enroll::create(
+        &setup.signer,
+        &create_request(true),
+        CompositeSeed::generate().unwrap(),
+    )
+    .unwrap();
     assert_eq!(created.file.wraps().len(), 3);
     let kinds = prompt_kinds(&broker);
     assert_eq!(kinds.iter().filter(|kind| *kind == "Select").count(), 2);
@@ -1501,10 +1507,12 @@ fn keygen_asks_to_choose_before_each_pin_while_two_security_keys_remain() {
 fn keygen_without_pins_does_not_ask_to_choose() {
     let setup = setup(vec![soft(Config::default()), soft(Config::default())]);
     let broker = connect(&setup.registry, silent());
-    let created = setup
-        .signer
-        .create(&create_request(false), CompositeSeed::generate().unwrap())
-        .unwrap();
+    let created = enroll::create(
+        &setup.signer,
+        &create_request(false),
+        CompositeSeed::generate().unwrap(),
+    )
+    .unwrap();
     assert_eq!(created.file.wraps().len(), 2);
     assert!(!prompt_kinds(&broker).iter().any(|kind| kind == "Select"));
 }

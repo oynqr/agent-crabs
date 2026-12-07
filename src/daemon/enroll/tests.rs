@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::keys::{KeyConstraints, KeySource, StoredKey};
-use super::super::server::Signer as _;
 use super::super::signer_tests::{
     MESSAGE, SALT, connect, loaded, pin_responder, prompt_kinds, setup, sign, silent, soft,
     with_pin,
@@ -12,7 +11,9 @@ use crate::composite::mldsa87_p384::{self, Mldsa87P384Secret};
 use crate::composite::{self, CompositeSeed};
 use crate::ctap::emulator::Config;
 use crate::key::PublicKey;
-use crate::keyfile::{AnyKeyFile, KeyFile, Mldsa87P384KeyFile};
+use crate::keyfile::{
+    AnyKeyFile, KeyFile, Mldsa44Ed25519Algorithm, Mldsa87P384Algorithm, Mldsa87P384KeyFile,
+};
 use crate::prompt::DaemonMessage;
 
 const NEW_SEED: [u8; composite::SEED_LENGTH] = [0x77; composite::SEED_LENGTH];
@@ -48,7 +49,7 @@ fn every_connected_security_key_can_decrypt_a_new_key() {
     let second = soft(Config::default());
     let both = setup(vec![first.clone(), second.clone()]);
     let broker = connect(&both.registry, silent());
-    let created = both.signer.create(&request(2, false), seed()).unwrap();
+    let created = create(&both.signer, &request(2, false), seed()).unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(created.skipped, Vec::<String>::new());
     assert_eq!(created.file.comment(), NEW_COMMENT);
@@ -102,9 +103,7 @@ fn every_connected_security_key_can_decrypt_a_new_key() {
 fn too_few_security_keys_stop_the_key_before_a_touch() {
     let single = setup(vec![soft(Config::default())]);
     let broker = connect(&single.registry, silent());
-    let error = single
-        .signer
-        .create(&request(2, false), seed())
+    let error = create(&single.signer, &request(2, false), seed())
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -120,7 +119,7 @@ fn user_verification_asks_for_the_pin_once() {
     let device = with_pin(Config::default());
     let single = setup(vec![device]);
     let broker = connect(&single.registry, pin_responder());
-    let created = single.signer.create(&request(1, true), seed()).unwrap();
+    let created = create(&single.signer, &request(1, true), seed()).unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     let kinds = prompt_kinds(&broker);
     assert_eq!(count(&kinds, "Pin"), 1, "{kinds:?}");
@@ -141,7 +140,7 @@ fn a_pin_for_creation_does_not_make_the_key_need_the_pin() {
     });
     let single = setup(vec![device]);
     let _broker = connect(&single.registry, pin_responder());
-    let created = single.signer.create(&request(1, false), seed()).unwrap();
+    let created = create(&single.signer, &request(1, false), seed()).unwrap();
     let flags = created.file.wraps()[0].credential.flags;
     assert!(!flags.uv_required());
     let key = loaded(created.file);
@@ -153,9 +152,7 @@ fn a_pin_for_creation_does_not_make_the_key_need_the_pin() {
 fn without_a_prompt_program_no_key_is_made() {
     let single = setup(vec![soft(Config::default())]);
     assert_eq!(
-        single
-            .signer
-            .create(&request(1, false), seed())
+        create(&single.signer, &request(1, false), seed())
             .unwrap_err()
             .to_string(),
         NO_PROMPT_BROKER
@@ -190,11 +187,11 @@ fn a_new_security_key_can_decrypt_an_existing_key() {
     let second = soft(Config::default());
     let old = setup(vec![first.clone()]);
     let _old_broker = connect(&old.registry, silent());
-    let created = old.signer.create(&request(1, false), seed()).unwrap();
+    let created = create(&old.signer, &request(1, false), seed()).unwrap();
     let key = loaded(created.file);
     let both = setup(vec![first, second.clone()]);
     let broker = connect(&both.registry, silent());
-    let added = both.signer.add(&add_request(&key)).unwrap();
+    let added = add(&both.signer, &add_request(&key)).unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(added.label, "soft 1");
     let labels: Vec<&str> = added
@@ -217,13 +214,11 @@ fn a_security_key_that_the_key_uses_is_not_added_again() {
     let first = soft(Config::default());
     let single = setup(vec![first]);
     let broker = connect(&single.registry, silent());
-    let created = single.signer.create(&request(1, false), seed()).unwrap();
+    let created = create(&single.signer, &request(1, false), seed()).unwrap();
     let key = loaded(created.file);
     std::thread::sleep(PROMPT_SETTLE);
     let before = prompt_kinds(&broker).len();
-    let error = single
-        .signer
-        .add(&add_request(&key))
+    let error = add::<Mldsa44Ed25519Algorithm>(&single.signer, &add_request(&key))
         .unwrap_err()
         .to_string();
     assert_eq!(error, SignError::NoNewDevice.to_string());
@@ -237,30 +232,26 @@ fn a_pin_protected_key_asks_for_the_pin_to_exclude_its_credentials() {
     let second = soft(Config::default());
     let old = setup(vec![first.clone()]);
     let _old_broker = connect(&old.registry, pin_responder());
-    let created = old.signer.create(&request(1, true), seed()).unwrap();
+    let created = create(&old.signer, &request(1, true), seed()).unwrap();
     assert!(created.file.wraps()[0].credential.flags.cred_protect_pin());
     let key = loaded(created.file);
     let only_first = setup(vec![first]);
     let _broker = connect(&only_first.registry, pin_responder());
-    let error = only_first
-        .signer
-        .add(&add_request(&key))
+    let error = add::<Mldsa44Ed25519Algorithm>(&only_first.signer, &add_request(&key))
         .unwrap_err()
         .to_string();
     assert_eq!(error, SignError::Excluded.to_string());
     let only_second = setup(vec![second.clone()]);
     let _broker = connect(&only_second.registry, silent());
     assert_eq!(
-        only_second
-            .signer
-            .add(&add_request(&key))
+        add::<Mldsa44Ed25519Algorithm>(&only_second.signer, &add_request(&key))
             .unwrap_err()
             .to_string(),
         SignError::NoDevice.to_string()
     );
 }
 
-fn prove_request(key: &Arc<LoadedKey>, file: KeyFile) -> ProveRequest<'static> {
+fn prove_request(key: &Arc<LoadedKey>, file: KeyFile) -> ProveRequest<'static, KeyFile> {
     ProveRequest {
         key: Arc::clone(key),
         file,
@@ -281,26 +272,21 @@ fn a_proof_needs_a_security_key_of_the_remaining_wraps() {
     let second = soft(Config::default());
     let both = setup(vec![first.clone(), second.clone()]);
     let _broker = connect(&both.registry, silent());
-    let created = both.signer.create(&request(2, false), seed()).unwrap();
+    let created = create(&both.signer, &request(2, false), seed()).unwrap();
     let mut remaining = created.file.clone();
     remaining.remove_wrap(0).unwrap();
     let key = loaded(created.file);
     let only_first = setup(vec![first]);
     let _first_broker = connect(&only_first.registry, silent());
     assert_eq!(
-        only_first
-            .signer
-            .prove(prove_request(&key, remaining.clone()))
+        prove(&only_first.signer, prove_request(&key, remaining.clone()))
             .unwrap_err()
             .to_string(),
         SignError::NoDevice.to_string()
     );
     let only_second = setup(vec![second]);
     let broker = connect(&only_second.registry, silent());
-    only_second
-        .signer
-        .prove(prove_request(&key, remaining))
-        .unwrap();
+    prove(&only_second.signer, prove_request(&key, remaining)).unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(count(&prompt_kinds(&broker), "Touch"), 1);
 }
@@ -314,10 +300,14 @@ fn a_security_key_with_always_uv_can_be_added() {
     });
     let old = setup(vec![first.clone()]);
     let _old_broker = connect(&old.registry, silent());
-    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let key = loaded(
+        create(&old.signer, &request(1, false), seed())
+            .unwrap()
+            .file,
+    );
     let both = setup(vec![first, strict.clone()]);
     let _broker = connect(&both.registry, pin_responder());
-    let added = both.signer.add(&add_request(&key)).unwrap();
+    let added = add(&both.signer, &add_request(&key)).unwrap();
     let flags = added.file.wraps()[1].credential.flags;
     assert!(flags.uv_required());
     let new_key = loaded(added.file);
@@ -332,14 +322,10 @@ fn a_key_that_always_needs_the_pin_gets_no_weaker_security_key() {
     let device = with_pin(Config::default());
     let single = setup(vec![device]);
     let _broker = connect(&single.registry, pin_responder());
-    let strict = single
-        .signer
-        .create(&request(1, true), seed())
+    let strict = create(&single.signer, &request(1, true), seed())
         .unwrap()
         .file;
-    let plain = single
-        .signer
-        .create(&request(1, false), seed())
+    let plain = create(&single.signer, &request(1, false), seed())
         .unwrap()
         .file;
     assert!(wrap_verification(&strict, false));
@@ -353,18 +339,21 @@ fn a_mixed_key_excludes_its_pin_protected_credential() {
     let protected = with_pin(Config::default());
     let old = setup(vec![plain.clone()]);
     let _old_broker = connect(&old.registry, silent());
-    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let key = loaded(
+        create(&old.signer, &request(1, false), seed())
+            .unwrap()
+            .file,
+    );
     let both = setup(vec![plain, protected]);
     let _broker = connect(&both.registry, pin_responder());
     let mut strict = add_request(&key);
     strict.user_verification = true;
-    let added = both.signer.add(&strict).unwrap();
+    let added = add(&both.signer, &strict).unwrap();
     assert!(added.file.wraps()[1].credential.flags.cred_protect_pin());
     assert!(!added.file.wraps()[0].credential.flags.uv_required());
     let mixed = loaded(added.file);
     assert_eq!(
-        both.signer
-            .add(&add_request(&mixed))
+        add::<Mldsa44Ed25519Algorithm>(&both.signer, &add_request(&mixed))
             .unwrap_err()
             .to_string(),
         SignError::Excluded.to_string()
@@ -376,14 +365,12 @@ fn a_key_that_always_needs_the_pin_skips_a_security_key_without_a_pin() {
     let first = with_pin(Config::default());
     let old = setup(vec![first.clone()]);
     let _old_broker = connect(&old.registry, pin_responder());
-    let key = loaded(old.signer.create(&request(1, true), seed()).unwrap().file);
+    let key = loaded(create(&old.signer, &request(1, true), seed()).unwrap().file);
     let plain = soft(Config::default());
     let mixed = setup(vec![first.clone(), plain]);
     let _mixed_broker = connect(&mixed.registry, pin_responder());
     assert_eq!(
-        mixed
-            .signer
-            .add(&add_request(&key))
+        add::<Mldsa44Ed25519Algorithm>(&mixed.signer, &add_request(&key))
             .unwrap_err()
             .to_string(),
         SignError::NoVerifyingDevice.to_string()
@@ -391,9 +378,7 @@ fn a_key_that_always_needs_the_pin_skips_a_security_key_without_a_pin() {
     let only_first = setup(vec![first]);
     let _first_broker = connect(&only_first.registry, pin_responder());
     assert_eq!(
-        only_first
-            .signer
-            .add(&add_request(&key))
+        add::<Mldsa44Ed25519Algorithm>(&only_first.signer, &add_request(&key))
             .unwrap_err()
             .to_string(),
         SignError::Excluded.to_string()
@@ -405,14 +390,20 @@ fn a_security_key_without_a_pin_is_refused_before_a_touch() {
     let first = soft(Config::default());
     let old = setup(vec![first.clone()]);
     let _old_broker = connect(&old.registry, silent());
-    let key = loaded(old.signer.create(&request(1, false), seed()).unwrap().file);
+    let key = loaded(
+        create(&old.signer, &request(1, false), seed())
+            .unwrap()
+            .file,
+    );
     let plain = soft(Config::default());
     let both = setup(vec![first, plain]);
     let broker = connect(&both.registry, silent());
     let mut strict = add_request(&key);
     strict.user_verification = true;
     assert_eq!(
-        both.signer.add(&strict).unwrap_err().to_string(),
+        add::<Mldsa44Ed25519Algorithm>(&both.signer, &strict)
+            .unwrap_err()
+            .to_string(),
         SignError::NoVerifyingDevice.to_string()
     );
     std::thread::sleep(PROMPT_SETTLE);
@@ -444,10 +435,7 @@ fn mldsa87_p384_keys_are_made_extended_and_proved_with_security_keys() {
     let second = soft(Config::default());
     let old = setup(vec![first.clone()]);
     let old_broker = connect(&old.registry, silent());
-    let created = old
-        .signer
-        .create_mldsa87_p384(&request(1, false), mldsa87_p384_secret())
-        .unwrap();
+    let created = create(&old.signer, &request(1, false), mldsa87_p384_secret()).unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(created.file.comment(), NEW_COMMENT);
     assert_eq!(
@@ -469,12 +457,14 @@ fn mldsa87_p384_keys_are_made_extended_and_proved_with_security_keys() {
     }));
     let key = loaded_mldsa87_p384(created.file);
     assert_eq!(
-        old.signer.add(&add_request(&key)).unwrap_err().to_string(),
+        add::<Mldsa44Ed25519Algorithm>(&old.signer, &add_request(&key))
+            .unwrap_err()
+            .to_string(),
         SignError::NotEncrypted.to_string()
     );
     let both = setup(vec![first, second.clone()]);
     let _broker = connect(&both.registry, silent());
-    let added = both.signer.add_mldsa87_p384(&add_request(&key)).unwrap();
+    let added = add::<Mldsa87P384Algorithm>(&both.signer, &add_request(&key)).unwrap();
     assert_eq!(added.label, "soft 1");
     assert_eq!(added.file.wraps().len(), 2);
     let new_key = loaded_mldsa87_p384(added.file.clone());
@@ -484,8 +474,9 @@ fn mldsa87_p384_keys_are_made_extended_and_proved_with_security_keys() {
     new_key.public_key.verify(MESSAGE, &blob).unwrap();
     let mut remaining = added.file;
     remaining.remove_wrap(0).unwrap();
-    only.signer
-        .prove_mldsa87_p384(ProveRequest {
+    prove(
+        &only.signer,
+        ProveRequest {
             key: Arc::clone(&new_key),
             file: remaining,
             operation: "remove a security key".into(),
@@ -496,8 +487,9 @@ fn mldsa87_p384_keys_are_made_extended_and_proved_with_security_keys() {
                 gid: 0,
             },
             client: None,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     std::thread::sleep(PROMPT_SETTLE);
     assert_eq!(count(&prompt_kinds(&only_broker), "Touch"), 2);
 }
@@ -507,16 +499,12 @@ fn security_keys_are_added_only_with_the_method_of_the_key_type() {
     let single = setup(vec![soft(Config::default())]);
     let _broker = connect(&single.registry, silent());
     let key = loaded(
-        single
-            .signer
-            .create(&request(1, false), seed())
+        create(&single.signer, &request(1, false), seed())
             .unwrap()
             .file,
     );
     assert_eq!(
-        single
-            .signer
-            .add_mldsa87_p384(&add_request(&key))
+        add::<Mldsa87P384Algorithm>(&single.signer, &add_request(&key))
             .unwrap_err()
             .to_string(),
         SignError::NotEncrypted.to_string()

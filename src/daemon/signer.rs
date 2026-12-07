@@ -10,7 +10,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use super::enroll::{self, AddRequest, Added, CreateRequest, Created, ProveRequest};
+use super::enroll::{self, AddRequest, Added, CreateRequest, Created, NewSecret, ProveRequest};
 use super::fido::{Candidate, DeviceSource, FidoManager, open_deadline};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
@@ -18,8 +18,6 @@ use super::manage::ManageError;
 use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
-use crate::composite::CompositeSeed;
-use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::ctap::credential::{self, CLIENT_DATA_HASH_LENGTH, GetAssertion, Verification};
 use crate::ctap::device::{
     STATUS_NO_CREDENTIALS, STATUS_PIN_AUTH_BLOCKED, STATUS_PIN_BLOCKED, STATUS_PIN_INVALID,
@@ -32,8 +30,8 @@ use crate::ctap::select::{self, PlanError, UvPlan};
 use crate::ctap::{CtapError, NoObserver, Observer};
 use crate::key::{self, Fingerprint, PublicKey, SK_ED25519_ALGORITHM};
 use crate::keyfile::{
-    CompositeAlgorithm, HmacSecretOutput, KeyFileError, KeyFileOf, Mldsa44Ed25519Algorithm,
-    Mldsa87P384Algorithm, RP_ID, SaltSecret,
+    AnyKeyFile, CompositeAlgorithm, HmacSecretOutput, KeyFileError, KeyFileOf,
+    Mldsa44Ed25519Algorithm, Mldsa87P384Algorithm, RP_ID, SaltSecret,
 };
 use crate::prompt::protocol::{KeyDescription, Purpose, TicketUse};
 use crate::prompt::{Answer, BrokerRegistry, PendingPrompt, Prompt, PromptKind};
@@ -1116,38 +1114,61 @@ impl Signer for FidoSigner {
     fn create(
         &self,
         request: &CreateRequest<'_>,
-        seed: CompositeSeed,
+        secret: NewSecret,
     ) -> Result<Created, ManageError> {
-        enroll::create(self, request, seed)
+        match secret {
+            NewSecret::MlDsa44Ed25519(seed) => {
+                enroll::create(self, request, seed).map(Created::any)
+            }
+            NewSecret::MlDsa87P384(secret) => {
+                enroll::create(self, request, secret).map(Created::any)
+            }
+        }
     }
 
     fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
-        enroll::add(self, request)
+        match &request.key.stored {
+            StoredKey::Mldsa87P384(_) => {
+                enroll::add::<Mldsa87P384Algorithm>(self, request).map(Added::any)
+            }
+            StoredKey::Composite(_) | StoredKey::Sk(_) => {
+                enroll::add::<Mldsa44Ed25519Algorithm>(self, request).map(Added::any)
+            }
+        }
     }
 
     fn prove(&self, request: ProveRequest<'_>) -> Result<(), ManageError> {
-        enroll::prove(self, request)
-    }
-
-    fn create_mldsa87_p384(
-        &self,
-        request: &CreateRequest<'_>,
-        secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
-        enroll::create(self, request, secret)
-    }
-
-    fn add_mldsa87_p384(
-        &self,
-        request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
-        enroll::add(self, request)
-    }
-
-    fn prove_mldsa87_p384(
-        &self,
-        request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), ManageError> {
-        enroll::prove(self, request)
+        let ProveRequest {
+            key,
+            file,
+            operation,
+            salt_secret,
+            peer,
+            client,
+        } = request;
+        match file {
+            AnyKeyFile::MlDsa44Ed25519(file) => enroll::prove(
+                self,
+                ProveRequest {
+                    key,
+                    file,
+                    operation,
+                    salt_secret,
+                    peer,
+                    client,
+                },
+            ),
+            AnyKeyFile::MlDsa87P384(file) => enroll::prove(
+                self,
+                ProveRequest {
+                    key,
+                    file,
+                    operation,
+                    salt_secret,
+                    peer,
+                    client,
+                },
+            ),
+        }
     }
 }

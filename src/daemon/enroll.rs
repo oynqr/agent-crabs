@@ -10,6 +10,8 @@ use super::log;
 use super::manage::ManageError;
 use super::peer::Peer;
 use super::signer::{FidoSigner, Interaction, Job, SignError, can_verify_user};
+use crate::composite::CompositeSeed;
+use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::ctap::credential::{
     self, CRED_PROTECT_UV_OPTIONAL_WITH_LIST, CRED_PROTECT_UV_REQUIRED, GetAssertion,
     MakeCredential, Verification,
@@ -22,9 +24,9 @@ use crate::ctap::pin::{
 use crate::ctap::select::{self, UvPlan};
 use crate::ctap::{CtapError, Info, NoObserver};
 use crate::keyfile::{
-    AlgorithmSecret, CompositeAlgorithm, Credential, HmacSecretOutput, KeyFileError, KeyFileOf,
-    MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, Mldsa44Ed25519Algorithm, NewKeyFile, PendingWrap, RP_ID,
-    SaltSecret, WrapFlags,
+    AlgorithmSecret, AnyKeyFile, CompositeAlgorithm, Credential, HmacSecretOutput, KeyFileError,
+    KeyFileOf, MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, NewKeyFile, PendingWrap, RP_ID, SaltSecret,
+    WrapFlags,
 };
 use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
@@ -48,10 +50,24 @@ pub struct CreateRequest<'a> {
     pub client: Option<BorrowedFd<'a>>,
 }
 
+pub enum NewSecret {
+    MlDsa44Ed25519(CompositeSeed),
+    MlDsa87P384(Mldsa87P384Secret),
+}
+
 #[derive(Debug)]
-pub struct Created<K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
-    pub file: KeyFileOf<K>,
+pub struct Created<F = AnyKeyFile> {
+    pub file: F,
     pub(crate) skipped: Vec<String>,
+}
+
+impl<F: Into<AnyKeyFile>> Created<F> {
+    pub(crate) fn any(self) -> Created {
+        Created {
+            file: self.file.into(),
+            skipped: self.skipped,
+        }
+    }
 }
 
 pub fn label(name: &str) -> String {
@@ -150,7 +166,7 @@ impl<S: AlgorithmSecret> Enrolment<S> {
         Ok(chosen)
     }
 
-    fn run(mut self) -> Result<Created<S::Algorithm>, SignError> {
+    fn run(mut self) -> Result<Created<KeyFileOf<S::Algorithm>>, SignError> {
         if self.interaction.client_gone() {
             return Err(SignError::Declined);
         }
@@ -355,10 +371,10 @@ pub fn create<S>(
     signer: &FidoSigner,
     request: &CreateRequest<'_>,
     seed: S,
-) -> Result<Created<S::Algorithm>, ManageError>
+) -> Result<Created<KeyFileOf<S::Algorithm>>, ManageError>
 where
     S: AlgorithmSecret + Send + 'static,
-    Created<S::Algorithm>: Send,
+    Created<KeyFileOf<S::Algorithm>>: Send,
 {
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());
@@ -427,9 +443,18 @@ pub struct AddRequest<'a> {
 }
 
 #[derive(Debug)]
-pub struct Added<K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
-    pub file: KeyFileOf<K>,
+pub struct Added<F = AnyKeyFile> {
+    pub file: F,
     pub label: String,
+}
+
+impl<F: Into<AnyKeyFile>> Added<F> {
+    pub(crate) fn any(self) -> Added {
+        Added {
+            file: self.file.into(),
+            label: self.label,
+        }
+    }
 }
 
 fn probe_ids<K: CompositeAlgorithm>(file: &KeyFileOf<K>) -> Vec<&[u8]> {
@@ -535,7 +560,7 @@ impl Addition {
         Ok((candidates, !unverified.is_empty(), holder_found))
     }
 
-    fn run<K: StoredAlgorithm>(mut self) -> Result<Added<K>, SignError> {
+    fn run<K: StoredAlgorithm>(mut self) -> Result<Added<KeyFileOf<K>>, SignError> {
         if self.job.client_gone() {
             return Err(SignError::Declined);
         }
@@ -617,16 +642,19 @@ fn key_interaction(
     signer.interaction(template, requester_pidfd, client)
 }
 
-pub struct ProveRequest<'a, K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
+pub struct ProveRequest<'a, F = AnyKeyFile> {
     pub key: Arc<LoadedKey>,
-    pub file: KeyFileOf<K>,
+    pub file: F,
     pub(crate) operation: String,
     pub salt_secret: Arc<SaltSecret>,
     pub peer: Peer,
     pub client: Option<BorrowedFd<'a>>,
 }
 
-pub(crate) fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), ManageError>
+pub(crate) fn prove<K>(
+    signer: &FidoSigner,
+    request: ProveRequest<'_, KeyFileOf<K>>,
+) -> Result<(), ManageError>
 where
     K: CompositeAlgorithm + 'static,
     KeyFileOf<K>: Send,
@@ -679,10 +707,13 @@ where
     }
 }
 
-pub fn add<K>(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added<K>, ManageError>
+pub fn add<K>(
+    signer: &FidoSigner,
+    request: &AddRequest<'_>,
+) -> Result<Added<KeyFileOf<K>>, ManageError>
 where
     K: StoredAlgorithm + 'static,
-    Added<K>: Send,
+    Added<KeyFileOf<K>>: Send,
 {
     if !signer.is_registered() {
         return Err(NO_PROMPT_BROKER.into());

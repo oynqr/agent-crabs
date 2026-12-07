@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::activation::{SocketIndices, socket_indices};
-use super::enroll::{AddRequest, Added, CreateRequest, Created, ProveRequest};
+use super::enroll::{AddRequest, Added, CreateRequest, Created, NewSecret, ProveRequest};
 use super::first_path;
 use super::keys::StoredAlgorithm;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
@@ -38,10 +38,10 @@ use crate::client::forget_message;
 use crate::composite::CompositeSeed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{PublicKey, SK_ED25519_ALGORITHM};
+use crate::keyfile::{AnyKeyFile, KeyFileOf, Mldsa87P384Algorithm, Mldsa87P384KeyFile};
 use crate::keyfile::{
     Credential, HmacSecretOutput, KeyFile, NewKeyFile, RP_ID, SECRET_LENGTH, SaltSecret, WrapFlags,
 };
-use crate::keyfile::{Mldsa87P384Algorithm, Mldsa87P384KeyFile};
 use crate::manage::{
     self, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, IMPORT_EXTENSION, KEYGEN_EXTENSION,
     KeyAlgorithm, LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION,
@@ -1834,8 +1834,70 @@ impl Signer for Arc<CreatingSigner> {
     fn create(
         &self,
         request: &CreateRequest<'_>,
-        seed: CompositeSeed,
+        secret: NewSecret,
     ) -> Result<Created, ManageError> {
+        match secret {
+            NewSecret::MlDsa44Ed25519(seed) => {
+                Ok(self.create_mldsa44_ed25519(request, &seed).any())
+            }
+            NewSecret::MlDsa87P384(secret) => Ok(self.create_mldsa87_p384(request, &secret).any()),
+        }
+    }
+
+    fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
+        match &request.key.stored {
+            StoredKey::Mldsa87P384(_) => self
+                .add_wrap_of::<Mldsa87P384Algorithm>(request)
+                .map(Added::any),
+            StoredKey::Composite(_) | StoredKey::Sk(_) => self.add_wrap(request).map(Added::any),
+        }
+    }
+
+    fn prove(&self, request: ProveRequest<'_>) -> Result<(), ManageError> {
+        self.proved.lock().unwrap().push(request.file.wraps().len());
+        if matches!(request.file, AnyKeyFile::MlDsa87P384(_)) {
+            return Ok(());
+        }
+        if self.refuse_proof.load(Ordering::SeqCst) {
+            return Err(REFUSED_PROOF.into());
+        }
+        if self.change_file.load(Ordering::SeqCst) {
+            fs::write(&request.key.path, CHANGED_KEY_TEXT).unwrap();
+        }
+        if self.change_salt_in_proof.load(Ordering::SeqCst) {
+            fs::remove_file(&request.key.path).unwrap();
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
+        }
+        self.lock_if_asked();
+        Ok(())
+    }
+
+    fn forget(&self, scope: Forget) -> usize {
+        self.forgotten.lock().unwrap().push(scope);
+        let probe = self.probe_in_forget.lock().unwrap().take();
+        if let Some(key) = probe {
+            let daemon = self
+                .daemon
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap();
+            daemon.dispatch(&sign_message(&key, b"probe"), own_peer(), None);
+        }
+        0
+    }
+}
+
+impl CreatingSigner {
+    fn create_mldsa44_ed25519(
+        &self,
+        request: &CreateRequest<'_>,
+        seed: &CompositeSeed,
+    ) -> Created<KeyFile> {
         self.created.fetch_add(1, Ordering::SeqCst);
         if self.change_salt {
             let daemon = self
@@ -1857,7 +1919,7 @@ impl Signer for Arc<CreatingSigner> {
         };
         let file = new
             .finish(
-                &seed,
+                seed,
                 request.comment,
                 vec![(
                     credential,
@@ -1866,42 +1928,17 @@ impl Signer for Arc<CreatingSigner> {
                 )],
             )
             .unwrap();
-        Ok(Created {
+        Created {
             file,
             skipped: vec![SKIPPED_DEVICE.into()],
-        })
-    }
-
-    fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
-        self.add_wrap(request)
-    }
-
-    fn prove(&self, request: ProveRequest<'_>) -> Result<(), ManageError> {
-        self.proved.lock().unwrap().push(request.file.wraps().len());
-        if self.refuse_proof.load(Ordering::SeqCst) {
-            return Err(REFUSED_PROOF.into());
         }
-        if self.change_file.load(Ordering::SeqCst) {
-            fs::write(&request.key.path, CHANGED_KEY_TEXT).unwrap();
-        }
-        if self.change_salt_in_proof.load(Ordering::SeqCst) {
-            fs::remove_file(&request.key.path).unwrap();
-            let daemon = self
-                .daemon
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .unwrap();
-            management_call(&daemon, root_peer(), SALT_GENERATE_EXTENSION, &[]).unwrap();
-        }
-        self.lock_if_asked();
-        Ok(())
     }
 
     fn create_mldsa87_p384(
         &self,
         request: &CreateRequest<'_>,
-        secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
+        secret: &Mldsa87P384Secret,
+    ) -> Created<Mldsa87P384KeyFile> {
         self.created.fetch_add(1, Ordering::SeqCst);
         let new = NewKeyFile::new(&request.salt_secret).unwrap();
         let pending = new.prepare_wrap(&request.salt_secret).unwrap();
@@ -1914,7 +1951,7 @@ impl Signer for Arc<CreatingSigner> {
         };
         let file = new
             .finish(
-                &secret,
+                secret,
                 request.comment,
                 vec![(
                     credential,
@@ -1923,47 +1960,16 @@ impl Signer for Arc<CreatingSigner> {
                 )],
             )
             .unwrap();
-        Ok(Created {
+        Created {
             file,
             skipped: vec![SKIPPED_DEVICE.into()],
-        })
-    }
-
-    fn add_mldsa87_p384(
-        &self,
-        request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
-        self.add_wrap_of(request)
-    }
-
-    fn prove_mldsa87_p384(
-        &self,
-        request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), ManageError> {
-        self.proved.lock().unwrap().push(request.file.wraps().len());
-        Ok(())
-    }
-
-    fn forget(&self, scope: Forget) -> usize {
-        self.forgotten.lock().unwrap().push(scope);
-        let probe = self.probe_in_forget.lock().unwrap().take();
-        if let Some(key) = probe {
-            let daemon = self
-                .daemon
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .unwrap();
-            daemon.dispatch(&sign_message(&key, b"probe"), own_peer(), None);
         }
-        0
     }
-}
 
-impl CreatingSigner {
     fn add_wrap_of<K: StoredAlgorithm>(
         &self,
         request: &AddRequest<'_>,
-    ) -> Result<Added<K>, ManageError> {
+    ) -> Result<Added<KeyFileOf<K>>, ManageError> {
         let round = self.added.fetch_add(1, Ordering::SeqCst);
         let Some(stored) = K::stored_file(&request.key.stored) else {
             return Err("the key is not encrypted".into());
@@ -2007,7 +2013,7 @@ impl CreatingSigner {
         }
     }
 
-    fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
+    fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added<KeyFile>, ManageError> {
         let round = self.added.fetch_add(1, Ordering::SeqCst);
         let StoredKey::Composite(stored) = &request.key.stored else {
             return Err("the key is not encrypted".into());

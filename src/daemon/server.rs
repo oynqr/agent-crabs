@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 
 use super::activation::Listeners;
 use super::destination;
-use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION, ProveRequest};
+use super::enroll::{
+    AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION, NewSecret, ProveRequest,
+};
 use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyState, KeyStore, LoadedKey, StoredKey};
 use super::lock::LockError;
@@ -34,10 +36,7 @@ use crate::agent::message::{
 };
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
-use crate::composite::CompositeSeed;
-use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{Fingerprint, PublicKey, UserCertificate};
-use crate::keyfile::Mldsa87P384Algorithm;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION,
     IMPORT_EXTENSION, KEYGEN_EXTENSION, LIST_EXTENSION, Made, Outcome, SALT_EXPORT_EXTENSION,
@@ -97,7 +96,7 @@ pub trait Signer: Send + Sync {
     fn create(
         &self,
         _request: &CreateRequest<'_>,
-        _seed: CompositeSeed,
+        _secret: NewSecret,
     ) -> Result<Created, ManageError> {
         Err(NO_KEY_CREATION.into())
     }
@@ -107,28 +106,6 @@ pub trait Signer: Send + Sync {
     }
 
     fn prove(&self, _request: ProveRequest<'_>) -> Result<(), ManageError> {
-        Err(NO_KEY_CREATION.into())
-    }
-
-    fn create_mldsa87_p384(
-        &self,
-        _request: &CreateRequest<'_>,
-        _secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
-        Err(NO_KEY_CREATION.into())
-    }
-
-    fn add_mldsa87_p384(
-        &self,
-        _request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
-        Err(NO_KEY_CREATION.into())
-    }
-
-    fn prove_mldsa87_p384(
-        &self,
-        _request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 }

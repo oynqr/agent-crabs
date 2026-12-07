@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
-use super::enroll::{AddRequest, CreateRequest, ProveRequest, label};
+use super::enroll::{AddRequest, CreateRequest, NewSecret, ProveRequest, label};
 use super::keys::{
     self, DECLARED_KEY_PREFIX, KEY_SUFFIX, KEYS_DIRECTORY, KeySource, KeyState, KeyStore,
 };
@@ -97,11 +97,6 @@ impl From<SignError> for ManageError {
     fn from(error: SignError) -> Self {
         Self::Sign(error)
     }
-}
-
-enum NewSecret {
-    MlDsa44Ed25519(CompositeSeed),
-    MlDsa87P384(Mldsa87P384Secret),
 }
 
 pub struct Management {
@@ -234,24 +229,14 @@ fn prove(
     operation: String,
     salt_secret: Arc<SaltSecret>,
 ) -> Result<(), ManageError> {
-    match file {
-        AnyKeyFile::MlDsa44Ed25519(file) => caller.signer.prove(ProveRequest {
-            key: Arc::clone(key),
-            file,
-            operation,
-            salt_secret,
-            peer: caller.peer,
-            client: caller.client,
-        }),
-        AnyKeyFile::MlDsa87P384(file) => caller.signer.prove_mldsa87_p384(ProveRequest {
-            key: Arc::clone(key),
-            file,
-            operation,
-            salt_secret,
-            peer: caller.peer,
-            client: caller.client,
-        }),
-    }
+    caller.signer.prove(ProveRequest {
+        key: Arc::clone(key),
+        file,
+        operation,
+        salt_secret,
+        peer: caller.peer,
+        client: caller.client,
+    })
 }
 
 fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, ManageError> {
@@ -521,18 +506,8 @@ impl Management {
             peer: caller.peer,
             client: caller.client,
         };
-        let (file, skipped_devices) = match new_secret {
-            NewSecret::MlDsa44Ed25519(seed) => {
-                let created = caller.signer.create(&create_request, seed)?;
-                (AnyKeyFile::from(created.file), created.skipped)
-            }
-            NewSecret::MlDsa87P384(key_secret) => {
-                let created = caller
-                    .signer
-                    .create_mldsa87_p384(&create_request, key_secret)?;
-                (AnyKeyFile::from(created.file), created.skipped)
-            }
-        };
+        let created = caller.signer.create(&create_request, new_secret)?;
+        let (file, skipped_devices) = (created.file, created.skipped);
         for skipped in &skipped_devices {
             notes.push(format!(
                 "The security key {} doesn't support the hmac-secret extension, so the key doesn't use it.",
@@ -566,16 +541,8 @@ impl Management {
             peer: caller.peer,
             client: caller.client,
         };
-        let (added_file, added_label) = match original {
-            AnyKeyFile::MlDsa44Ed25519(_) => {
-                let added = caller.signer.add(&add_request)?;
-                (AnyKeyFile::from(added.file), added.label)
-            }
-            AnyKeyFile::MlDsa87P384(_) => {
-                let added = caller.signer.add_mldsa87_p384(&add_request)?;
-                (AnyKeyFile::from(added.file), added.label)
-            }
-        };
+        let added = caller.signer.add(&add_request)?;
+        let (added_file, added_label) = (added.file, added.label);
         let mut store = self.after_touch(
             &id,
             SALT_CHANGED_DURING_CHANGE,
