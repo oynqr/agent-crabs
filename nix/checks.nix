@@ -129,6 +129,7 @@ let
           ]))
         ]
         ''
+          python3 ${./rules_tests.py} ${./rules.py}
           python3 ${./rules.py} ${repository}
           touch "$out"
         '';
