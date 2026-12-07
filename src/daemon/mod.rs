@@ -5,7 +5,6 @@ pub(crate) mod enroll;
 pub(crate) mod fido;
 pub mod keys;
 pub mod lock;
-pub mod log;
 pub mod manage;
 pub mod peer;
 pub mod salt;
@@ -20,6 +19,7 @@ mod signer_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use crate::log;
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;

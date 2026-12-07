@@ -15,11 +15,11 @@ use zeroize::Zeroizing;
 use super::sanitize::clean;
 use crate::prompt::protocol::{MAXIMUM_PIN_LENGTH, Prompt, PromptKind, Purpose};
 use crate::requester::ProcessStat;
+use crate::text::NAME;
 
 pub(crate) const TERMINAL_PREFIXES: [&str; 2] = ["/dev/pts/", "/dev/tty"];
 pub(crate) const STANDARD_DESCRIPTORS: [u32; 3] = [0, 1, 2];
 pub(crate) const INPUT_SLICE: Duration = Duration::from_millis(100);
-const NAME: &str = "agent-crabs";
 const INTERRUPT: u8 = 0x03;
 const END_OF_TEXT: u8 = 0x04;
 const BACKSPACE: u8 = 0x08;

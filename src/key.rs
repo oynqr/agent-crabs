@@ -7,13 +7,29 @@ use sha2::{Digest, Sha256};
 
 use crate::composite::mldsa87_p384::{self, Mldsa87P384PublicKey};
 use crate::composite::{self, CompositeError, CompositePublicKey};
-use crate::hostkey::{self, COMPOSITE_CERTIFICATE_ALGORITHM, MLDSA87_P384_CERTIFICATE_ALGORITHM};
+use crate::hostkey;
 use crate::wire::{self, FormatError, Reader, Writer};
 
 pub const ED25519_ALGORITHM: &str = "ssh-ed25519";
 pub(crate) const SK_ED25519_ALGORITHM: &str = "sk-ssh-ed25519@openssh.com";
 pub(crate) const ED25519_CERTIFICATE_ALGORITHM: &str = "ssh-ed25519-cert-v01@openssh.com";
 pub(crate) const SK_ED25519_CERTIFICATE_ALGORITHM: &str = "sk-ssh-ed25519-cert-v01@openssh.com";
+pub(crate) const ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
+pub(crate) const ECDSA_P384_ALGORITHM: &str = "ecdsa-sha2-nistp384";
+pub(crate) const ECDSA_P521_ALGORITHM: &str = "ecdsa-sha2-nistp521";
+pub(crate) const RSA_ALGORITHM: &str = "ssh-rsa";
+pub(crate) const ECDSA_P256_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com";
+pub(crate) const ECDSA_P384_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com";
+pub(crate) const ECDSA_P521_CERTIFICATE_ALGORITHM: &str =
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com";
+pub(crate) const RSA_CERTIFICATE_ALGORITHM: &str = "ssh-rsa-cert-v01@openssh.com";
+pub(crate) const COMPOSITE_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa44-ed25519-cert";
+pub(crate) const MLDSA87_P384_CERTIFICATE_ALGORITHM: &str = "ssh-mldsa87-p384-cert";
+pub(crate) const SK_ECDSA_P256_ALGORITHM: &str = "sk-ecdsa-sha2-nistp256@openssh.com";
+pub(crate) const SK_ECDSA_P256_CERTIFICATE_ALGORITHM: &str =
+    "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com";
 pub const ED25519_PUBLIC_KEY_LENGTH: usize = 32;
 pub(crate) const ED25519_SIGNATURE_LENGTH: usize = 64;
 
@@ -51,6 +67,21 @@ impl From<FormatError> for SignatureError {
 impl From<CompositeError> for SignatureError {
     fn from(_: CompositeError) -> Self {
         Self::Invalid
+    }
+}
+
+pub(crate) fn certificate_base(algorithm: &str) -> Option<&str> {
+    match algorithm {
+        COMPOSITE_CERTIFICATE_ALGORITHM => Some(composite::ALGORITHM),
+        MLDSA87_P384_CERTIFICATE_ALGORITHM => Some(mldsa87_p384::ALGORITHM),
+        SK_ED25519_CERTIFICATE_ALGORITHM => Some(SK_ED25519_ALGORITHM),
+        SK_ECDSA_P256_CERTIFICATE_ALGORITHM => Some(SK_ECDSA_P256_ALGORITHM),
+        ED25519_CERTIFICATE_ALGORITHM => Some(ED25519_ALGORITHM),
+        ECDSA_P256_CERTIFICATE_ALGORITHM => Some(ECDSA_P256_ALGORITHM),
+        ECDSA_P384_CERTIFICATE_ALGORITHM => Some(ECDSA_P384_ALGORITHM),
+        ECDSA_P521_CERTIFICATE_ALGORITHM => Some(ECDSA_P521_ALGORITHM),
+        RSA_CERTIFICATE_ALGORITHM => Some(RSA_ALGORITHM),
+        _ => None,
     }
 }
 
@@ -149,7 +180,7 @@ impl PublicKey {
     pub(crate) fn from_blob(blob: &[u8]) -> wire::Result<Self> {
         if Reader::new(blob)
             .str()
-            .is_ok_and(|algorithm| hostkey::certificate_base(algorithm).is_some())
+            .is_ok_and(|algorithm| certificate_base(algorithm).is_some())
         {
             return UserCertificate::parse(blob)
                 .map(|certificate| Self::Certificate(Arc::new(certificate)));

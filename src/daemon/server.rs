@@ -25,7 +25,7 @@ use super::keys::{KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, LockError};
 use super::log;
 use super::manage::{Caller, Management};
-use super::peer::{Peer, SocketKind, is_permitted};
+use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted};
 use super::session::Session;
 use super::workers::Workers;
 use crate::agent::Identities;
@@ -36,7 +36,6 @@ use crate::agent::message::{
 };
 use crate::agent::purpose::requires_websafe_check;
 use crate::agent::{Request, SignPurpose, read_message, sign_response, write_reply};
-use crate::client::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::composite::CompositeSeed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::{Fingerprint, PublicKey, UserCertificate};
@@ -47,8 +46,9 @@ use crate::manage::{
     Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
     STATUS_EXTENSION, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION,
 };
+use crate::manage::{FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL};
 use crate::prompt::{BrokerRegistry, DeadlineReader};
-use crate::requester::ProcessStat;
+use crate::requester::{NO_TERMINAL, ProcessStat};
 use crate::wire::{Reader, Writer as _};
 
 pub const MAXIMUM_CONNECTIONS: usize = 128;
@@ -62,12 +62,10 @@ pub(crate) const MAXIMUM_WAITING_WORKERS: usize = 8;
 pub(crate) const QUERY_EXTENSION: &str = "query";
 pub(crate) const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
 pub(crate) const VENDOR_EXTENSION_SUFFIX: &str = "@agent-crabs";
-pub(crate) const ROOT_UID: u32 = 0;
 const SECRET_REPLY_CAPACITY: usize = 256;
 const REPLY_HEADER_LENGTH: usize = 2;
 pub(crate) const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-const NO_TERMINAL: u32 = 0;
 
 pub struct SignRequest<'a> {
     pub key: &'a Arc<LoadedKey>,

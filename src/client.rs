@@ -11,20 +11,18 @@ use zeroize::Zeroizing;
 
 use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_message};
 use crate::key::PublicKey;
-use crate::keyfile::is_hidden;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest,
-    IMPORT_EXTENSION, KEYGEN_EXTENSION, KEYGEN_MLDSA87_P384_EXTENSION, KeyList, KeygenRequest,
-    LIST_EXTENSION, Outcome, SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION,
-    STATUS_EXTENSION, Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
+    FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL, IMPORT_EXTENSION, KEYGEN_EXTENSION,
+    KEYGEN_MLDSA87_P384_EXTENSION, KeyList, KeygenRequest, LIST_EXTENSION, Outcome,
+    SALT_EXPORT_EXTENSION, SALT_GENERATE_EXTENSION, SALT_IMPORT_EXTENSION, STATUS_EXTENSION,
+    Status, UNCERTIFY_EXTENSION, UNENROLL_EXTENSION, UnenrollRequest,
 };
 use crate::storage::reason;
+use crate::text::is_hidden;
 use crate::wire::{Reader, Writer as _};
 
 pub(crate) const AGENT_SOCKET_VARIABLE: &str = "SSH_AUTH_SOCK";
-pub(crate) const FORGET_EXTENSION: &str = "forget@agent-crabs";
-pub(crate) const FORGET_TERMINAL: u8 = 0;
-pub(crate) const FORGET_ALL: u8 = 1;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const KEYGEN_REPLY_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAXIMUM_PRIVATE_KEY_LENGTH: usize = 64 * 1024;

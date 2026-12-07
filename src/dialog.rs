@@ -11,11 +11,11 @@ use qtbridge::QVariantConvertible as _;
 use zeroize::Zeroizing;
 
 use crate::broker::{harden, tty};
-use crate::cli::NAME;
 use crate::prompt::frame::{read_frame, write_frame};
 use crate::prompt::protocol::{
     Answer, BrokerMessage, MAXIMUM_PIN_LENGTH, PromptKind, WindowRequest,
 };
+use crate::text::NAME;
 
 const QML_IMPORT_PATH: &str = env!("AGENT_CRABS_QML_IMPORT_PATH");
 const QML_IMPORT_SEPARATOR: char = ':';

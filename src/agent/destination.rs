@@ -1,4 +1,5 @@
-use crate::hostkey::{self, HostKey, certificate_base};
+use crate::hostkey::{self, HostKey};
+use crate::key::certificate_base;
 use crate::wire::{FormatError, Reader, Result};
 
 pub(crate) const RESTRICT_DESTINATION_EXTENSION: &str = "restrict-destination-v00@openssh.com";

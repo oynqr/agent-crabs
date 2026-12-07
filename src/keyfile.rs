@@ -15,6 +15,7 @@ use crate::composite::{
     self, CompositeError, CompositePublicKey, CompositeSeed, CompositeSigningKey,
 };
 use crate::key::PublicKey;
+use crate::text::is_hidden;
 use crate::wire::{FormatError, Reader, Writer};
 
 pub const RP_ID: &str = "agent-crabs";
@@ -335,26 +336,6 @@ fn check_fields(rp_id: &str, credential_id: &[u8], label: &str) -> Result<(), Ke
         "credential ID",
     )?;
     check_text(label, MAXIMUM_LABEL_LENGTH, "security key label")
-}
-
-const HIDDEN_CHARACTERS: [(char, char); 10] = [
-    ('\u{00ad}', '\u{00ad}'),
-    ('\u{061c}', '\u{061c}'),
-    ('\u{180e}', '\u{180e}'),
-    ('\u{200b}', '\u{200f}'),
-    ('\u{202a}', '\u{202e}'),
-    ('\u{2060}', '\u{206f}'),
-    ('\u{feff}', '\u{feff}'),
-    ('\u{fff9}', '\u{fffb}'),
-    ('\u{e0001}', '\u{e0001}'),
-    ('\u{e0020}', '\u{e007f}'),
-];
-
-pub(crate) fn is_hidden(character: char) -> bool {
-    character.is_control()
-        || HIDDEN_CHARACTERS
-            .iter()
-            .any(|(first, last)| (*first..=*last).contains(&character))
 }
 
 pub(crate) fn check_comment(comment: &str) -> Result<(), KeyFileError> {
@@ -1581,6 +1562,15 @@ mod tests {
         let (_, mut second) = make_file(&salt_secret, &mut devices);
         second.wraps[0] = first.wraps[0].clone();
         assert!(decrypt_with(&second, &salt_secret, 0, &mut devices[0].0).is_err());
+    }
+
+    #[test]
+    fn a_comment_with_a_line_separator_is_refused() {
+        assert_eq!(
+            check_comment("a\u{2028}b"),
+            Err(KeyFileError::ControlCharacter("comment"))
+        );
+        assert_eq!(check_comment("a b"), Ok(()));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::daemon::{self, DaemonOptions, log::Level};
 use crate::dialog;
 use crate::keyfile::MAXIMUM_WRAPS;
 
-pub(crate) const NAME: &str = env!("CARGO_PKG_NAME");
+use crate::text::NAME;
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const HELP_WIDTH: usize = 79;
 pub(crate) const MAXIMUM_WAIT_SECONDS: u64 = 3600;

@@ -13,9 +13,9 @@ use super::{PromptState, Writer, describe, tty};
 use crate::cli::MAXIMUM_WAIT_SECONDS;
 use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
 use crate::requester::{Requester, is_alive};
+use crate::text::NAME;
 
 pub(crate) const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
-const NAME: &str = "agent-crabs";
 pub(crate) const TICKET_SUMMARY: &str = "Key signed without a prompt";
 pub(crate) const DEVICE_MISSING_SUMMARY: &str = "Security key not connected";
 pub(crate) const QUEUED_SUMMARY: &str = "Request waiting for the security key";

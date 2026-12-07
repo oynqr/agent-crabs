@@ -18,6 +18,9 @@ pub(crate) const DELETE_EXTENSION: &str = "delete@agent-crabs";
 pub const EXPORT_EXTENSION: &str = "export@agent-crabs";
 pub(crate) const CERTIFY_EXTENSION: &str = "certify@agent-crabs";
 pub(crate) const UNCERTIFY_EXTENSION: &str = "uncertify@agent-crabs";
+pub(crate) const FORGET_EXTENSION: &str = "forget@agent-crabs";
+pub(crate) const FORGET_TERMINAL: u8 = 0;
+pub(crate) const FORGET_ALL: u8 = 1;
 
 const OUTCOME_DONE: u8 = 0;
 const OUTCOME_REFUSED: u8 = 1;

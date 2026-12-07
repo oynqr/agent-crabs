@@ -8,8 +8,9 @@ use base64ct::{Base64, Encoding as _};
 use super::keys::{self, KeyConstraints};
 use crate::agent::destination::{self, Destination};
 use crate::agent::identities::IdentityError;
-use crate::hostkey::{self, HostKey, RSA_ALGORITHM, RSA_SHA256_ALGORITHM, RSA_SHA512_ALGORITHM};
+use crate::hostkey::{self, HostKey, RSA_SHA256_ALGORITHM, RSA_SHA512_ALGORITHM};
 use crate::key::Fingerprint;
+use crate::key::{RSA_ALGORITHM, certificate_base};
 use crate::pattern;
 use crate::wire::{Reader, Writer as _};
 
@@ -120,7 +121,7 @@ fn known_host_key(fields: &KnownHostFields<'_>) -> Result<KnownHost, &'static st
     if Reader::new(&blob).str() != Ok(algorithm) {
         return Err("the key type doesn't match the key data");
     }
-    if hostkey::certificate_base(algorithm).is_some() {
+    if certificate_base(algorithm).is_some() {
         return Err("the key is a certificate");
     }
     let valid = if authority {

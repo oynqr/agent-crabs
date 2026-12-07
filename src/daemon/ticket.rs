@@ -17,13 +17,12 @@ use crate::key::Fingerprint;
 use crate::keyring::SEED_LENGTH;
 use crate::keyring::{TicketSerial, TicketStore};
 use crate::prompt::protocol::Description;
-use crate::requester::{ProcessStat, is_alive, read_into};
+use crate::requester::{NO_TERMINAL, ProcessStat, is_alive, read_into};
 
 pub(crate) const MAXIMUM_TICKET_MINUTES: u64 = 60;
 pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
 const BUSY_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const IDLE_WATCH_INTERVAL: Duration = Duration::from_secs(60);
-const NO_TERMINAL: u32 = 0;
 const NO_SESSION: i32 = 0;
 const TRACER_FIELD: &str = "TracerPid:";
 const NOT_TRACED: &str = "0";

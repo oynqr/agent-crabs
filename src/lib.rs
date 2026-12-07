@@ -24,6 +24,8 @@ pub mod keyfile;
 #[forbid(unsafe_code)]
 pub mod keyring;
 #[forbid(unsafe_code)]
+pub mod log;
+#[forbid(unsafe_code)]
 pub mod manage;
 #[forbid(unsafe_code)]
 pub mod openssh_key;
@@ -37,5 +39,7 @@ pub mod requester;
 pub mod sshsig;
 #[forbid(unsafe_code)]
 pub mod storage;
+#[forbid(unsafe_code)]
+pub mod text;
 #[forbid(unsafe_code)]
 pub mod wire;

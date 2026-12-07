@@ -23,11 +23,12 @@ use crate::ctap::{CtapError, Info, NoObserver};
 use crate::keyfile::{
     AlgorithmSecret, CompositeAlgorithm, Credential, HmacSecretOutput, KeyFileError, KeyFileOf,
     MAXIMUM_LABEL_LENGTH, MAXIMUM_WRAPS, Mldsa44Ed25519Algorithm, NewKeyFile, PendingWrap, RP_ID,
-    SaltSecret, WrapFlags, is_hidden,
+    SaltSecret, WrapFlags,
 };
 use crate::prompt::protocol::{KeyDescription, Purpose};
 use crate::prompt::{Prompt, PromptKind};
 use crate::requester::Requester;
+use crate::text::is_hidden;
 
 pub(crate) const NO_KEY_CREATION: &str = "This agent can't create keys.";
 pub(crate) const NO_PROMPT_BROKER: &str =

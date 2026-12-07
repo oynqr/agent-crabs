@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
-use crate::daemon::log;
+use crate::log;
 use crate::prompt::frame::{ReceivedFrame, receive_frame, write_frame};
 use crate::prompt::protocol::{
     BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt,

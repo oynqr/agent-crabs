@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use zbus::{Connection, OwnedVariant, Variant};
 
 use super::notices::NotificationId;
+use crate::text::NAME;
 
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const STUCK_AFTER: Duration = Duration::from_secs(4);
@@ -30,7 +31,6 @@ pub(crate) const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
 ];
 pub(crate) const LOCALE_PREFIX: &str = "LC_";
 pub(crate) const DISPLAY_VARIABLES: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
-const APPLICATION_NAME: &str = "agent-crabs";
 const APPLICATION_ICON: &str = "dialog-password";
 const NOTIFICATIONS_SERVICE: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
@@ -153,7 +153,7 @@ async fn notify(
             Some(NOTIFICATIONS_SERVICE),
             "Notify",
             &(
-                APPLICATION_NAME,
+                NAME,
                 replaces.unwrap_or(NEW_NOTIFICATION),
                 APPLICATION_ICON,
                 summary,
