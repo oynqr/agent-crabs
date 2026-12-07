@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use zbus::{Connection, OwnedVariant, Variant};
 
+use super::notices::NotificationId;
+
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub const QUEUE_LENGTH: usize = 16;
 pub const STUCK_AFTER: Duration = Duration::from_secs(4);
@@ -45,7 +47,8 @@ enum Request {
     Notify {
         summary: String,
         body: String,
-        reply: SyncSender<bool>,
+        replaces: Option<NotificationId>,
+        reply: SyncSender<Option<NotificationId>>,
     },
     Environment {
         reply: SyncSender<Option<Environment>>,
@@ -130,10 +133,15 @@ pub(super) async fn connect() -> zbus::Result<Connection> {
         .await
 }
 
-async fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Result<()> {
+async fn notify(
+    connection: &Connection,
+    summary: &str,
+    body: &str,
+    replaces: Option<NotificationId>,
+) -> zbus::Result<NotificationId> {
     let actions: Vec<&str> = Vec::new();
     let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-    connection
+    let reply = connection
         .call_method(
             Some(NOTIFICATIONS_SERVICE),
             NOTIFICATIONS_PATH,
@@ -141,7 +149,7 @@ async fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Res
             "Notify",
             &(
                 APPLICATION_NAME,
-                NEW_NOTIFICATION,
+                replaces.unwrap_or(NEW_NOTIFICATION),
                 APPLICATION_ICON,
                 summary,
                 body,
@@ -151,7 +159,7 @@ async fn notify(connection: &Connection, summary: &str, body: &str) -> zbus::Res
             ),
         )
         .await?;
-    Ok(())
+    reply.body().deserialize()
 }
 
 async fn manager_environment(connection: &Connection) -> zbus::Result<Environment> {
@@ -184,7 +192,7 @@ fn serve(jobs: &Receiver<Job>, busy_since: &Mutex<Option<Instant>>) {
             let Some(current) = &connection else {
                 match request {
                     Request::Notify { reply, .. } => {
-                        let _ = reply.try_send(false);
+                        let _ = reply.try_send(None);
                     }
                     Request::Environment { reply } => {
                         let _ = reply.try_send(None);
@@ -196,11 +204,12 @@ fn serve(jobs: &Receiver<Job>, busy_since: &Mutex<Option<Instant>>) {
                 Request::Notify {
                     summary,
                     body,
+                    replaces,
                     reply,
                 } => {
-                    let result = notify(current, &summary, &body).await;
+                    let result = notify(current, &summary, &body, replaces).await;
                     let failed = matches!(&result, Err(error) if is_connection_error(error));
-                    let _ = reply.try_send(result.is_ok());
+                    let _ = reply.try_send(result.ok());
                     failed
                 }
                 Request::Environment { reply } => {
@@ -260,13 +269,19 @@ impl Bus {
         }
     }
 
-    pub fn notify(&self, summary: &str, body: &str) -> bool {
+    pub fn notify(
+        &self,
+        summary: &str,
+        body: &str,
+        replaces: Option<NotificationId>,
+    ) -> Option<NotificationId> {
         self.ask(|reply| Request::Notify {
             summary: summary.to_owned(),
             body: body.to_owned(),
+            replaces,
             reply,
         })
-        .unwrap_or(false)
+        .flatten()
     }
 
     pub fn graphical_environment(&self) -> Option<Environment> {

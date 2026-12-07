@@ -1,11 +1,14 @@
 pub mod dbus;
 pub mod describe;
 pub mod kwin;
+pub mod notices;
 pub mod present;
 pub mod sanitize;
 pub mod tty;
 pub mod window;
 
+#[cfg(test)]
+mod notices_tests;
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +18,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,8 +28,9 @@ use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use crate::daemon::log;
 use crate::prompt::frame::{ReceivedFrame, receive_frame, write_frame};
 use crate::prompt::protocol::{
-    BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt, TicketUse,
+    BrokerMessage, DaemonMessage, Description, PROTOCOL_VERSION, Prompt,
 };
+use notices::{Coalescer, Notice};
 use present::{Notifier, Presenter, Window};
 
 pub const SOCKET_DIRECTORY: &str = "/run/agent-crabs";
@@ -137,16 +141,24 @@ fn present_all(work: &Receiver<QueuedPrompt>, presenter: &Presenter, state: &Pro
     }
 }
 
-enum Notice {
-    TicketUsed(Box<TicketUse>),
-    DeviceMissing(Box<Prompt>),
-}
-
 fn announce_all(notices: &Receiver<Notice>, presenter: &Presenter) {
-    for notice in notices {
-        match notice {
-            Notice::TicketUsed(ticket) => presenter.ticket_used(&ticket),
-            Notice::DeviceMissing(prompt) => presenter.device_missing(&prompt),
+    let mut coalescer = Coalescer::default();
+    let mut shown = |notice: &Notice, count, replaces| presenter.announce(notice, count, replaces);
+    loop {
+        let received = match coalescer.next_deadline() {
+            Some(deadline) => {
+                notices.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            None => notices.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let now = Instant::now();
+        match received {
+            Ok(notice) => coalescer.receive(notice, now, &mut shown),
+            Err(RecvTimeoutError::Timeout) => coalescer.tick(now, &mut shown),
+            Err(RecvTimeoutError::Disconnected) => {
+                coalescer.finish(now, &mut shown);
+                return;
+            }
         }
     }
 }

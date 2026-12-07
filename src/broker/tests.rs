@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::dbus::{Environment, filter_environment, has_display};
 use super::describe::{describe, environment_has_display, pidfd_pid};
+use super::notices::NotificationId;
 use super::present::{
     DEVICE_MISSING_SUMMARY, NoNotifier, NoWindow, Notifier, PIN_IN_WINDOW, Presentation, Presenter,
     TICKET_SUMMARY, WINDOW_FAILED, Window, decide, escape_markup,
@@ -38,6 +39,7 @@ use crate::requester::Requester;
 
 const SHORT: Duration = Duration::from_millis(300);
 const LONG: Duration = Duration::from_secs(5);
+const SHOWN_NOTIFICATION: NotificationId = 7;
 const DESCRIBE_LIMIT: Duration = Duration::from_millis(200);
 const TYPING_DELAY: Duration = Duration::from_millis(200);
 const INTERRUPT: u8 = 0x03;
@@ -614,10 +616,15 @@ struct CountingNotifier {
 }
 
 impl Notifier for CountingNotifier {
-    fn notify(&self, summary: &str, body: &str) -> bool {
+    fn notify(
+        &self,
+        summary: &str,
+        body: &str,
+        _: Option<NotificationId>,
+    ) -> Option<NotificationId> {
         assert_eq!(summary, TICKET_SUMMARY);
         self.bodies.lock().unwrap().push(body.to_owned());
-        self.accept
+        self.accept.then_some(SHOWN_NOTIFICATION)
     }
 }
 
@@ -970,12 +977,17 @@ struct RecordingNotifier {
 }
 
 impl Notifier for RecordingNotifier {
-    fn notify(&self, summary: &str, body: &str) -> bool {
+    fn notify(
+        &self,
+        summary: &str,
+        body: &str,
+        _: Option<NotificationId>,
+    ) -> Option<NotificationId> {
         self.notices
             .lock()
             .unwrap()
             .push((summary.to_owned(), body.to_owned()));
-        true
+        Some(SHOWN_NOTIFICATION)
     }
 }
 

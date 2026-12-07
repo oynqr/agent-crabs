@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use super::dbus::Bus;
+use super::notices::{Notice, NotificationId};
 use super::sanitize::clean;
 use super::tty::quoted;
 use super::{PromptState, Writer, describe, tty};
@@ -34,12 +35,22 @@ pub trait Window: Send + Sync {
 }
 
 pub trait Notifier: Send + Sync {
-    fn notify(&self, summary: &str, body: &str) -> bool;
+    fn notify(
+        &self,
+        summary: &str,
+        body: &str,
+        replaces: Option<NotificationId>,
+    ) -> Option<NotificationId>;
 }
 
 impl Notifier for Bus {
-    fn notify(&self, summary: &str, body: &str) -> bool {
-        Self::notify(self, summary, body)
+    fn notify(
+        &self,
+        summary: &str,
+        body: &str,
+        replaces: Option<NotificationId>,
+    ) -> Option<NotificationId> {
+        Self::notify(self, summary, body, replaces)
     }
 }
 
@@ -47,8 +58,8 @@ impl Notifier for Bus {
 pub struct NoNotifier;
 
 impl Notifier for NoNotifier {
-    fn notify(&self, _: &str, _: &str) -> bool {
-        false
+    fn notify(&self, _: &str, _: &str, _: Option<NotificationId>) -> Option<NotificationId> {
+        None
     }
 }
 
@@ -383,21 +394,34 @@ impl Presenter {
     }
 
     pub fn ticket_used(&self, ticket: &TicketUse) {
-        self.announce(TICKET_SUMMARY, &ticket_text(ticket), &ticket.requester);
+        self.announce(&Notice::TicketUsed(Box::new(ticket.clone())), 1, None);
     }
 
     pub fn device_missing(&self, prompt: &Prompt) {
-        self.announce(
-            DEVICE_MISSING_SUMMARY,
-            &device_missing_text(prompt),
-            &prompt.requester,
-        );
+        self.announce(&Notice::DeviceMissing(Box::new(prompt.clone())), 1, None);
     }
 
-    fn announce(&self, summary: &str, body: &str, requester: &Requester) {
-        if self.notifier.notify(summary, &escape_markup(body)) {
-            return;
+    pub fn announce(
+        &self,
+        notice: &Notice,
+        count: u32,
+        replaces: Option<NotificationId>,
+    ) -> Option<NotificationId> {
+        let (summary, requester) = match notice {
+            Notice::TicketUsed(ticket) => (TICKET_SUMMARY, &ticket.requester),
+            Notice::DeviceMissing(prompt) => (DEVICE_MISSING_SUMMARY, &prompt.requester),
+        };
+        let body = notice_text(notice, count);
+        let shown = self
+            .notifier
+            .notify(summary, &escape_markup(&body), replaces);
+        if shown.is_none() {
+            self.tell_requester(requester, &body);
         }
+        shown
+    }
+
+    fn tell_requester(&self, requester: &Requester, body: &str) {
         let Some(path) = &requester.tty else {
             return;
         };
@@ -412,12 +436,35 @@ impl Presenter {
     }
 }
 
-pub fn device_missing_text(prompt: &Prompt) -> String {
+pub fn notice_text(notice: &Notice, count: u32) -> String {
+    match notice {
+        Notice::TicketUsed(ticket) if count > 1 => format!(
+            "The key {} ({}) signed {count} times without a prompt for {}. The program was {} (last process {}).",
+            quoted(&ticket.key.comment),
+            clean(&ticket.key.fingerprint),
+            tty::purpose_text(&ticket.purpose),
+            quoted(&ticket.requester.comm),
+            ticket.requester.pid,
+        ),
+        Notice::TicketUsed(ticket) => ticket_text(ticket),
+        Notice::DeviceMissing(prompt) if count > 1 => format!(
+            "The program {} (last process {}) asked {count} times to use the key {} for {}, but no security key that can decrypt the key is connected. {}",
+            quoted(&prompt.requester.comm),
+            prompt.requester.pid,
+            quoted(&prompt.key.comment),
+            tty::purpose_text(&prompt.purpose),
+            connect_text(prompt),
+        ),
+        Notice::DeviceMissing(prompt) => device_missing_text(prompt),
+    }
+}
+
+fn connect_text(prompt: &Prompt) -> String {
     let labels = match &prompt.kind {
         PromptKind::NoDevice { labels } => labels.as_slice(),
         _ => &[],
     };
-    let connect = if labels.is_empty() {
+    if labels.is_empty() {
         "Connect a security key that can decrypt the key and try again.".to_owned()
     } else {
         let labels: Vec<String> = labels.iter().map(|label| quoted(label)).collect();
@@ -425,7 +472,11 @@ pub fn device_missing_text(prompt: &Prompt) -> String {
             "Connect one of these security keys and try again: {}.",
             labels.join(", ")
         )
-    };
+    }
+}
+
+pub fn device_missing_text(prompt: &Prompt) -> String {
+    let connect = connect_text(prompt);
     format!(
         "The program {} (process {}) asked to use the key {} for {}, but no security key that can decrypt the key is connected. {connect}",
         quoted(&prompt.requester.comm),
