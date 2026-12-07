@@ -44,7 +44,7 @@ impl Screen {
     ) -> Option<NotificationId> {
         let program = match notice {
             Notice::TicketUsed(ticket) => ticket.requester.comm.clone(),
-            Notice::DeviceMissing(prompt) => prompt.requester.comm.clone(),
+            Notice::DeviceMissing(prompt) | Notice::Queued(prompt) => prompt.requester.comm.clone(),
         };
         self.shown.push(Shown {
             program,
@@ -409,6 +409,35 @@ fn repeated_notices_name_the_count_and_the_last_process() {
         "{text}"
     );
     assert!(text.ends_with("try again: \"blue\"."), "{text}");
+}
+
+#[test]
+fn a_queued_request_says_that_it_waits_for_an_earlier_one() {
+    let Notice::DeviceMissing(prompt) = missing("ssh", 4713) else {
+        unreachable!();
+    };
+    let queued = Notice::Queued(Box::new(Prompt {
+        kind: PromptKind::Touch,
+        ..*prompt
+    }));
+    let text = notice_text(&queued, 1);
+    assert!(
+        text.starts_with("The program \"ssh\" (process 4713) asked to use the key"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("The request waits until an earlier security key request ends."),
+        "{text}"
+    );
+    let text = notice_text(&queued, 2);
+    assert!(
+        text.contains("(last process 4713) asked 2 times to use the key"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("The requests wait until an earlier security key request ends."),
+        "{text}"
+    );
 }
 
 #[derive(Default)]

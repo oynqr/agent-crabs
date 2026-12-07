@@ -104,7 +104,6 @@ fn texts(criterion: &mut Criterion) {
             black_box(tty::request_text(
                 black_box(&request),
                 Some("/run/current-system/sw/bin/git"),
-                1,
             ))
         });
     });

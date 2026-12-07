@@ -12,12 +12,14 @@ pub const MAXIMUM_GROUPS: usize = 32;
 pub enum Notice {
     TicketUsed(Box<TicketUse>),
     DeviceMissing(Box<Prompt>),
+    Queued(Box<Prompt>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     TicketUsed,
     DeviceMissing,
+    Queued,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +43,12 @@ impl Notice {
             ),
             Self::DeviceMissing(prompt) => (
                 Kind::DeviceMissing,
+                &prompt.key,
+                &prompt.requester,
+                &prompt.purpose,
+            ),
+            Self::Queued(prompt) => (
+                Kind::Queued,
                 &prompt.key,
                 &prompt.requester,
                 &prompt.purpose,

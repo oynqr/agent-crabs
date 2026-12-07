@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use crate::ctap::{Device, Info, Transport, get_info};
 pub(crate) type AnyTransport = Box<dyn Transport + Send>;
 
 const OPEN_SHARE_DIVISOR: u32 = 2;
+const QUEUED_NOTICE_DELAY: Duration = Duration::from_secs(1);
 
 static BUSY_PATHS: BusyPaths = BusyPaths::new();
 
@@ -192,15 +194,15 @@ impl DeviceSource for HidrawSource {
 type Job = Box<dyn FnOnce() + Send>;
 
 pub(crate) struct FidoManager {
-    jobs: Sender<(Instant, Job)>,
+    jobs: Sender<Job>,
 }
 
 impl FidoManager {
     pub fn start() -> io::Result<Self> {
-        let (jobs, receiver) = mpsc::channel::<(Instant, Job)>();
+        let (jobs, receiver) = mpsc::channel::<Job>();
         thread::Builder::new().name("fido".into()).spawn(move || {
-            while let Ok((deadline, job)) = receiver.recv() {
-                if Instant::now() < deadline && catch_unwind(AssertUnwindSafe(job)).is_err() {
+            while let Ok(job) = receiver.recv() {
+                if catch_unwind(AssertUnwindSafe(job)).is_err() {
                     log::error(format_args!("a security key operation failed unexpectedly"));
                 }
             }
@@ -210,18 +212,35 @@ impl FidoManager {
 
     pub fn run<R: Send + 'static>(
         &self,
-        deadline: Instant,
-        work: impl FnOnce() -> R + Send + 'static,
+        budget: Duration,
+        queued: impl FnOnce(),
+        work: impl FnOnce(Instant) -> R + Send + 'static,
     ) -> Option<R> {
+        let latest_start = Instant::now().checked_add(budget)?;
+        let latest_end = latest_start.checked_add(budget)?;
+        let started = Arc::new(AtomicBool::new(false));
+        let job_started = Arc::clone(&started);
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move || {
-            let _ = sender.send(work());
+            let now = Instant::now();
+            if now >= latest_start {
+                return;
+            }
+            job_started.store(true, Ordering::Release);
+            let _ = sender.send(work(now + budget));
         });
-        self.jobs.send((deadline, job)).ok()?;
-        let timeout = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or(Duration::ZERO);
-        receiver.recv_timeout(timeout).ok()
+        self.jobs.send(job).ok()?;
+        match receiver.recv_timeout(QUEUED_NOTICE_DELAY.min(budget)) {
+            Ok(result) => return Some(result),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if !started.load(Ordering::Acquire) {
+            queued();
+        }
+        receiver
+            .recv_timeout(latest_end.saturating_duration_since(Instant::now()))
+            .ok()
     }
 }
 
@@ -231,7 +250,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{BusyPaths, open_deadline, open_in_parallel};
+    use super::{BusyPaths, FidoManager, open_deadline, open_in_parallel};
 
     const ITEMS: usize = 3;
     const WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -294,6 +313,82 @@ mod tests {
             Some(item)
         });
         assert_eq!(opened, vec![0]);
+    }
+
+    const BUDGET: Duration = Duration::from_secs(3);
+    const HOLD: Duration = Duration::from_secs(2);
+
+    fn hold_the_thread(manager: &Arc<FidoManager>, hold: Duration) -> std::thread::JoinHandle<()> {
+        let manager = Arc::clone(manager);
+        let (started, running) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            manager.run(
+                WAIT_LIMIT,
+                || {},
+                move |_| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(hold);
+                },
+            );
+        });
+        running.recv().unwrap();
+        holder
+    }
+
+    #[test]
+    fn a_queued_request_gets_its_whole_time_after_it_starts() {
+        let manager = Arc::new(FidoManager::start().unwrap());
+        let holder = hold_the_thread(&manager, HOLD);
+        let queued = AtomicUsize::new(0);
+        let submitted = Instant::now();
+        let deadline = manager
+            .run(
+                BUDGET,
+                || {
+                    queued.fetch_add(1, Ordering::SeqCst);
+                },
+                |deadline| deadline,
+            )
+            .unwrap();
+        holder.join().unwrap();
+        assert_eq!(queued.load(Ordering::SeqCst), 1);
+        assert!(deadline > submitted + BUDGET + HOLD / 2);
+    }
+
+    #[test]
+    fn a_request_that_waits_longer_than_its_time_is_dropped() {
+        let manager = Arc::new(FidoManager::start().unwrap());
+        let holder = hold_the_thread(&manager, BUDGET + HOLD);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ran);
+        let started = Instant::now();
+        let result = manager.run(
+            HOLD,
+            || {},
+            move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(result.is_none());
+        assert!(started.elapsed() < BUDGET + HOLD);
+        holder.join().unwrap();
+        assert_eq!(manager.run(BUDGET, || {}, |_| ()), Some(()));
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_request_that_starts_at_once_is_not_reported_as_queued() {
+        let manager = FidoManager::start().unwrap();
+        let queued = AtomicUsize::new(0);
+        let result = manager.run(
+            BUDGET,
+            || {
+                queued.fetch_add(1, Ordering::SeqCst);
+            },
+            |_| 7,
+        );
+        assert_eq!(result, Some(7));
+        assert_eq!(queued.load(Ordering::SeqCst), 0);
     }
 
     #[test]

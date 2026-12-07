@@ -97,6 +97,11 @@ struct Enrolment<S> {
 }
 
 impl<S: AlgorithmSecret> Enrolment<S> {
+    fn started(mut self, deadline: Instant) -> Self {
+        self.interaction.deadline = deadline;
+        self
+    }
+
     fn usable_devices(&self) -> Result<(Vec<Candidate>, Vec<String>), SignError> {
         let probe_deadline = self.interaction.soon(self.interaction.config.probe_timeout);
         let mut usable = Vec::new();
@@ -358,10 +363,9 @@ where
     }
     let config = signer.config();
     let devices = u32::try_from(MAXIMUM_WRAPS).unwrap_or(u32::MAX);
-    let Some(deadline) = (config.pin_timeout + 2 * config.touch_timeout)
+    let Some(budget) = (config.pin_timeout + 2 * config.touch_timeout)
         .checked_mul(devices)
         .and_then(|steps| steps.checked_add(config.probe_timeout))
-        .and_then(|duration| Instant::now().checked_add(duration))
     else {
         return Err("The configured timeouts are too long.".into());
     };
@@ -384,7 +388,7 @@ where
         forwarded_via: Vec::new(),
     };
     let job = Enrolment {
-        interaction: signer.interaction(template, requester_pidfd, request.client, deadline),
+        interaction: signer.interaction(template.clone(), requester_pidfd, request.client),
         salt_secret: Arc::clone(&request.salt_secret),
         seed,
         comment: request.comment.to_owned(),
@@ -392,7 +396,9 @@ where
         user_verification: request.user_verification,
     };
     let pid = request.peer.pid;
-    match signer.run(deadline, move || job.run()) {
+    match signer.run(budget, &template, move |deadline| {
+        job.started(deadline).run()
+    }) {
         Some(Ok(created)) => {
             log::notice(format_args!(
                 "created the key {fingerprint} with {} security keys for process {pid}",
@@ -592,7 +598,6 @@ fn key_interaction(
     operation: String,
     peer: Peer,
     client: Option<BorrowedFd<'_>>,
-    deadline: Instant,
 ) -> Interaction {
     let (requester, requester_pidfd) = Requester::describe_with_pidfd(peer.pid, peer.uid, client);
     let template = Prompt {
@@ -607,7 +612,7 @@ fn key_interaction(
         purpose: Purpose::Management { operation },
         forwarded_via: Vec::new(),
     };
-    signer.interaction(template, requester_pidfd, client, deadline)
+    signer.interaction(template, requester_pidfd, client)
 }
 
 pub struct ProveRequest<'a, K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
@@ -628,10 +633,9 @@ where
         return Err(NO_PROMPT_BROKER.into());
     }
     let config = signer.config();
-    let Some(deadline) = (2 * config.probe_timeout + config.pin_timeout)
+    let Some(budget) = (2 * config.probe_timeout + config.pin_timeout)
         .checked_add(config.touch_timeout)
         .and_then(|steps| steps.checked_add(config.device_wait))
-        .and_then(|duration| Instant::now().checked_add(duration))
     else {
         return Err("The configured timeouts are too long.".into());
     };
@@ -642,8 +646,8 @@ where
         request.operation.clone(),
         request.peer,
         request.client,
-        deadline,
     );
+    let waiting = interaction.template.clone();
     let job = Job::for_key(
         interaction,
         Some(Arc::clone(&request.salt_secret)),
@@ -652,7 +656,8 @@ where
     let file = request.file;
     let pid = request.peer.pid;
     let operation = request.operation;
-    let result = signer.run(deadline, move || {
+    let result = signer.run(budget, &waiting, move |deadline| {
+        let job = job.started(deadline);
         if job.client_gone() {
             return Err(SignError::Declined);
         }
@@ -681,10 +686,9 @@ where
         return Err(NO_PROMPT_BROKER.into());
     }
     let config = signer.config();
-    let Some(deadline) = (3 * config.probe_timeout + 2 * config.pin_timeout)
+    let Some(budget) = (3 * config.probe_timeout + 2 * config.pin_timeout)
         .checked_add(4 * config.touch_timeout)
         .and_then(|steps| steps.checked_add(config.device_wait))
-        .and_then(|duration| Instant::now().checked_add(duration))
     else {
         return Err("The configured timeouts are too long.".into());
     };
@@ -695,8 +699,8 @@ where
         ADD_OPERATION.into(),
         request.peer,
         request.client,
-        deadline,
     );
+    let waiting = interaction.template.clone();
     let job = Addition {
         job: Job::for_key(
             interaction,
@@ -707,7 +711,13 @@ where
         salt_secret: Arc::clone(&request.salt_secret),
     };
     let pid = request.peer.pid;
-    match signer.run(deadline, move || job.run::<K>()) {
+    match signer.run(budget, &waiting, move |deadline| {
+        Addition {
+            job: job.job.started(deadline),
+            ..job
+        }
+        .run::<K>()
+    }) {
         Some(Ok(added)) => {
             log::notice(format_args!(
                 "added the security key {} to the key {fingerprint} for process {pid}",

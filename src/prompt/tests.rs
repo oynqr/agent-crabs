@@ -168,6 +168,16 @@ fn daemon_messages_round_trip_and_reject_damage() {
 }
 
 #[test]
+fn a_queued_notice_round_trips_and_rejects_damage() {
+    let message = DaemonMessage::Queued(Box::new(prompt(PromptKind::Touch)));
+    let encoded = message.encode();
+    assert_eq!(DaemonMessage::decode(&encoded).unwrap(), message);
+    for length in 0..encoded.len() {
+        assert!(DaemonMessage::decode(&encoded[..length]).is_err());
+    }
+}
+
+#[test]
 fn broker_messages_round_trip_and_reject_damage() {
     for message in broker_messages() {
         let encoded = message.encode();

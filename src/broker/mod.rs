@@ -100,10 +100,6 @@ impl PromptState {
         self.disconnected.load(Ordering::Acquire) || self.ids().closed.contains(&id)
     }
 
-    pub(crate) fn waiting(&self) -> usize {
-        self.ids().waiting.len()
-    }
-
     fn finished(&self, id: u32) {
         let mut ids = self.ids();
         ids.waiting.remove(&id);
@@ -260,6 +256,11 @@ fn read_messages(
             }
             DaemonMessage::DeviceMissing(prompt) => {
                 if notices.send(Notice::DeviceMissing(prompt)).is_err() {
+                    return Err(io::Error::other("the notice thread stopped"));
+                }
+            }
+            DaemonMessage::Queued(prompt) => {
+                if notices.send(Notice::Queued(prompt)).is_err() {
                     return Err(io::Error::other("the notice thread stopped"));
                 }
             }

@@ -252,6 +252,13 @@ pub(crate) struct Job {
     ticket: Option<(Arc<Tickets>, Prepared)>,
 }
 
+impl Job {
+    pub(crate) fn started(mut self, deadline: Instant) -> Self {
+        self.interaction.deadline = deadline;
+        self
+    }
+}
+
 impl Deref for Job {
     type Target = Interaction;
 
@@ -897,7 +904,6 @@ impl FidoSigner {
         template: Prompt,
         requester: Option<OwnedFd>,
         client: Option<BorrowedFd<'_>>,
-        deadline: Instant,
     ) -> Interaction {
         Interaction {
             source: Arc::clone(&self.source),
@@ -906,16 +912,18 @@ impl FidoSigner {
             template,
             requester,
             client: client.and_then(|client| client.try_clone_to_owned().ok()),
-            deadline,
+            deadline: Instant::now(),
         }
     }
 
     pub fn run<R: Send + 'static>(
         &self,
-        deadline: Instant,
-        work: impl FnOnce() -> R + Send + 'static,
+        budget: Duration,
+        waiting: &Prompt,
+        work: impl FnOnce(Instant) -> R + Send + 'static,
     ) -> Option<R> {
-        self.manager.run(deadline, work)
+        self.manager
+            .run(budget, || self.registry.queued(waiting.clone()), work)
     }
 
     fn prepare_ticket(
@@ -1028,7 +1036,8 @@ impl Signer for FidoSigner {
             ));
             return None;
         }
-        let Some(deadline) = Instant::now().checked_add(self.config.request_timeout()) else {
+        let budget = self.config.request_timeout();
+        let Some(deadline) = Instant::now().checked_add(budget) else {
             log::error(format_args!("the configured timeouts are too long"));
             return None;
         };
@@ -1060,13 +1069,15 @@ impl Signer for FidoSigner {
             return None;
         }
         let job = Job {
-            interaction: self.interaction(template, requester_pidfd, request.client, deadline),
+            interaction: self.interaction(template.clone(), requester_pidfd, request.client),
             salt_secret,
             key: Arc::clone(request.key),
             data: request.data.to_vec(),
             ticket,
         };
-        match self.manager.run(deadline, move || job.sign()) {
+        match self.run(budget, &template, move |deadline| {
+            job.started(deadline).sign()
+        }) {
             Some(Ok(blob)) => {
                 log::info(format_args!("signed with {fingerprint} for process {pid}"));
                 Some(blob)

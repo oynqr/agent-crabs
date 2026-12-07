@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::requester::{Ancestor, Requester};
 use crate::wire::{FormatError, Reader, Result, Writer};
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub(crate) const MAXIMUM_LIST_LENGTH: usize = 64;
 pub(crate) const MAXIMUM_TEXT_LENGTH: usize = 1024;
 pub(crate) const MAXIMUM_WINDOW_TEXT_LENGTH: usize = 32 * 1024;
@@ -21,6 +21,7 @@ const DAEMON_CLOSE: u8 = 3;
 const DAEMON_DESCRIBE: u8 = 4;
 const DAEMON_TICKET_USED: u8 = 5;
 const DAEMON_DEVICE_MISSING: u8 = 6;
+const DAEMON_QUEUED: u8 = 7;
 const BROKER_HELLO: u8 = 16;
 const BROKER_DESCRIPTION: u8 = 17;
 const BROKER_ANSWER: u8 = 18;
@@ -138,6 +139,7 @@ pub enum DaemonMessage {
     Describe { id: u32 },
     TicketUsed(Box<TicketUse>),
     DeviceMissing(Box<Prompt>),
+    Queued(Box<Prompt>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -470,6 +472,25 @@ impl WindowRequest {
     }
 }
 
+fn put_notice_prompt(output: &mut Vec<u8>, prompt: &Prompt) {
+    put_kind(output, &prompt.kind);
+    put_key(output, &prompt.key);
+    put_requester(output, &prompt.requester);
+    put_purpose(output, &prompt.purpose);
+    put_texts(output, &prompt.forwarded_via);
+}
+
+fn notice_prompt(reader: &mut Reader<'_>) -> Result<Prompt> {
+    Ok(Prompt {
+        id: 0,
+        kind: kind(reader)?,
+        key: key(reader)?,
+        requester: requester(reader)?,
+        purpose: purpose(reader)?,
+        forwarded_via: texts(reader)?,
+    })
+}
+
 impl DaemonMessage {
     pub fn encode(&self) -> Vec<u8> {
         let mut output = Vec::with_capacity(TYPICAL_MESSAGE_LENGTH);
@@ -503,11 +524,11 @@ impl DaemonMessage {
             }
             Self::DeviceMissing(prompt) => {
                 output.put_u8(DAEMON_DEVICE_MISSING);
-                put_kind(&mut output, &prompt.kind);
-                put_key(&mut output, &prompt.key);
-                put_requester(&mut output, &prompt.requester);
-                put_purpose(&mut output, &prompt.purpose);
-                put_texts(&mut output, &prompt.forwarded_via);
+                put_notice_prompt(&mut output, prompt);
+            }
+            Self::Queued(prompt) => {
+                output.put_u8(DAEMON_QUEUED);
+                put_notice_prompt(&mut output, prompt);
             }
         }
         output
@@ -534,14 +555,8 @@ impl DaemonMessage {
                 requester: requester(&mut reader)?,
                 purpose: purpose(&mut reader)?,
             })),
-            DAEMON_DEVICE_MISSING => Self::DeviceMissing(Box::new(Prompt {
-                id: 0,
-                kind: kind(&mut reader)?,
-                key: key(&mut reader)?,
-                requester: requester(&mut reader)?,
-                purpose: purpose(&mut reader)?,
-                forwarded_via: texts(&mut reader)?,
-            })),
+            DAEMON_DEVICE_MISSING => Self::DeviceMissing(Box::new(notice_prompt(&mut reader)?)),
+            DAEMON_QUEUED => Self::Queued(Box::new(notice_prompt(&mut reader)?)),
             _ => return Err(UNKNOWN_MESSAGE),
         };
         reader.finish()?;

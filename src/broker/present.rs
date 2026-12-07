@@ -18,6 +18,7 @@ pub(crate) const INPUT_TIMEOUT: Duration = Duration::from_secs(300);
 const NAME: &str = "agent-crabs";
 pub(crate) const TICKET_SUMMARY: &str = "Key signed without a prompt";
 pub(crate) const DEVICE_MISSING_SUMMARY: &str = "Security key not connected";
+pub(crate) const QUEUED_SUMMARY: &str = "Request waiting for the security key";
 pub(crate) const PIN_IN_WINDOW: &str =
     "agent-crabs: To enter the PIN, use the prompt window instead of this terminal.";
 pub(crate) const WINDOW_FAILED: &str = "agent-crabs: The prompt window didn't open.";
@@ -247,7 +248,7 @@ impl Presenter {
         let requested = Requested {
             prompt,
             terminal: prompt.requester.tty.as_deref().filter(|_| alive),
-            text: tty::request_text(prompt, exe.as_deref(), state.waiting().saturating_sub(1)),
+            text: tty::request_text(prompt, exe.as_deref()),
         };
         let window_available = self.window.available();
         let presentation = decide(
@@ -412,6 +413,7 @@ impl Presenter {
         let (summary, requester) = match notice {
             Notice::TicketUsed(ticket) => (TICKET_SUMMARY, &ticket.requester),
             Notice::DeviceMissing(prompt) => (DEVICE_MISSING_SUMMARY, &prompt.requester),
+            Notice::Queued(prompt) => (QUEUED_SUMMARY, &prompt.requester),
         };
         let body = notice_text(notice, count);
         let shown = self
@@ -458,6 +460,20 @@ pub fn notice_text(notice: &Notice, count: u32) -> String {
             connect_text(prompt),
         ),
         Notice::DeviceMissing(prompt) => device_missing_text(prompt),
+        Notice::Queued(prompt) if count > 1 => format!(
+            "The program {} (last process {}) asked {count} times to use the key {} for {}. The requests wait until an earlier security key request ends.",
+            quoted(&prompt.requester.comm),
+            prompt.requester.pid,
+            quoted(&prompt.key.comment),
+            tty::purpose_text(&prompt.purpose),
+        ),
+        Notice::Queued(prompt) => format!(
+            "The program {} (process {}) asked to use the key {} for {}. The request waits until an earlier security key request ends.",
+            quoted(&prompt.requester.comm),
+            prompt.requester.pid,
+            quoted(&prompt.key.comment),
+            tty::purpose_text(&prompt.purpose),
+        ),
     }
 }
 

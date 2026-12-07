@@ -343,7 +343,7 @@ fn push_detail(text: &mut String, label: &str, value: &str) {
     let _ = write!(text, "\n{label}{DETAIL_SEPARATOR}{value}");
 }
 
-pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> String {
+pub fn request_text(prompt: &Prompt, exe: Option<&str>) -> String {
     let requester = &prompt.requester;
     let mut text = format!(
         "{NAME}: The program {} (process {}) asks to use the key {} for {}.",
@@ -386,9 +386,6 @@ pub fn request_text(prompt: &Prompt, exe: Option<&str>, waiting: usize) -> Strin
             .map(|ancestor| format!("{} (process {})", quoted(&ancestor.comm), ancestor.pid))
             .collect();
         push_detail(&mut text, "Started by", &parents.join(", "));
-    }
-    if waiting > 0 {
-        push_detail(&mut text, "Other waiting requests", &waiting.to_string());
     }
     text
 }

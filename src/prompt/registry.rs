@@ -451,6 +451,12 @@ impl BrokerRegistry {
         }
     }
 
+    pub(crate) fn queued(&self, prompt: Prompt) {
+        if let Some(connection) = self.connection() {
+            let _ = connection.send(&DaemonMessage::Queued(Box::new(prompt)), None);
+        }
+    }
+
     pub(crate) fn ticket_used(&self, ticket: TicketUse) {
         if let Some(connection) = self.connection() {
             let _ = connection.send(&DaemonMessage::TicketUsed(Box::new(ticket)), None);
