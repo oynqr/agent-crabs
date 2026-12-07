@@ -55,12 +55,13 @@ impl ScriptedBroker {
                         message,
                         descriptors: frame.descriptors,
                     };
-                    for reply in responder(&received) {
-                        write_frame(&mut reply_stream, &reply.encode())?;
-                    }
+                    let replies = responder(&received);
                     log.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .push(received.message);
+                    for reply in replies {
+                        write_frame(&mut reply_stream, &reply.encode())?;
+                    }
                 }
                 Ok(())
             })?;
