@@ -44,6 +44,7 @@ clap = { version = "4.6.10", default-features = false, features = [
   "suggestions",
   "wrap_help",
   "derive",
+  "string",
 ] }
 clap_complete = { version = "4.6", default-features = false }
 clap_complete_nushell = { version = "4.6", default-features = false }

@@ -1,3 +1,4 @@
+use clap::ValueEnum;
 use zeroize::Zeroizing;
 
 use crate::agent::message::{LENGTH_PREFIX_LENGTH, SUCCESS};
@@ -125,10 +126,12 @@ pub struct Status {
     pub(crate) salt_exported: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum KeyAlgorithm {
     #[default]
+    #[value(name = "mldsa44-ed25519")]
     MlDsa44Ed25519,
+    #[value(name = "mldsa87-p384")]
     MlDsa87P384,
 }
 

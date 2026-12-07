@@ -6,6 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use clap::Args;
+use clap::builder::RangedU64ValueParser;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use super::keys::{LoadedKey, StoredKey};
@@ -69,11 +71,39 @@ impl TicketPurpose {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+fn ticket_minutes() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_TICKET_MINUTES)
+}
+
+fn ticket_purpose(text: &str) -> Result<TicketPurpose, String> {
+    TicketPurpose::parse(text).ok_or_else(|| {
+        format!(
+            "\"{text}\" isn't a ticket purpose. Use userauth, userauth:<host key fingerprint>, sshsig, or sshsig:<namespace>."
+        )
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct TicketOptions {
+    #[arg(long = "ticket-minutes", value_name = "minutes", value_parser = ticket_minutes(), help = "Keep a ticket for this number of minutes.")]
     pub minutes: Option<u64>,
-    pub purposes: Vec<TicketPurpose>,
+    #[arg(
+        long = "ticket-program",
+        value_name = "path",
+        help = "Allow tickets for this program. Repeat the option to allow more programs."
+    )]
     pub programs: Vec<String>,
+    #[arg(
+        long = "ticket-purpose",
+        value_name = "purpose",
+        value_parser = ticket_purpose,
+        help = "Allow tickets for this purpose. Repeat the option to allow more purposes."
+    )]
+    pub purposes: Vec<TicketPurpose>,
+    #[arg(
+        long = "allow-forwarded-tickets",
+        help = "Allow tickets for forwarded connections."
+    )]
     pub allow_forwarded: bool,
 }
 

@@ -29,6 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use clap::builder::{PossibleValuesParser, RangedU64ValueParser, TypedValueParser as _};
+use clap::{Args, ValueHint};
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 use crate::keyfile::SaltSecret;
@@ -50,15 +52,47 @@ pub(crate) const STATE_DIRECTORY_VARIABLE: &str = "STATE_DIRECTORY";
 pub(crate) const CREDENTIALS_DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
 const PATH_LIST_SEPARATOR: u8 = b':';
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) const MAXIMUM_WAIT_SECONDS: u64 = 3600;
+const LOG_LEVELS: [&str; 5] = ["error", "warning", "notice", "info", "debug"];
+
+fn log_level(name: &str) -> Result<Level, String> {
+    Level::from_name(name).ok_or_else(|| format!("\"{name}\" isn't a log level."))
+}
+
+fn seconds() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(0..=MAXIMUM_WAIT_SECONDS)
+}
+
+fn positive_seconds() -> RangedU64ValueParser<u64> {
+    RangedU64ValueParser::<u64>::new().range(1..=MAXIMUM_WAIT_SECONDS)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct DaemonOptions {
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "Listen for agent connections on this socket.")]
     pub(crate) agent_socket: Option<PathBuf>,
+    #[arg(long, value_name = "path", value_hint = ValueHint::FilePath, help = "Listen for the prompt service on this socket.")]
     pub(crate) prompt_socket: Option<PathBuf>,
+    #[arg(long, value_name = "path", value_hint = ValueHint::DirPath, help = "Store keys and the salt secret in this directory.")]
     pub(crate) state_directory: Option<PathBuf>,
-    pub(crate) log_level: Option<Level>,
+    #[arg(long, value_name = "seconds", value_parser = positive_seconds(), help = "Wait this number of seconds for a touch.")]
     pub(crate) touch_timeout: Option<u64>,
+    #[arg(
+        long,
+        value_name = "seconds",
+        value_parser = seconds(),
+        help = "Wait this number of seconds for a security key to connect."
+    )]
     pub(crate) device_wait: Option<u64>,
+    #[command(flatten)]
     pub tickets: TicketOptions,
+    #[arg(
+        long,
+        value_name = "level",
+        value_parser = PossibleValuesParser::new(LOG_LEVELS).try_map(|name| log_level(&name)),
+        help = "Log only messages of this level or of a higher level."
+    )]
+    pub(crate) log_level: Option<Level>,
 }
 
 impl DaemonOptions {

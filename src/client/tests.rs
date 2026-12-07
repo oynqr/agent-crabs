@@ -44,8 +44,11 @@ fn the_forget_message_names_the_scope() {
 fn forget_sends_the_request_and_reads_the_answer() {
     let (path, server) = agent_with_reply(&SUCCESS_REPLY);
     forget(&ForgetOptions {
-        socket: Some(path.clone()),
         all: true,
+        user: None,
+        client: ClientOptions {
+            socket: Some(path.clone()),
+        },
     })
     .unwrap();
     assert_eq!(server.join().unwrap(), forget_request(true));
@@ -56,8 +59,11 @@ fn forget_sends_the_request_and_reads_the_answer() {
 fn a_failure_answer_is_an_error() {
     let (path, server) = agent_with_reply(&FAILURE_REPLY);
     let error = forget(&ForgetOptions {
-        socket: Some(path.clone()),
         all: false,
+        user: None,
+        client: ClientOptions {
+            socket: Some(path.clone()),
+        },
     })
     .unwrap_err();
     assert_eq!(
@@ -195,13 +201,17 @@ fn keygen_writes_the_public_key_and_the_allowed_signers_line() {
     let public = directory.join("key.pub");
     let allowed = directory.join("allowed_signers");
     let options = KeygenOptions {
-        socket: Some(path.clone()),
         comment: Some("user@example.org".into()),
-        output: Some(public.clone()),
-        allowed_signers: Some(allowed.clone()),
-        minimum_devices: 2,
-        user_verification: true,
         algorithm: KeyAlgorithm::MlDsa44Ed25519,
+        key: NewKeyOptions {
+            output: Some(public.clone()),
+            allowed_signers: Some(allowed.clone()),
+            minimum_devices: 2,
+            user_verification: true,
+            client: ClientOptions {
+                socket: Some(path.clone()),
+            },
+        },
     };
     let mut output = Vec::new();
     let mut notes = Vec::new();
@@ -236,9 +246,14 @@ fn keygen_writes_the_public_key_and_the_allowed_signers_line() {
 #[test]
 fn allowed_signers_need_one_principal() {
     let options = KeygenOptions {
-        socket: Some("/nonexistent/agent.sock".into()),
         comment: Some("two words".into()),
-        allowed_signers: Some("/nonexistent/allowed".into()),
+        key: NewKeyOptions {
+            allowed_signers: Some("/nonexistent/allowed".into()),
+            client: ClientOptions {
+                socket: Some("/nonexistent/agent.sock".into()),
+            },
+            ..NewKeyOptions::default()
+        },
         ..KeygenOptions::default()
     };
     let error = keygen(&options, &mut Vec::new(), &mut Vec::new()).unwrap_err();
@@ -260,8 +275,13 @@ fn keygen_shows_the_public_key_if_the_output_file_fails() {
     let (path, server) = management_agent("keygen-fail", management_reply(&Outcome::Done(&made)));
     let directory = path.parent().unwrap().to_path_buf();
     let options = KeygenOptions {
-        socket: Some(path.clone()),
-        output: Some(directory.join("missing").join("key.pub")),
+        key: NewKeyOptions {
+            output: Some(directory.join("missing").join("key.pub")),
+            client: ClientOptions {
+                socket: Some(path.clone()),
+            },
+            ..NewKeyOptions::default()
+        },
         ..KeygenOptions::default()
     };
     let mut output = Vec::new();
@@ -286,13 +306,19 @@ fn import_sends_the_private_key_and_asks_to_remove_the_file() {
     let directory = path.parent().unwrap().to_path_buf();
     let source = directory.join("id_mldsa");
     std::fs::write(&source, "KEY TEXT").unwrap();
-    let options = KeygenOptions {
-        socket: Some(path.clone()),
-        ..KeygenOptions::default()
+    let options = ImportOptions {
+        path: source.clone(),
+        comment: None,
+        key: NewKeyOptions {
+            client: ClientOptions {
+                socket: Some(path.clone()),
+            },
+            ..NewKeyOptions::default()
+        },
     };
     let mut output = Vec::new();
     let mut notes = Vec::new();
-    import(&options, &source, &mut output, &mut notes).unwrap();
+    import(&options, &mut output, &mut notes).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!("{NEW_KEY_LINE}\n")
@@ -314,11 +340,14 @@ fn import_sends_the_private_key_and_asks_to_remove_the_file() {
         server.join().unwrap(),
         management_request(IMPORT_EXTENSION, &request).to_vec()
     );
-    let signers = KeygenOptions {
-        allowed_signers: Some(directory.join("allowed")),
+    let signers = ImportOptions {
+        key: NewKeyOptions {
+            allowed_signers: Some(directory.join("allowed")),
+            ..options.key
+        },
         ..options
     };
-    let error = import(&signers, &source, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    let error = import(&signers, &mut Vec::new(), &mut Vec::new()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -341,9 +370,11 @@ fn enroll_sends_the_fingerprint_and_shows_the_notes() {
     });
     let (path, server) = management_agent("enroll", management_reply(&Outcome::Done(&made)));
     let options = EnrollOptions {
-        socket: Some(path.clone()),
         key: "SHA256:abc".into(),
         user_verification: true,
+        client: ClientOptions {
+            socket: Some(path.clone()),
+        },
     };
     let mut output = Vec::new();
     enroll(&options, &mut output).unwrap();
@@ -369,11 +400,12 @@ fn export_writes_a_private_file_and_refuses_binary_text() {
     let (path, server) = management_agent("export", reply);
     let directory = path.parent().unwrap().to_path_buf();
     let target = directory.join("exported.key");
-    let options = KeyCommandOptions {
-        socket: Some(path.clone()),
+    let options = ExportOptions {
         key: "SHA256:abc".into(),
         output: Some(target.clone()),
-        ..KeyCommandOptions::default()
+        client: ClientOptions {
+            socket: Some(path.clone()),
+        },
     };
     export(&options, &mut Vec::new()).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
@@ -435,10 +467,14 @@ fn mldsa87_p384_keygen_sends_its_algorithm() {
     let (path, server) =
         management_agent("keygen-mldsa87", management_reply(&Outcome::Done(&made)));
     let options = KeygenOptions {
-        socket: Some(path.clone()),
         comment: Some("user@example.org".into()),
         algorithm: KeyAlgorithm::MlDsa87P384,
-        ..KeygenOptions::default()
+        key: NewKeyOptions {
+            client: ClientOptions {
+                socket: Some(path.clone()),
+            },
+            ..NewKeyOptions::default()
+        },
     };
     let mut output = Vec::new();
     keygen(&options, &mut output, &mut Vec::new()).unwrap();
@@ -450,7 +486,7 @@ fn mldsa87_p384_keygen_sends_its_algorithm() {
     let request = manage::encode_keygen(
         &KeygenRequest {
             comment: "user@example.org".into(),
-            minimum_devices: options.minimum_devices,
+            minimum_devices: options.key.minimum_devices,
             user_verification: false,
         },
         KeyAlgorithm::MlDsa87P384,

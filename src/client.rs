@@ -7,10 +7,14 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use clap::builder::RangedU64ValueParser;
+use clap::{Args, Subcommand, ValueHint};
 use zeroize::Zeroizing;
 
 use crate::agent::message::{EXTENSION, LENGTH_PREFIX_LENGTH, SUCCESS, read_message};
+use crate::broker;
 use crate::key::PublicKey;
+use crate::keyfile::MAXIMUM_WRAPS;
 use crate::manage::{
     self, CERTIFY_EXTENSION, DELETE_EXTENSION, ENROLL_EXTENSION, EXPORT_EXTENSION, EnrollRequest,
     FORGET_ALL, FORGET_EXTENSION, FORGET_TERMINAL, IMPORT_EXTENSION, KEYGEN_EXTENSION,
@@ -39,62 +43,226 @@ const CONNECTION_CLOSED: &str = "The agent closed the connection before it answe
 const EXCHANGE_FAILED: &str = "Can't communicate with the agent";
 const NOT_PERMITTED: &str = "The agent rejected the request. The agent might be locked, the connection might be forwarded through SSH, you might not be allowed to manage the agent, or the agent might be older than this command. To check if the agent is locked, run agent-crabs status.";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+const SOCKET_HELP: &str = "Use the agent socket at this path. The default is the value of \
+                           SSH_AUTH_SOCK. As root, set this option to the socket of the user.";
+const FINGERPRINT_HELP: &str = "The fingerprint of the key.";
+const DEFAULT_MINIMUM_DEVICES: &str = "1";
+
+fn devices() -> RangedU64ValueParser<u32> {
+    RangedU64ValueParser::<u32>::new().range(1..=u64::try_from(MAXIMUM_WRAPS).unwrap_or(u64::MAX))
+}
+
+fn user_socket(name: &str) -> Result<PathBuf, String> {
+    broker::user_socket(name, broker::AGENT_SOCKET_FILE_NAME).ok_or_else(|| {
+        "the user name can't be empty, \".\", or \"..\", and it can't contain \"/\".".to_owned()
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct ClientOptions {
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::AnyPath,
+        allow_hyphen_values = true,
+        help = SOCKET_HELP
+    )]
     pub socket: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum SaltCommand {
-    Export,
-    Import,
-    Generate,
+    #[command(about = "Print the salt secret as text.")]
+    Export(ClientOptions),
+    #[command(
+        about = "Read a salt secret from the standard input and use it.",
+        long_about = "Read a salt secret from the standard input and use it. The command works \
+                      only if no key uses the current salt secret."
+    )]
+    Import(ClientOptions),
+    #[command(
+        about = "Generate a new salt secret.",
+        long_about = "Generate a new salt secret. The command works only if no key uses the \
+                      current salt secret. If the salt secret is missing, the command works \
+                      only if no key file exists."
+    )]
+    Generate(ClientOptions),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeygenOptions {
-    pub socket: Option<PathBuf>,
-    pub comment: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct NewKeyOptions {
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "path",
+        allow_hyphen_values = true,
+        value_hint = ValueHint::FilePath,
+        help = "Write the public key to this new file. The default is the standard output. If the \
+                command can't write the file, it prints the key."
+    )]
     pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        allow_hyphen_values = true,
+        help = "Add a line for the key to this allowed signers file for git. The comment of the \
+                key is the principal. It can't contain spaces, commas, quotation marks, *, ?, or \
+                !, and can't start with #."
+    )]
     pub allowed_signers: Option<PathBuf>,
+    #[arg(
+        long = "min-devices",
+        value_name = "number",
+        value_parser = devices(),
+        default_value = DEFAULT_MINIMUM_DEVICES,
+        help = "Create the key only if at least this number of security keys is connected."
+    )]
     pub(crate) minimum_devices: u32,
+    #[arg(
+        long,
+        help = "Ask for the PIN or the fingerprint at each use of the key."
+    )]
     pub(crate) user_verification: bool,
-    pub(crate) algorithm: KeyAlgorithm,
+    #[command(flatten)]
+    pub client: ClientOptions,
 }
 
-impl Default for KeygenOptions {
+impl Default for NewKeyOptions {
     fn default() -> Self {
         Self {
-            socket: None,
-            comment: None,
             output: None,
             allowed_signers: None,
             minimum_devices: 1,
             user_verification: false,
-            algorithm: KeyAlgorithm::default(),
+            client: ClientOptions::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct KeygenOptions {
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "text",
+        allow_hyphen_values = true,
+        help = "Set the comment of the key. The default is <user>@<host>."
+    )]
+    pub comment: Option<String>,
+    #[arg(
+        short = 't',
+        long = "type",
+        value_name = "type",
+        value_enum,
+        default_value_t = KeyAlgorithm::MlDsa44Ed25519,
+        help = "Set the type of the key."
+    )]
+    pub(crate) algorithm: KeyAlgorithm,
+    #[command(flatten)]
+    pub key: NewKeyOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct ImportOptions {
+    #[arg(
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "The OpenSSH private key file."
+    )]
+    pub path: PathBuf,
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "text",
+        allow_hyphen_values = true,
+        help = "Set the comment of the key. The default is the comment in the file. If you use \
+                --allowed-signers, also specify this option."
+    )]
+    pub comment: Option<String>,
+    #[command(flatten)]
+    pub key: NewKeyOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct EnrollOptions {
-    pub socket: Option<PathBuf>,
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
     pub key: String,
+    #[arg(
+        long,
+        help = "Ask for the PIN or the fingerprint at each use of the key with the new security \
+                key."
+    )]
     pub(crate) user_verification: bool,
+    #[command(flatten)]
+    pub client: ClientOptions,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KeyCommandOptions {
-    pub socket: Option<PathBuf>,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct UnenrollOptions {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
     pub key: String,
+    #[arg(
+        value_name = "security key",
+        help = "The name of the security key, or its number in the output of the list command."
+    )]
     pub(crate) security_key: String,
-    pub output: Option<PathBuf>,
+    #[command(flatten)]
+    pub client: ClientOptions,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct KeyOptions {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    pub key: String,
+    #[command(flatten)]
+    pub client: ClientOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct ExportOptions {
+    #[arg(value_name = "key", help = FINGERPRINT_HELP)]
+    pub key: String,
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "path",
+        allow_hyphen_values = true,
+        value_hint = ValueHint::FilePath,
+        help = "Write the key file to this new file. The default is the standard output."
+    )]
+    pub output: Option<PathBuf>,
+    #[command(flatten)]
+    pub client: ClientOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct CertifyOptions {
+    #[arg(
+        value_name = "path",
+        value_hint = ValueHint::FilePath,
+        help = "The OpenSSH user certificate file."
+    )]
+    pub path: PathBuf,
+    #[command(flatten)]
+    pub client: ClientOptions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct ForgetOptions {
-    pub socket: Option<PathBuf>,
+    #[arg(long, help = "End all tickets.")]
     pub all: bool,
+    #[arg(
+        long,
+        value_name = "name",
+        value_parser = user_socket,
+        value_hint = ValueHint::Username,
+        conflicts_with = "socket",
+        help = "Use the agent of this user. As root, use this option instead of --socket."
+    )]
+    pub user: Option<PathBuf>,
+    #[command(flatten)]
+    pub client: ClientOptions,
 }
 
 pub(crate) fn forget_message(all: bool) -> Vec<u8> {
@@ -310,16 +478,22 @@ pub(crate) fn read_salt_text(input: &mut impl io::Read) -> io::Result<Zeroizing<
 }
 
 pub fn salt_secret(
-    options: &ClientOptions,
-    command: SaltCommand,
+    command: &SaltCommand,
     input: &mut impl io::Read,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let socket = options.socket.as_deref();
     let payload = match command {
-        SaltCommand::Export => call(socket, SALT_EXPORT_EXTENSION, &[])?,
-        SaltCommand::Import => call(socket, SALT_IMPORT_EXTENSION, &read_salt_text(input)?)?,
-        SaltCommand::Generate => call(socket, SALT_GENERATE_EXTENSION, &[])?,
+        SaltCommand::Export(options) => {
+            call(options.socket.as_deref(), SALT_EXPORT_EXTENSION, &[])?
+        }
+        SaltCommand::Import(options) => call(
+            options.socket.as_deref(),
+            SALT_IMPORT_EXTENSION,
+            &read_salt_text(input)?,
+        )?,
+        SaltCommand::Generate(options) => {
+            call(options.socket.as_deref(), SALT_GENERATE_EXTENSION, &[])?
+        }
     };
     let mut reader = Reader::new(&payload);
     let text = reader
@@ -363,7 +537,7 @@ pub(crate) fn allowed_signers_line(principal: &str, public_key_line: &str) -> Op
     ))
 }
 
-fn check_outputs(options: &KeygenOptions, principal: &str) -> io::Result<()> {
+fn check_outputs(options: &NewKeyOptions, principal: &str) -> io::Result<()> {
     if options.allowed_signers.is_some() && !is_principal(principal) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -385,7 +559,7 @@ fn check_outputs(options: &KeygenOptions, principal: &str) -> io::Result<()> {
 }
 
 fn write_made(
-    options: &KeygenOptions,
+    options: &NewKeyOptions,
     principal: &str,
     payload: &[u8],
     output: &mut impl Write,
@@ -435,7 +609,7 @@ fn write_made(
     failure.map_or(Ok(()), Err)
 }
 
-fn keygen_request(options: &KeygenOptions, comment: String) -> KeygenRequest {
+fn keygen_request(options: &NewKeyOptions, comment: String) -> KeygenRequest {
     KeygenRequest {
         comment,
         minimum_devices: options.minimum_devices,
@@ -449,16 +623,18 @@ pub fn keygen(
     notes: &mut impl Write,
 ) -> io::Result<()> {
     let comment = options.comment.clone().unwrap_or_else(default_comment);
-    check_outputs(options, &comment)?;
-    let request =
-        manage::encode_keygen(&keygen_request(options, comment.clone()), options.algorithm);
+    check_outputs(&options.key, &comment)?;
+    let request = manage::encode_keygen(
+        &keygen_request(&options.key, comment.clone()),
+        options.algorithm,
+    );
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.key.client.socket.as_deref(),
         KEYGEN_EXTENSION,
         &request,
         KEYGEN_REPLY_TIMEOUT,
     )?;
-    write_made(options, &comment, &payload, output, notes)
+    write_made(&options.key, &comment, &payload, output, notes)
 }
 
 pub(crate) fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -483,19 +659,19 @@ pub(crate) fn read_private_key(input: &mut impl io::Read) -> io::Result<Zeroizin
 }
 
 pub(crate) fn import(
-    options: &KeygenOptions,
-    source: &Path,
+    options: &ImportOptions,
     output: &mut impl Write,
     notes: &mut impl Write,
 ) -> io::Result<()> {
+    let source = options.path.as_path();
     let comment = options.comment.clone().unwrap_or_default();
-    if options.allowed_signers.is_some() && comment.is_empty() {
+    if options.key.allowed_signers.is_some() && comment.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "With --allowed-signers, you must also specify the principal with --comment.",
         ));
     }
-    check_outputs(options, &comment)?;
+    check_outputs(&options.key, &comment)?;
     let mut file = File::open(source).map_err(|error| {
         explain(
             &error,
@@ -509,14 +685,14 @@ pub(crate) fn import(
             "The private key file isn't a text file.",
         )
     })?;
-    let request = manage::encode_import(&keygen_request(options, comment.clone()), text);
+    let request = manage::encode_import(&keygen_request(&options.key, comment.clone()), text);
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.key.client.socket.as_deref(),
         IMPORT_EXTENSION,
         &request,
         KEYGEN_REPLY_TIMEOUT,
     )?;
-    write_made(options, &comment, &payload, output, notes)?;
+    write_made(&options.key, &comment, &payload, output, notes)?;
     writeln!(
         notes,
         "note: The agent stores the key in encrypted form. Delete the private key file {}.",
@@ -530,7 +706,7 @@ pub(crate) fn enroll(options: &EnrollOptions, output: &mut impl Write) -> io::Re
         user_verification: options.user_verification,
     });
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         ENROLL_EXTENSION,
         &request,
         KEYGEN_REPLY_TIMEOUT,
@@ -552,13 +728,13 @@ fn show_notes(payload: &[u8], output: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub(crate) fn unenroll(options: &UnenrollOptions, output: &mut impl Write) -> io::Result<()> {
     let request = manage::encode_unenroll(&UnenrollRequest {
         fingerprint: options.key.clone(),
         security_key: options.security_key.clone(),
     });
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         UNENROLL_EXTENSION,
         &request,
         KEYGEN_REPLY_TIMEOUT,
@@ -566,9 +742,9 @@ pub(crate) fn unenroll(options: &KeyCommandOptions, output: &mut impl Write) -> 
     show_notes(&payload, output)
 }
 
-pub(crate) fn delete(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub(crate) fn delete(options: &KeyOptions, output: &mut impl Write) -> io::Result<()> {
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         DELETE_EXTENSION,
         &manage::encode_fingerprint(&options.key),
         KEYGEN_REPLY_TIMEOUT,
@@ -596,19 +772,19 @@ fn read_certificate(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-pub fn certify(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
-    let text = read_certificate(Path::new(&options.key))?;
+pub fn certify(options: &CertifyOptions, output: &mut impl Write) -> io::Result<()> {
+    let text = read_certificate(&options.path)?;
     let payload = call(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         CERTIFY_EXTENSION,
         &manage::encode_text(&text),
     )?;
     show_notes(&payload, output)
 }
 
-pub fn uncertify(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub fn uncertify(options: &KeyOptions, output: &mut impl Write) -> io::Result<()> {
     let payload = call(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         UNCERTIFY_EXTENSION,
         &manage::encode_fingerprint(&options.key),
     )?;
@@ -620,7 +796,7 @@ fn is_armored_text(text: &str) -> bool {
         .all(|character| character == '\n' || character.is_ascii_graphic() || character == ' ')
 }
 
-pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Result<()> {
+pub fn export(options: &ExportOptions, output: &mut impl Write) -> io::Result<()> {
     if let Some(path) = &options.output
         && path.symlink_metadata().is_ok()
     {
@@ -633,7 +809,7 @@ pub fn export(options: &KeyCommandOptions, output: &mut impl Write) -> io::Resul
         ));
     }
     let payload = call_waiting(
-        options.socket.as_deref(),
+        options.client.socket.as_deref(),
         EXPORT_EXTENSION,
         &manage::encode_fingerprint(&options.key),
         KEYGEN_REPLY_TIMEOUT,
@@ -672,7 +848,8 @@ fn write_or_remove(path: &Path, file: &mut impl Write, text: &[u8]) -> io::Resul
 }
 
 pub(crate) fn forget(options: &ForgetOptions) -> io::Result<()> {
-    let mut stream = connect(options.socket.as_deref())?;
+    let socket = options.user.as_deref().or(options.client.socket.as_deref());
+    let mut stream = connect(socket)?;
     stream.write_all(&forget_request(options.all))?;
     let reply = read_message(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     if reply.first() == Some(&SUCCESS) {

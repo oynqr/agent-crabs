@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use clap::{Args, ValueHint};
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 use crate::log;
@@ -41,8 +42,19 @@ pub(crate) const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
 pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(30);
 const RETRY_FACTOR: u32 = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const PROMPT_SOCKET_HELP: &str = "Connect to the prompt socket of the agent at this path. The \
+                                  default is /run/agent-crabs/<user>/prompt.sock, where <user> is \
+                                  the value of USER.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct BrokerOptions {
+    #[arg(
+        long,
+        value_name = "path",
+        value_hint = ValueHint::AnyPath,
+        allow_hyphen_values = true,
+        help = PROMPT_SOCKET_HELP
+    )]
     pub socket: Option<PathBuf>,
 }
 

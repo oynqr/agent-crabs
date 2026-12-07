@@ -10,7 +10,7 @@ use super::notices::{Notice, NotificationId};
 use super::sanitize::clean;
 use super::tty::quoted;
 use super::{PromptState, Writer, describe, tty};
-use crate::cli::MAXIMUM_WAIT_SECONDS;
+use crate::daemon::MAXIMUM_WAIT_SECONDS;
 use crate::prompt::protocol::{Answer, BrokerMessage, Prompt, PromptKind, TicketUse};
 use crate::requester::{Requester, is_alive};
 use crate::text::NAME;
