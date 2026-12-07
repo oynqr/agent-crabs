@@ -323,11 +323,10 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
     };
     let bus = Arc::new(dbus::Bus::start()?);
     let environment = window::RecentEnvironment::new(Arc::clone(&bus));
-    let activator: Arc<dyn kwin::Activator> =
-        match kwin::script_directory().map(kwin::KwinActivator::start) {
-            Some(Ok(activator)) => Arc::new(activator),
-            _ => Arc::new(kwin::NoActivator),
-        };
+    let activator: Arc<dyn kwin::Activator> = match kwin::script_directory() {
+        Some(directory) => Arc::new(kwin::KwinActivator::new(directory, Arc::clone(&bus))),
+        None => Arc::new(kwin::NoActivator),
+    };
     let window: Arc<dyn Window> =
         Arc::new(window::ChildWindow::new(Arc::new(environment), activator));
     let notifier: Arc<dyn Notifier> = bus;

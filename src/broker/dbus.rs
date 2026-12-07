@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,7 +12,6 @@ use zbus::{Connection, OwnedVariant, Variant};
 use super::notices::NotificationId;
 
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const QUEUE_LENGTH: usize = 16;
 pub(crate) const STUCK_AFTER: Duration = Duration::from_secs(4);
 pub(crate) const MAXIMUM_WORKER_THREADS: usize = 5;
 pub(crate) const ENVIRONMENT_ALLOWLIST: [&str; 12] = [
@@ -40,6 +40,10 @@ const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 const NEW_NOTIFICATION: u32 = 0;
 const SERVER_DEFAULT_EXPIRY: i32 = -1;
+const KWIN_SERVICE: &str = "org.kde.KWin";
+const SCRIPTING_PATH: &str = "/Scripting";
+const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
+const UNLOAD_ATTEMPTS: usize = 2;
 
 pub(crate) type Environment = Vec<(String, String)>;
 
@@ -53,15 +57,16 @@ enum Request {
     Environment {
         reply: SyncSender<Option<Environment>>,
     },
+    Script(ScriptJob),
 }
 
 struct Job {
-    deadline: Instant,
+    deadline: Option<Instant>,
     request: Request,
 }
 
 pub(super) struct Worker {
-    requests: SyncSender<Job>,
+    requests: Sender<Job>,
     busy_since: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -83,7 +88,7 @@ impl Drop for Running {
 }
 
 pub(super) fn spawn_worker(threads: &Arc<AtomicUsize>) -> io::Result<Worker> {
-    let (requests, receiver) = mpsc::sync_channel(QUEUE_LENGTH);
+    let (requests, receiver) = mpsc::channel();
     let busy_since = Arc::new(Mutex::new(None));
     let busy = Arc::clone(&busy_since);
     threads.fetch_add(1, Ordering::AcqRel);
@@ -177,52 +182,123 @@ async fn manager_environment(connection: &Connection) -> zbus::Result<Environmen
     Ok(filter_environment(&entries))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScriptJob {
+    Run { path: PathBuf, plugin: String },
+    Unload { plugin: String },
+}
+
+async fn run_script(connection: &Connection, path: &Path, plugin: &str) -> zbus::Result<()> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| zbus::Error::Failure("the script path isn't UTF-8".into()))?;
+    let reply = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "loadScript",
+            &(path, plugin),
+        )
+        .await?;
+    let id: i32 = reply.body().deserialize()?;
+    if id < 0 {
+        return Err(zbus::Error::Failure("KWin didn't load the script".into()));
+    }
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "start",
+            &(),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn unload_script(connection: &Connection, plugin: &str) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            SCRIPTING_PATH,
+            Some(SCRIPTING_INTERFACE),
+            "unloadScript",
+            &(plugin,),
+        )
+        .await?;
+    Ok(())
+}
+
+impl ScriptJob {
+    const fn attempts(&self) -> usize {
+        match self {
+            Self::Run { .. } => 1,
+            Self::Unload { .. } => UNLOAD_ATTEMPTS,
+        }
+    }
+
+    async fn perform(&self, connection: &Connection) -> zbus::Result<()> {
+        match self {
+            Self::Run { path, plugin } => run_script(connection, path, plugin).await,
+            Self::Unload { plugin } => unload_script(connection, plugin).await,
+        }
+    }
+}
+
+async fn call<T>(
+    connection: &mut Option<Connection>,
+    operation: impl AsyncFnOnce(&Connection) -> zbus::Result<T>,
+) -> Option<T> {
+    if connection.is_none() {
+        *connection = connect().await.ok();
+    }
+    let result = operation(connection.as_ref()?).await;
+    if matches!(&result, Err(error) if is_connection_error(error)) {
+        *connection = None;
+    }
+    result.ok()
+}
+
+async fn perform(connection: &mut Option<Connection>, request: Request) {
+    match request {
+        Request::Notify {
+            summary,
+            body,
+            replaces,
+            reply,
+        } => {
+            let result = call(connection, async |current| {
+                notify(current, &summary, &body, replaces).await
+            })
+            .await;
+            let _ = reply.try_send(result);
+        }
+        Request::Environment { reply } => {
+            let _ = reply.try_send(call(connection, manager_environment).await);
+        }
+        Request::Script(job) => {
+            for _ in 0..job.attempts() {
+                let done = call(connection, async |current| job.perform(current).await).await;
+                if done.is_some() || connection.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn serve(jobs: &Receiver<Job>, busy_since: &Mutex<Option<Instant>>) {
     let mut connection: Option<Connection> = None;
     for job in jobs {
-        if Instant::now() >= job.deadline {
+        if job
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             continue;
         }
-        let request = job.request;
         *lock(busy_since) = Some(Instant::now());
-        zbus::block_on(async {
-            if connection.is_none() {
-                connection = connect().await.ok();
-            }
-            let Some(current) = &connection else {
-                match request {
-                    Request::Notify { reply, .. } => {
-                        let _ = reply.try_send(None);
-                    }
-                    Request::Environment { reply } => {
-                        let _ = reply.try_send(None);
-                    }
-                }
-                return;
-            };
-            let failed = match request {
-                Request::Notify {
-                    summary,
-                    body,
-                    replaces,
-                    reply,
-                } => {
-                    let result = notify(current, &summary, &body, replaces).await;
-                    let failed = matches!(&result, Err(error) if is_connection_error(error));
-                    let _ = reply.try_send(result.ok());
-                    failed
-                }
-                Request::Environment { reply } => {
-                    let result = manager_environment(current).await;
-                    let failed = matches!(&result, Err(error) if is_connection_error(error));
-                    let _ = reply.try_send(result.ok());
-                    failed
-                }
-            };
-            if failed {
-                connection = None;
-            }
-        });
+        zbus::block_on(perform(&mut connection, job.request));
         *lock(busy_since) = None;
     }
 }
@@ -243,10 +319,10 @@ impl Bus {
     fn ask<T>(&self, request: impl FnOnce(SyncSender<T>) -> Request) -> Option<T> {
         let (reply, answer) = mpsc::sync_channel(1);
         let job = Job {
-            deadline: Instant::now() + CALL_TIMEOUT,
+            deadline: Some(Instant::now() + CALL_TIMEOUT),
             request: request(reply),
         };
-        let sent = lock(&self.worker).requests.try_send(job).is_ok();
+        let sent = lock(&self.worker).requests.send(job).is_ok();
         let result = if sent {
             answer.recv_timeout(CALL_TIMEOUT).ok()
         } else {
@@ -286,5 +362,13 @@ impl Bus {
 
     pub fn graphical_environment(&self) -> Option<Environment> {
         self.ask(|reply| Request::Environment { reply }).flatten()
+    }
+
+    pub(crate) fn script(&self, job: ScriptJob) {
+        let job = Job {
+            deadline: None,
+            request: Request::Script(job),
+        };
+        let _ = lock(&self.worker).requests.send(job);
     }
 }

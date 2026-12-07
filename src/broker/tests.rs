@@ -1507,6 +1507,18 @@ fn an_activation_queues_its_unload_after_its_run() {
 }
 
 #[test]
+fn a_script_job_on_the_bus_does_not_wait_for_the_bus() {
+    let bus = super::dbus::Bus::start().unwrap();
+    let started = Instant::now();
+    for attempt in 0..super::dbus::MAXIMUM_WORKER_THREADS * 4 {
+        bus.script(super::kwin::ScriptJob::Unload {
+            plugin: format!("test-{attempt}"),
+        });
+    }
+    assert!(started.elapsed() < super::dbus::CALL_TIMEOUT);
+}
+
+#[test]
 fn the_activation_script_stops_listening_after_a_match() {
     let script = super::kwin::ACTIVATION_SCRIPT;
     assert!(script.contains("workspace.windowAdded.connect(added);"));
