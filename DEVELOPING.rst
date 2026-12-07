@@ -123,7 +123,7 @@ temporary directory in ``$XDG_RUNTIME_DIR``, which must be a tmpfs:
 .. code-block:: bash
 
   nix run .#update-lock
-  nix run .#update-lock -- --package lexopt
+  nix run .#update-lock -- --package clap
 
 Benchmarks and profiles
 -----------------------
