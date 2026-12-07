@@ -166,7 +166,7 @@ fn report_memory(key: &LoadedKey, purpose: &SignPurpose<'_>, session: &Session) 
     let mut granted = 0;
     for _ in 0..TICKETS_FOR_MEMORY {
         let prepared = tickets.prepare(&request, || Some(description())).unwrap();
-        granted += usize::from(tickets.grant(&prepared, &SEED));
+        granted += usize::from(tickets.grant_secret(&prepared, &SEED));
     }
     let elapsed = started.elapsed();
     let after = resident();
@@ -198,13 +198,13 @@ fn tickets(criterion: &mut Criterion) {
         pidfd: pidfd.as_fd(),
     };
     let prepared = tickets.prepare(&request, || Some(description())).unwrap();
-    assert!(tickets.grant(&prepared, &SEED));
+    assert!(tickets.grant_secret(&prepared, &SEED));
     criterion.bench_function("prepare", |bencher| {
         bencher.iter(|| black_box(tickets.prepare(black_box(&request), || Some(description()))));
     });
     let mut seed = Zeroizing::new([0; SEED_LENGTH]);
     criterion.bench_function("take", |bencher| {
-        bencher.iter(|| black_box(tickets.take_into(black_box(&prepared), &mut seed)));
+        bencher.iter(|| black_box(tickets.take_secret(black_box(&prepared), &mut seed[..])));
     });
     criterion.bench_function("proc terminal", |bencher| {
         bencher.iter(|| {

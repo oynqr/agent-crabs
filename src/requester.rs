@@ -173,6 +173,7 @@ pub fn read_into(path: &str, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+#[cfg(test)]
 fn read_comm(pid: u32) -> io::Result<String> {
     let mut buffer = [0; MAXIMUM_STAT_LENGTH];
     let length = read_into(&format!("/proc/{pid}/comm"), &mut buffer)?;
@@ -225,20 +226,7 @@ fn ancestors(requester: u32, requester_pidfd: OwnedFd, mut parent: u32) -> Vec<A
 }
 
 impl Requester {
-    pub fn basic(pid: u32, uid: u32) -> Self {
-        let comm = if pid == UNKNOWN_PID {
-            String::new()
-        } else {
-            read_comm(pid).unwrap_or_default()
-        };
-        Self {
-            pid,
-            uid,
-            comm,
-            ..Self::default()
-        }
-    }
-
+    #[cfg(test)]
     pub fn describe(pid: u32, uid: u32, client: Option<BorrowedFd<'_>>) -> Self {
         Self::describe_with_pidfd(pid, uid, client).0
     }

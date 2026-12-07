@@ -179,6 +179,7 @@ pub fn quoted(text: &str) -> String {
     quoted
 }
 
+#[cfg(test)]
 pub fn read_secret(
     terminal: &File,
     maximum_length: usize,

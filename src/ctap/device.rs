@@ -259,6 +259,7 @@ impl<T: Transport> Device<T> {
         self.version
     }
 
+    #[cfg(test)]
     pub fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
     }

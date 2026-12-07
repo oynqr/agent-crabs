@@ -13,7 +13,9 @@ use super::log;
 use super::session::Session;
 use crate::agent::SignPurpose;
 use crate::key::Fingerprint;
-use crate::keyring::{SEED_LENGTH, TicketSerial, TicketStore};
+#[cfg(test)]
+use crate::keyring::SEED_LENGTH;
+use crate::keyring::{TicketSerial, TicketStore};
 use crate::prompt::protocol::Description;
 use crate::requester::{ProcessStat, is_alive, read_into};
 
@@ -434,11 +436,8 @@ impl Tickets {
     #[cfg(test)]
     pub fn take(&self, prepared: &Prepared) -> Option<zeroize::Zeroizing<[u8; SEED_LENGTH]>> {
         let mut seed = zeroize::Zeroizing::new([0; SEED_LENGTH]);
-        self.take_into(prepared, &mut seed).then_some(seed)
-    }
-
-    pub fn take_into(&self, prepared: &Prepared, seed: &mut [u8; SEED_LENGTH]) -> bool {
-        self.take_secret(prepared, seed)
+        self.take_secret(prepared, seed.as_mut_slice())
+            .then_some(seed)
     }
 
     pub fn take_secret(&self, prepared: &Prepared, secret: &mut [u8]) -> bool {
@@ -457,6 +456,7 @@ impl Tickets {
         taken
     }
 
+    #[cfg(test)]
     pub fn grant(&self, prepared: &Prepared, seed: &[u8; SEED_LENGTH]) -> bool {
         self.grant_secret(prepared, seed)
     }

@@ -848,6 +848,7 @@ pub struct FidoSigner {
 }
 
 impl FidoSigner {
+    #[cfg(test)]
     pub fn new(
         manager: FidoManager,
         source: Arc<dyn DeviceSource>,

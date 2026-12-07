@@ -1115,6 +1115,7 @@ impl fmt::Debug for NewKeyFile {
     }
 }
 
+#[cfg(test)]
 pub trait HmacSecret {
     type Error;
 

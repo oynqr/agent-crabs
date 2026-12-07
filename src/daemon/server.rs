@@ -385,12 +385,9 @@ impl Daemon {
         self.management.set(management).is_ok()
     }
 
+    #[cfg(test)]
     pub const fn owner(&self) -> u32 {
         self.owner
-    }
-
-    pub fn registry(&self) -> &Arc<BrokerRegistry> {
-        &self.registry
     }
 
     fn store(&self) -> RwLockReadGuard<'_, KeyStore> {
@@ -408,6 +405,7 @@ impl Daemon {
         self.keys.write().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     pub fn key_count(&self) -> usize {
         self.store().keys().len()
     }

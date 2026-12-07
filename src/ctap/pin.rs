@@ -378,24 +378,6 @@ pub fn pin_retries<T: Transport>(
     })
 }
 
-pub fn uv_retries<T: Transport>(
-    device: &mut Device<T>,
-    protocol: PinProtocol,
-    deadline: Instant,
-) -> Result<u64, CtapError> {
-    client_pin(
-        device,
-        base_parameters(protocol, SUBCOMMAND_GET_UV_RETRIES),
-        deadline,
-    )?
-    .and_then(|response| {
-        response
-            .get_unsigned_key(RESPONSE_UV_RETRIES)
-            .and_then(Value::as_unsigned)
-    })
-    .ok_or(CtapError::Protocol("getUVRetries returned no count"))
-}
-
 pub struct PinToken {
     protocol: PinProtocol,
     token: Zeroizing<Vec<u8>>,
@@ -515,6 +497,7 @@ pub fn pin_token_for<T: Transport>(
     pin_token_with(device, agreement, pin, permissions, deadline)
 }
 
+#[cfg(test)]
 pub fn uv_token<T: Transport>(
     device: &mut Device<T>,
     protocol: PinProtocol,

@@ -393,10 +393,12 @@ impl Presenter {
         })
     }
 
+    #[cfg(test)]
     pub fn ticket_used(&self, ticket: &TicketUse) {
         self.announce(&Notice::TicketUsed(Box::new(ticket.clone())), 1, None);
     }
 
+    #[cfg(test)]
     pub fn device_missing(&self, prompt: &Prompt) {
         self.announce(&Notice::DeviceMissing(Box::new(prompt.clone())), 1, None);
     }

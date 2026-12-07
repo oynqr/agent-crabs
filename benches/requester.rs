@@ -24,10 +24,7 @@ fn benches(criterion: &mut Criterion) {
     });
     let (_ours, theirs) = UnixStream::pair().unwrap();
     criterion.bench_function("requester/describe", |bencher| {
-        bencher.iter(|| Requester::describe(black_box(pid), uid, Some(theirs.as_fd())));
-    });
-    criterion.bench_function("requester/basic", |bencher| {
-        bencher.iter(|| Requester::basic(black_box(pid), uid));
+        bencher.iter(|| Requester::describe_with_pidfd(black_box(pid), uid, Some(theirs.as_fd())));
     });
 }
 

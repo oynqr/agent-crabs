@@ -109,6 +109,7 @@ pub fn send_frame_before(
     write_all_before(stream, frame.get(sent..).unwrap_or_default(), deadline)
 }
 
+#[cfg(test)]
 pub fn send_frame_with_descriptor(
     stream: &mut UnixStream,
     payload: &[u8],
