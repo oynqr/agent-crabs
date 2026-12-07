@@ -163,19 +163,19 @@ fn management(criterion: &mut Criterion) {
     let mldsa87 = mldsa87_state(&salt_secret);
     report_memory_of_both(&salt_secret, &state.0, &mldsa87.0);
     let uid = rustix::process::getuid().as_raw();
-    let daemon = Daemon::new(
+    let daemon = Daemon::managed(
         uid,
-        load(&state.0, &salt_secret),
         BrokerRegistry::new(),
         Box::new(UnavailableSigner),
+        Management::new(
+            state.0.clone(),
+            None,
+            Arc::new(SaltCell::new(Some(SaltSecret::from_bytes(&SALT)))),
+            SaltOrigin::Stored,
+            load(&state.0, &salt_secret),
+            Vec::new(),
+        ),
     );
-    assert!(daemon.set_management(Management::new(
-        state.0.clone(),
-        None,
-        Arc::new(SaltCell::new(Some(SaltSecret::from_bytes(&SALT)))),
-        SaltOrigin::Stored,
-        Vec::new(),
-    )));
     let peer = Peer {
         pid: std::process::id(),
         uid,

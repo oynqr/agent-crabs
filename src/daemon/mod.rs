@@ -223,8 +223,12 @@ pub fn run(options: &DaemonOptions) -> Result<(), DaemonError> {
     if let Some(tickets) = tickets {
         signer.set_tickets(tickets);
     }
-    let daemon = Daemon::new(owner, keys, registry, Box::new(signer));
-    daemon.set_management(Management::new(state, credentials, salt, origin, problems));
+    let daemon = Daemon::managed(
+        owner,
+        registry,
+        Box::new(signer),
+        Management::new(state, credentials, salt, origin, keys, problems),
+    );
     daemon
         .run(listeners)
         .map_err(failed("Can't start the agent"))

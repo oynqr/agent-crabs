@@ -1286,14 +1286,12 @@ fn management_daemon_with(
     let salt_id = salt_secret.as_ref().map(SaltSecret::id);
     let (store, problems) = keys::load_with(None, &state, salt_id.as_ref());
     let salt = Arc::new(SaltCell::new(salt_secret));
-    let daemon = Daemon::new(current_uid(), store, BrokerRegistry::new(), signer);
-    assert!(daemon.set_management(Management::new(
-        state,
-        None,
-        Arc::clone(&salt),
-        origin,
-        problems,
-    )));
+    let daemon = Daemon::managed(
+        current_uid(),
+        BrokerRegistry::new(),
+        signer,
+        Management::new(state, None, Arc::clone(&salt), origin, store, problems),
+    );
     (daemon, salt)
 }
 
@@ -2366,19 +2364,19 @@ fn enrolling_daemon_salted(
     };
     let (store, problems) = keys::load_with(Some(&credentials), &state, Some(&salt_id));
     let signer = Arc::new(CreatingSigner::default());
-    let daemon = Daemon::new(
+    let daemon = Daemon::managed(
         current_uid(),
-        store,
         BrokerRegistry::new(),
         Box::new(Arc::clone(&signer)),
+        Management::new(
+            state,
+            Some(credentials),
+            Arc::new(SaltCell::new(salt_secret)),
+            SaltOrigin::Stored,
+            store,
+            problems,
+        ),
     );
-    assert!(daemon.set_management(Management::new(
-        state,
-        Some(credentials),
-        Arc::new(SaltCell::new(salt_secret)),
-        SaltOrigin::Stored,
-        problems,
-    )));
     signer.daemon.set(Arc::downgrade(&daemon)).unwrap();
     Enrolling {
         daemon,

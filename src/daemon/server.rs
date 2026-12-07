@@ -7,9 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{
-    Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
-};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -21,8 +19,8 @@ use super::activation::Listeners;
 use super::destination;
 use super::enroll::{AddRequest, Added, CreateRequest, Created, NO_KEY_CREATION, ProveRequest};
 use super::keys::{KeyConstraints, KeySource, SkKey};
-use super::keys::{KeyStore, LoadedKey, StoredKey};
-use super::lock::{AgentLock, LockError};
+use super::keys::{KeyState, KeyStore, LoadedKey, StoredKey};
+use super::lock::LockError;
 use super::log;
 use super::manage::{Caller, Management};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted};
@@ -221,9 +219,9 @@ fn change_keys(
         EXPORT_EXTENSION => management
             .export(caller, &manage::decode_fingerprint(contents).ok()?)
             .map(|text| manage::encode_text(&text)),
-        CERTIFY_EXTENSION => made(management.certify(caller, &manage::decode_text(contents).ok()?)),
+        CERTIFY_EXTENSION => made(management.certify(&manage::decode_text(contents).ok()?)),
         UNCERTIFY_EXTENSION => {
-            made(management.uncertify(caller, &manage::decode_fingerprint(contents).ok()?))
+            made(management.uncertify(&manage::decode_fingerprint(contents).ok()?))
         }
         _ => return None,
     })
@@ -247,8 +245,7 @@ const fn status(success: bool) -> Reply {
 
 pub struct Daemon {
     owner: u32,
-    keys: RwLock<KeyStore>,
-    lock: AgentLock,
+    state: Arc<KeyState>,
     empty_answer: Arc<[u8]>,
     registry: Arc<BrokerRegistry>,
     signer: Box<dyn Signer>,
@@ -256,7 +253,7 @@ pub struct Daemon {
     pending_brokers: Arc<AtomicUsize>,
     table: ConnectionTable,
     workers: Arc<Workers>,
-    management: OnceLock<Management>,
+    management: Option<Management>,
 }
 
 struct Activity {
@@ -364,10 +361,29 @@ impl Daemon {
         registry: Arc<BrokerRegistry>,
         signer: Box<dyn Signer>,
     ) -> Arc<Self> {
+        Self::build(owner, Arc::new(KeyState::new(keys)), registry, signer, None)
+    }
+
+    pub fn managed(
+        owner: u32,
+        registry: Arc<BrokerRegistry>,
+        signer: Box<dyn Signer>,
+        management: Management,
+    ) -> Arc<Self> {
+        let state = Arc::clone(management.keys());
+        Self::build(owner, state, registry, signer, Some(management))
+    }
+
+    fn build(
+        owner: u32,
+        state: Arc<KeyState>,
+        registry: Arc<BrokerRegistry>,
+        signer: Box<dyn Signer>,
+        management: Option<Management>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             owner,
-            keys: RwLock::new(keys),
-            lock: AgentLock::default(),
+            state,
             empty_answer: Identities::new().answer().into(),
             registry,
             signer,
@@ -375,12 +391,8 @@ impl Daemon {
             pending_brokers: Arc::new(AtomicUsize::new(0)),
             table: ConnectionTable::default(),
             workers: Workers::new("agent-client", MAXIMUM_WAITING_WORKERS, WORKER_IDLE_TIMEOUT),
-            management: OnceLock::new(),
+            management,
         })
-    }
-
-    pub fn set_management(&self, management: Management) -> bool {
-        self.management.set(management).is_ok()
     }
 
     #[cfg(test)]
@@ -389,18 +401,11 @@ impl Daemon {
     }
 
     fn store(&self) -> RwLockReadGuard<'_, KeyStore> {
-        let now = Instant::now();
-        let store = self.keys.read().unwrap_or_else(PoisonError::into_inner);
-        if !store.needs_expiry(now) {
-            return store;
-        }
-        drop(store);
-        self.store_mut().expire(now);
-        self.keys.read().unwrap_or_else(PoisonError::into_inner)
+        self.state.read()
     }
 
     fn store_mut(&self) -> RwLockWriteGuard<'_, KeyStore> {
-        self.keys.write().unwrap_or_else(PoisonError::into_inner)
+        self.state.write()
     }
 
     #[cfg(test)]
@@ -429,7 +434,7 @@ impl Daemon {
                 return status(false);
             }
         };
-        if self.lock.is_locked() {
+        if self.state.lock.is_locked() {
             return self.dispatch_locked(&request, peer, session);
         }
         match request {
@@ -531,7 +536,7 @@ impl Daemon {
         peer: Peer,
         client: Option<BorrowedFd<'_>>,
     ) -> Reply {
-        let Some(management) = self.management.get() else {
+        let Some(management) = &self.management else {
             return status(false);
         };
         if name == LIST_EXTENSION || name == STATUS_EXTENSION {
@@ -540,13 +545,9 @@ impl Daemon {
             }
             drop(self.store());
             let payload = if name == LIST_EXTENSION {
-                manage::encode_list(&management.list(&self.keys))
+                manage::encode_list(&management.list())
             } else {
-                manage::encode_status(&management.status(
-                    &self.keys,
-                    self.lock.is_locked(),
-                    self.signer.tickets(),
-                ))
+                manage::encode_status(&management.status(self.signer.tickets()))
             };
             return Reply::Owned(public_frame(&payload));
         }
@@ -554,8 +555,6 @@ impl Daemon {
             signer: &*self.signer,
             peer,
             client,
-            keys: &self.keys,
-            lock: &self.lock,
         };
         let mut payload = Zeroizing::new(Vec::with_capacity(SECRET_REPLY_CAPACITY));
         let result = match name {
@@ -580,12 +579,12 @@ impl Daemon {
             SALT_EXPORT_EXTENSION => management.export_salt().map(|text| payload.put_str(&text)),
             SALT_IMPORT_EXTENSION => match salt_text(contents) {
                 Some(text) => management
-                    .import_salt(&text, &self.keys)
+                    .import_salt(&text)
                     .map(|message| payload.put_str(&message)),
                 None => return status(false),
             },
             _ => management
-                .generate_salt(&self.keys)
+                .generate_salt()
                 .map(|message| payload.put_str(&message)),
         };
         match &result {
@@ -647,7 +646,7 @@ impl Daemon {
     }
 
     fn lock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
-        match self.lock.lock(passphrase) {
+        match self.state.lock.lock(passphrase) {
             Ok(()) => {
                 self.signer.forget(Forget::All);
                 log::notice(format_args!("process {} locked the agent", peer.pid));
@@ -664,7 +663,7 @@ impl Daemon {
     }
 
     fn unlock_agent(&self, passphrase: &[u8], peer: Peer) -> bool {
-        match self.lock.unlock(passphrase) {
+        match self.state.lock.unlock(passphrase) {
             Ok(()) => {
                 log::notice(format_args!("process {} unlocked the agent", peer.pid));
                 true
@@ -811,8 +810,8 @@ impl Daemon {
         client: Option<BorrowedFd<'_>>,
         session: &Session,
     ) -> Option<Vec<u8>> {
-        let generation = self.lock.generation();
-        if self.lock.is_locked() {
+        let generation = self.state.lock.generation();
+        if self.state.lock.is_locked() {
             return None;
         }
         let key = Arc::clone(self.store().find(key_blob)?);
@@ -854,7 +853,7 @@ impl Daemon {
     }
 
     fn forget_stale_tickets(&self, key: &Arc<LoadedKey>, generation: u64) {
-        if self.lock.generation() != generation || self.lock.is_locked() {
+        if self.state.lock.generation() != generation || self.state.lock.is_locked() {
             self.signer.forget(Forget::All);
         } else if !self
             .store()

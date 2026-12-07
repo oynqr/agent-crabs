@@ -4,10 +4,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
 use super::configured::Configured;
+use super::lock::AgentLock;
 use super::manage::EXPORTS_DIRECTORY;
 use crate::agent::destination::Destination;
 use crate::agent::identities::IdentitiesBuilder;
@@ -143,6 +144,35 @@ impl Entry {
             hidden: false,
             added: KeyConstraints::default(),
         }
+    }
+}
+
+pub struct KeyState {
+    keys: RwLock<KeyStore>,
+    pub(crate) lock: AgentLock,
+}
+
+impl KeyState {
+    pub fn new(keys: KeyStore) -> Self {
+        Self {
+            keys: RwLock::new(keys),
+            lock: AgentLock::default(),
+        }
+    }
+
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, KeyStore> {
+        let now = Instant::now();
+        let store = self.keys.read().unwrap_or_else(PoisonError::into_inner);
+        if !store.needs_expiry(now) {
+            return store;
+        }
+        drop(store);
+        self.write().expire(now);
+        self.keys.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn write(&self) -> RwLockWriteGuard<'_, KeyStore> {
+        self.keys.write().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
