@@ -220,3 +220,12 @@ Commands
 
 Run ``agent-crabs help`` to list the commands, and
 ``agent-crabs help <command>`` to show the options of a command.
+
+AI disclosure
+-------------
+
+This project was largely implemented by Claude Code with Claude Opus 5.5.
+I personally set strict guidelines and requirements to ensure decent quality.
+The general design and plan of the project was *not* conceived by Claude, but
+by myself. Furthermore, I actively use and test this application, as it is my
+default SSH agent.
