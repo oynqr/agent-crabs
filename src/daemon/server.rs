@@ -22,7 +22,7 @@ use super::keys::{KeyConstraints, KeySource, SkKey};
 use super::keys::{KeyState, KeyStore, LoadedKey, StoredKey};
 use super::lock::LockError;
 use super::log;
-use super::manage::{Caller, Management};
+use super::manage::{Caller, ManageError, Management};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted};
 use super::session::Session;
 use super::workers::Workers;
@@ -98,15 +98,15 @@ pub trait Signer: Send + Sync {
         &self,
         _request: &CreateRequest<'_>,
         _seed: CompositeSeed,
-    ) -> Result<Created, String> {
+    ) -> Result<Created, ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 
-    fn add(&self, _request: &AddRequest<'_>) -> Result<Added, String> {
+    fn add(&self, _request: &AddRequest<'_>) -> Result<Added, ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 
-    fn prove(&self, _request: ProveRequest<'_>) -> Result<(), String> {
+    fn prove(&self, _request: ProveRequest<'_>) -> Result<(), ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 
@@ -114,21 +114,21 @@ pub trait Signer: Send + Sync {
         &self,
         _request: &CreateRequest<'_>,
         _secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 
     fn add_mldsa87_p384(
         &self,
         _request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 
     fn prove_mldsa87_p384(
         &self,
         _request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ManageError> {
         Err(NO_KEY_CREATION.into())
     }
 }
@@ -198,8 +198,8 @@ fn change_keys(
     caller: &Caller<'_>,
     name: &str,
     contents: &[u8],
-) -> Option<Result<Vec<u8>, String>> {
-    let made = |result: Result<Made, String>| result.map(|made| manage::encode_made(&made));
+) -> Option<Result<Vec<u8>, ManageError>> {
+    let made = |result: Result<Made, ManageError>| result.map(|made| manage::encode_made(&made));
     Some(match name {
         KEYGEN_EXTENSION => made(management.keygen(caller, &manage::decode_keygen(contents).ok()?)),
         KEYGEN_MLDSA87_P384_EXTENSION => {
@@ -573,9 +573,9 @@ impl Daemon {
                 Some(result) => result.map(|reply| payload.extend(reply)),
                 None => return status(false),
             },
-            _ if peer.uid != ROOT_UID => {
-                Err("Only root can print or change the salt secret.".to_owned())
-            }
+            _ if peer.uid != ROOT_UID => Err(ManageError::Refused(
+                "Only root can print or change the salt secret.",
+            )),
             SALT_EXPORT_EXTENSION => management.export_salt().map(|text| payload.put_str(&text)),
             SALT_IMPORT_EXTENSION => match salt_text(contents) {
                 Some(text) => management
@@ -594,9 +594,10 @@ impl Daemon {
                 peer.pid
             )),
         }
-        let outcome = match &result {
-            Ok(()) => Outcome::Done(&payload),
-            Err(reason) => Outcome::Refused(reason),
+        let refusal = result.as_ref().err().map(ToString::to_string);
+        let outcome = match &refusal {
+            None => Outcome::Done(&payload),
+            Some(reason) => Outcome::Refused(reason),
         };
         let mut frame = Zeroizing::new(Vec::with_capacity(
             LENGTH_PREFIX_LENGTH + SECRET_REPLY_CAPACITY + payload.len(),

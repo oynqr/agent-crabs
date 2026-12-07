@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -17,6 +18,7 @@ use super::peer::Peer;
 use super::peer::ROOT_UID;
 use super::salt::{self, SaltCell};
 use super::server::{Forget, Signer};
+use super::signer::SignError;
 use crate::composite::CompositeSeed;
 use crate::composite::mldsa87_p384::Mldsa87P384Secret;
 use crate::key::PublicKey;
@@ -57,6 +59,46 @@ const SALT_CHANGED_DURING_CHANGE: &str =
 const DECLARED_REFUSAL: &str =
     "The salt secret is declared in the configuration. Change it in the configuration instead.";
 
+#[derive(Debug)]
+pub enum ManageError {
+    Sign(SignError),
+    Io {
+        action: &'static str,
+        error: io::Error,
+    },
+    Refused(&'static str),
+    Text(String),
+}
+
+impl fmt::Display for ManageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sign(error) => write!(formatter, "{error}"),
+            Self::Io { action, error } => write!(formatter, "{action}: {}.", reason(error)),
+            Self::Refused(text) => formatter.write_str(text),
+            Self::Text(text) => formatter.write_str(text),
+        }
+    }
+}
+
+impl From<&'static str> for ManageError {
+    fn from(text: &'static str) -> Self {
+        Self::Refused(text)
+    }
+}
+
+impl From<String> for ManageError {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<SignError> for ManageError {
+    fn from(error: SignError) -> Self {
+        Self::Sign(error)
+    }
+}
+
 enum NewSecret {
     MlDsa44Ed25519(CompositeSeed),
     MlDsa87P384(Mldsa87P384Secret),
@@ -83,8 +125,8 @@ const fn source(source: KeySource) -> Source {
     }
 }
 
-fn failure(action: &str) -> impl Fn(io::Error) -> String + '_ {
-    move |error| format!("{action}: {}.", reason(&error))
+const fn failure(action: &'static str) -> impl Fn(io::Error) -> ManageError {
+    move |error| ManageError::Io { action, error }
 }
 
 fn key_files(directory: &Path, prefix: &str) -> Vec<PathBuf> {
@@ -129,16 +171,18 @@ pub struct Caller<'a> {
     pub client: Option<BorrowedFd<'a>>,
 }
 
-fn private_directory(directory: &Path) -> Result<(), String> {
+fn private_directory(directory: &Path) -> Result<(), ManageError> {
     match fs::DirBuilder::new()
         .mode(PRIVATE_DIRECTORY_MODE)
         .create(directory)
     {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(format!(
-            "Can't create the directory {}: {}.",
-            directory.display(),
-            reason(&error)
-        )),
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            Err(ManageError::Text(format!(
+                "Can't create the directory {}: {}.",
+                directory.display(),
+                reason(&error)
+            )))
+        }
         _ => Ok(()),
     }
 }
@@ -171,7 +215,7 @@ fn unchanged(key: &LoadedKey, original: &AnyKeyFile) -> bool {
 fn find_encrypted(
     keys: &KeyState,
     fingerprint: &str,
-) -> Result<(Arc<LoadedKey>, AnyKeyFile), String> {
+) -> Result<(Arc<LoadedKey>, AnyKeyFile), ManageError> {
     let keys = keys.read();
     keys.entries()
         .find(|(key, _)| {
@@ -180,7 +224,7 @@ fn find_encrypted(
                 && key.public_key.fingerprint().to_string() == fingerprint
         })
         .and_then(|(key, _)| Some((Arc::clone(key), key.stored.key_file()?)))
-        .ok_or_else(|| NO_SUCH_KEY.to_owned())
+        .ok_or(ManageError::Refused(NO_SUCH_KEY))
 }
 
 fn prove(
@@ -189,7 +233,7 @@ fn prove(
     file: AnyKeyFile,
     operation: String,
     salt_secret: Arc<SaltSecret>,
-) -> Result<(), String> {
+) -> Result<(), ManageError> {
     match file {
         AnyKeyFile::MlDsa44Ed25519(file) => caller.signer.prove(ProveRequest {
             key: Arc::clone(key),
@@ -210,7 +254,7 @@ fn prove(
     }
 }
 
-fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, String> {
+fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, ManageError> {
     let named: Vec<usize> = file
         .wraps()
         .iter()
@@ -225,16 +269,16 @@ fn wrap_index(file: &AnyKeyFile, security_key: &str) -> Result<usize, String> {
             .and_then(|text| text.parse::<usize>().ok())
             .and_then(|position| position.checked_sub(1))
             .filter(|&index| index < file.wraps().len())
-            .ok_or_else(|| NO_SUCH_SECURITY_KEY.to_owned()),
+            .ok_or(ManageError::Refused(NO_SUCH_SECURITY_KEY)),
         _ => Err(SAME_NAMES.into()),
     }
 }
 
-fn export_exists(path: &Path) -> String {
-    format!(
+fn export_exists(path: &Path) -> ManageError {
+    ManageError::Text(format!(
         "The file {} already exists. Replace the declared key file with it, and then delete it.",
         path.display()
-    )
+    ))
 }
 
 fn has_key(path: &Path, key: &LoadedKey) -> bool {
@@ -244,21 +288,21 @@ fn has_key(path: &Path, key: &LoadedKey) -> bool {
         .is_some_and(|file| file.ssh_public_key() == key.public_key)
 }
 
-fn remove_synced(path: &Path) -> Result<bool, String> {
+fn remove_synced(path: &Path) -> Result<bool, ManageError> {
     match fs::remove_file(path) {
         Ok(()) => sync_parent(path).map(|()| true).map_err(|error| {
-            format!(
+            ManageError::Text(format!(
                 "Deleted the file {}, but can't write its directory: {}.",
                 path.display(),
                 reason(&error)
-            )
+            ))
         }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
+        Err(error) => Err(ManageError::Text(format!(
             "Can't delete the file {}: {}.",
             path.display(),
             reason(&error)
-        )),
+        ))),
     }
 }
 
@@ -345,18 +389,18 @@ impl Management {
             .collect()
     }
 
-    pub(crate) fn export_salt(&self) -> Result<Zeroizing<String>, String> {
+    pub(crate) fn export_salt(&self) -> Result<Zeroizing<String>, ManageError> {
         let _store = self.store();
         let secret = self
             .salt
             .current()
-            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
         salt::write_marker(&self.state, &secret.id())
             .map_err(failure("Can't write the backup marker"))?;
         Ok(salt::to_text(&secret))
     }
 
-    pub(crate) fn import_salt(&self, text: &str) -> Result<String, String> {
+    pub(crate) fn import_salt(&self, text: &str) -> Result<String, ManageError> {
         let mut store = self.store();
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
@@ -385,7 +429,7 @@ impl Management {
         Ok(message)
     }
 
-    pub(crate) fn generate_salt(&self) -> Result<String, String> {
+    pub(crate) fn generate_salt(&self) -> Result<String, ManageError> {
         let mut store = self.store();
         if store.origin == SaltOrigin::Declared {
             return Err(DECLARED_REFUSAL.into());
@@ -400,7 +444,11 @@ impl Management {
         Ok("The agent generated a new salt secret. Export it and store a backup in a secure location.".into())
     }
 
-    pub fn keygen(&self, caller: &Caller<'_>, request: &KeygenRequest) -> Result<Made, String> {
+    pub fn keygen(
+        &self,
+        caller: &Caller<'_>,
+        request: &KeygenRequest,
+    ) -> Result<Made, ManageError> {
         keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let seed =
             CompositeSeed::generate().map_err(|error| format!("Can't generate a key: {error}."))?;
@@ -411,7 +459,7 @@ impl Management {
         &self,
         caller: &Caller<'_>,
         request: &KeygenRequest,
-    ) -> Result<Made, String> {
+    ) -> Result<Made, ManageError> {
         keyfile::check_comment(&request.comment).map_err(|error| sentence(&error.to_string()))?;
         let secret = Mldsa87P384Secret::generate()
             .map_err(|error| format!("Can't generate a key: {error}."))?;
@@ -423,7 +471,7 @@ impl Management {
         caller: &Caller<'_>,
         request: &KeygenRequest,
         private_key: &str,
-    ) -> Result<Made, String> {
+    ) -> Result<Made, ManageError> {
         let parsed = openssh_key::parse(private_key)
             .map_err(|error| format!("The private key file isn't usable: {}.", error.0))?;
         let secret = match parsed.private_key {
@@ -457,11 +505,11 @@ impl Management {
         caller: &Caller<'_>,
         new_secret: NewSecret,
         request: &KeygenRequest,
-    ) -> Result<Made, String> {
+    ) -> Result<Made, ManageError> {
         let secret = self
             .salt
             .current()
-            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
         let id = secret.id();
         let mut notes = Vec::new();
         if self.store().origin != SaltOrigin::Declared && salt::read_marker(&self.state) != Some(id)
@@ -505,12 +553,12 @@ impl Management {
         &self,
         caller: &Caller<'_>,
         request: &EnrollRequest,
-    ) -> Result<Made, String> {
+    ) -> Result<Made, ManageError> {
         let (key, original) = find_encrypted(&self.keys, &request.fingerprint)?;
         let secret = self
             .salt
             .current()
-            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
         let id = secret.id();
         self.refuse_changed(&mut self.store(), &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
@@ -555,10 +603,10 @@ impl Management {
     fn after_touch(
         &self,
         id: &[u8; SALT_SECRET_ID_LENGTH],
-        salt_changed: &str,
-        locked: &str,
+        salt_changed: &'static str,
+        locked: &'static str,
         key: Option<(&LoadedKey, &AnyKeyFile)>,
-    ) -> Result<MutexGuard<'_, StoreState>, String> {
+    ) -> Result<MutexGuard<'_, StoreState>, ManageError> {
         let mut store = self.store();
         if self.salt.current().map(|current| current.id()) != Some(*id) {
             return Err(salt_changed.into());
@@ -578,7 +626,7 @@ impl Management {
         key: &LoadedKey,
         original: &AnyKeyFile,
         id: Option<&[u8; SALT_SECRET_ID_LENGTH]>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ManageError> {
         if unchanged(key, original) {
             return Ok(());
         }
@@ -590,7 +638,7 @@ impl Management {
         &self,
         key: &LoadedKey,
         notes: &mut Vec<String>,
-    ) -> Result<(PathBuf, String), String> {
+    ) -> Result<(PathBuf, String), ManageError> {
         if key.source == KeySource::Declared {
             let directory = self.state.join(EXPORTS_DIRECTORY);
             private_directory(&directory)?;
@@ -605,12 +653,16 @@ impl Management {
             ));
             return Ok((directory, name));
         }
-        let directory = key.path.parent().ok_or(KEY_CHANGED)?.to_path_buf();
+        let directory = key
+            .path
+            .parent()
+            .ok_or(ManageError::Refused(KEY_CHANGED))?
+            .to_path_buf();
         let name = key
             .path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or(KEY_CHANGED)?
+            .ok_or(ManageError::Refused(KEY_CHANGED))?
             .to_owned();
         Ok((directory, name))
     }
@@ -619,18 +671,18 @@ impl Management {
         &self,
         caller: &Caller<'_>,
         request: &UnenrollRequest,
-    ) -> Result<Made, String> {
+    ) -> Result<Made, ManageError> {
         let (key, original) = find_encrypted(&self.keys, &request.fingerprint)?;
         let index = wrap_index(&original, &request.security_key)?;
         let label = original.wraps()[index].credential.label.to_string();
         let mut remaining = original.clone();
         remaining
             .remove_wrap(index)
-            .map_err(|_| LAST_SECURITY_KEY.to_owned())?;
+            .map_err(|_| ManageError::Refused(LAST_SECURITY_KEY))?;
         let secret = self
             .salt
             .current()
-            .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+            .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
         let id = secret.id();
         self.refuse_changed(&mut self.store(), &key, &original, Some(&id))?;
         self.refuse_existing_export(&key)?;
@@ -667,7 +719,11 @@ impl Management {
         })
     }
 
-    pub(crate) fn delete(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<Made, String> {
+    pub(crate) fn delete(
+        &self,
+        caller: &Caller<'_>,
+        fingerprint: &str,
+    ) -> Result<Made, ManageError> {
         let (key, original) = find_encrypted(&self.keys, fingerprint)?;
         let id = self.salt.current().map(|secret| secret.id());
         self.refuse_changed(&mut self.store(), &key, &original, id.as_ref())?;
@@ -678,7 +734,7 @@ impl Management {
             let secret = self
                 .salt
                 .current()
-                .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+                .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
             prove(
                 caller,
                 &key,
@@ -710,7 +766,7 @@ impl Management {
             match remove_synced(path) {
                 Ok(true) => notes.push(format!("Deleted the file {}.", path.display())),
                 Ok(false) => {}
-                Err(failure) => failures.push(failure),
+                Err(failure) => failures.push(failure.to_string()),
             }
         }
         self.reload(&mut store, id.as_ref());
@@ -719,7 +775,7 @@ impl Management {
             .forget(Forget::Key(key.public_key.fingerprint()));
         if !failures.is_empty() {
             notes.extend(failures);
-            return Err(notes.join(" "));
+            return Err(ManageError::Text(notes.join(" ")));
         }
         if key.source == KeySource::Declared {
             notes.push(DECLARED_DELETE.into());
@@ -753,7 +809,7 @@ impl Management {
             .join(keys::key_file_name(&key.public_key.fingerprint()))
     }
 
-    fn refuse_existing_export(&self, key: &LoadedKey) -> Result<(), String> {
+    fn refuse_existing_export(&self, key: &LoadedKey) -> Result<(), ManageError> {
         let path = self.export_path(key);
         if key.source == KeySource::Declared && path.symlink_metadata().is_ok() {
             Err(export_exists(&path))
@@ -762,7 +818,7 @@ impl Management {
         }
     }
 
-    pub fn export(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<String, String> {
+    pub fn export(&self, caller: &Caller<'_>, fingerprint: &str) -> Result<String, ManageError> {
         let (key, original) = find_encrypted(&self.keys, fingerprint)?;
         let path = self.export_path(&key);
         let file = match read_bounded(&path) {
@@ -771,24 +827,27 @@ impl Management {
                     format!("The file {} isn't valid: {error}.", path.display())
                 })?;
                 if file.ssh_public_key() != original.ssh_public_key() {
-                    return Err(format!("The file {} contains another key.", path.display()));
+                    return Err(ManageError::Text(format!(
+                        "The file {} contains another key.",
+                        path.display()
+                    )));
                 }
                 file
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => original,
             Err(error) => {
-                return Err(format!(
+                return Err(ManageError::Text(format!(
                     "Can't read the file {}: {}.",
                     path.display(),
                     reason(&error)
-                ));
+                )));
             }
         };
         if caller.peer.uid != ROOT_UID {
             let secret = self
                 .salt
                 .current()
-                .ok_or_else(|| keys::MISSING_SALT_SECRET.to_owned())?;
+                .ok_or(ManageError::Refused(keys::MISSING_SALT_SECRET))?;
             prove(caller, &key, file.clone(), EXPORT_OPERATION.into(), secret)?;
             if self.keys.lock.is_locked() {
                 return Err(LOCKED_DURING_CHANGE.into());
@@ -797,7 +856,7 @@ impl Management {
         Ok(file.to_armored())
     }
 
-    pub fn certify(&self, text: &str) -> Result<Made, String> {
+    pub fn certify(&self, text: &str) -> Result<Made, ManageError> {
         let (certificate, comment) = PublicKey::from_openssh_line(text)
             .map_err(|error| format!("The certificate isn't valid: {error}."))?;
         if !matches!(certificate, PublicKey::Certificate(_)) {
@@ -831,7 +890,7 @@ impl Management {
         })
     }
 
-    pub fn uncertify(&self, fingerprint: &str) -> Result<Made, String> {
+    pub fn uncertify(&self, fingerprint: &str) -> Result<Made, ManageError> {
         let (key, original) = find_encrypted(&self.keys, fingerprint)?;
         if key.source != KeySource::State {
             return Err(DECLARED_CERTIFICATE.into());
@@ -841,10 +900,10 @@ impl Management {
         self.refuse_changed(&mut store, &key, &original, id.as_ref())?;
         let path = keys::certificate_path(&key.path);
         if !remove_synced(&path)? {
-            return Err(format!(
+            return Err(ManageError::Text(format!(
                 "The key has no certificate file {}.",
                 path.display()
-            ));
+            )));
         }
         self.reload(&mut store, id.as_ref());
         Ok(Made {
@@ -853,7 +912,7 @@ impl Management {
         })
     }
 
-    fn write_key(&self, file: &AnyKeyFile) -> Result<String, String> {
+    fn write_key(&self, file: &AnyKeyFile) -> Result<String, ManageError> {
         let directory = self.state.join(KEYS_DIRECTORY);
         private_directory(&directory)?;
         let public_key = file.ssh_public_key();
@@ -866,7 +925,7 @@ impl Management {
         Ok(public_key.to_openssh_line(file.comment()))
     }
 
-    fn store_secret(&self, secret: &SaltSecret) -> Result<(), String> {
+    fn store_secret(&self, secret: &SaltSecret) -> Result<(), ManageError> {
         match salt::store(&self.state, secret) {
             Ok(()) => Ok(()),
             Err(error) if salt::stored_id(&self.state) == Some(secret.id()) => {
@@ -875,11 +934,14 @@ impl Management {
                 ));
                 Ok(())
             }
-            Err(error) => Err(format!("Can't write the salt secret: {}.", reason(&error))),
+            Err(error) => Err(ManageError::Io {
+                action: "Can't write the salt secret",
+                error,
+            }),
         }
     }
 
-    fn refuse_dependents(&self, missing_has_dependents: bool) -> Result<(), String> {
+    fn refuse_dependents(&self, missing_has_dependents: bool) -> Result<(), ManageError> {
         let current = self.salt.current();
         let reason = match &current {
             Some(_) => "These keys use the current salt secret",
@@ -893,7 +955,10 @@ impl Management {
         if dependents.is_empty() {
             Ok(())
         } else {
-            Err(format!("{reason}: {}.", dependents.join(", ")))
+            Err(ManageError::Text(format!(
+                "{reason}: {}.",
+                dependents.join(", ")
+            )))
         }
     }
 

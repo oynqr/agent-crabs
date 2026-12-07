@@ -15,7 +15,7 @@ use super::keys::StoredAlgorithm;
 use super::keys::{self, KeyConstraints, KeySource, KeyStore, LoadedKey, StoredKey};
 use super::lock::{AgentLock, FAILURE_DELAY_STEP, LockError};
 use super::log::{Level, journal_line};
-use super::manage::Management;
+use super::manage::{ManageError, Management};
 use super::peer::{Peer, ROOT_UID, SocketKind, is_permitted, socket_owner};
 use super::salt::{self, SALT_SECRET_NAME, SaltCell, SaltSource};
 use super::server::{Daemon, Forget, SignRequest, Signer};
@@ -1831,7 +1831,11 @@ impl Signer for Arc<CreatingSigner> {
         None
     }
 
-    fn create(&self, request: &CreateRequest<'_>, seed: CompositeSeed) -> Result<Created, String> {
+    fn create(
+        &self,
+        request: &CreateRequest<'_>,
+        seed: CompositeSeed,
+    ) -> Result<Created, ManageError> {
         self.created.fetch_add(1, Ordering::SeqCst);
         if self.change_salt {
             let daemon = self
@@ -1868,11 +1872,11 @@ impl Signer for Arc<CreatingSigner> {
         })
     }
 
-    fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+    fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
         self.add_wrap(request)
     }
 
-    fn prove(&self, request: ProveRequest<'_>) -> Result<(), String> {
+    fn prove(&self, request: ProveRequest<'_>) -> Result<(), ManageError> {
         self.proved.lock().unwrap().push(request.file.wraps().len());
         if self.refuse_proof.load(Ordering::SeqCst) {
             return Err(REFUSED_PROOF.into());
@@ -1897,7 +1901,7 @@ impl Signer for Arc<CreatingSigner> {
         &self,
         request: &CreateRequest<'_>,
         secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
         self.created.fetch_add(1, Ordering::SeqCst);
         let new = NewKeyFile::new(&request.salt_secret).unwrap();
         let pending = new.prepare_wrap(&request.salt_secret).unwrap();
@@ -1928,14 +1932,14 @@ impl Signer for Arc<CreatingSigner> {
     fn add_mldsa87_p384(
         &self,
         request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
         self.add_wrap_of(request)
     }
 
     fn prove_mldsa87_p384(
         &self,
         request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ManageError> {
         self.proved.lock().unwrap().push(request.file.wraps().len());
         Ok(())
     }
@@ -1959,7 +1963,7 @@ impl CreatingSigner {
     fn add_wrap_of<K: StoredAlgorithm>(
         &self,
         request: &AddRequest<'_>,
-    ) -> Result<Added<K>, String> {
+    ) -> Result<Added<K>, ManageError> {
         let round = self.added.fetch_add(1, Ordering::SeqCst);
         let Some(stored) = K::stored_file(&request.key.stored) else {
             return Err("the key is not encrypted".into());
@@ -2003,7 +2007,7 @@ impl CreatingSigner {
         }
     }
 
-    fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+    fn add_wrap(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
         let round = self.added.fetch_add(1, Ordering::SeqCst);
         let StoredKey::Composite(stored) = &request.key.stored else {
             return Err("the key is not encrypted".into());

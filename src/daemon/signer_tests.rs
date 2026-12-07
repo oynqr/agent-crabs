@@ -1444,7 +1444,8 @@ fn keygen_stops_when_the_choice_of_the_security_key_is_cancelled() {
     let error = setup
         .signer
         .create(&create_request(true), CompositeSeed::generate().unwrap())
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains(&SignError::Declined.to_string()), "{error}");
     assert_eq!(prompt_kinds(&broker)[0], "Select");
     assert!(

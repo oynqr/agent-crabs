@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 use super::fido::{Candidate, open_deadline};
 use super::keys::{LoadedKey, StoredAlgorithm};
 use super::log;
+use super::manage::ManageError;
 use super::peer::Peer;
 use super::signer::{FidoSigner, Interaction, Job, SignError, can_verify_user};
 use crate::ctap::credential::{
@@ -354,7 +355,7 @@ pub fn create<S>(
     signer: &FidoSigner,
     request: &CreateRequest<'_>,
     seed: S,
-) -> Result<Created<S::Algorithm>, String>
+) -> Result<Created<S::Algorithm>, ManageError>
 where
     S: AlgorithmSecret + Send + 'static,
     Created<S::Algorithm>: Send,
@@ -411,7 +412,7 @@ where
             log::warning(format_args!(
                 "didn't create a key for process {pid}: {error}"
             ));
-            Err(error.to_string())
+            Err(ManageError::Sign(error))
         }
         None => Err("The security key operation timed out.".into()),
     }
@@ -625,7 +626,7 @@ pub struct ProveRequest<'a, K: CompositeAlgorithm = Mldsa44Ed25519Algorithm> {
     pub client: Option<BorrowedFd<'a>>,
 }
 
-pub(crate) fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), String>
+pub(crate) fn prove<K>(signer: &FidoSigner, request: ProveRequest<'_, K>) -> Result<(), ManageError>
 where
     K: CompositeAlgorithm + 'static,
     KeyFileOf<K>: Send,
@@ -672,13 +673,13 @@ where
             log::warning(format_args!(
                 "didn't {operation} for {fingerprint} and process {pid}: {error}"
             ));
-            Err(error.to_string())
+            Err(ManageError::Sign(error))
         }
         None => Err("The security key operation timed out.".into()),
     }
 }
 
-pub fn add<K>(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added<K>, String>
+pub fn add<K>(signer: &FidoSigner, request: &AddRequest<'_>) -> Result<Added<K>, ManageError>
 where
     K: StoredAlgorithm + 'static,
     Added<K>: Send,
@@ -730,7 +731,7 @@ where
             log::warning(format_args!(
                 "didn't add a security key to {fingerprint} for process {pid}: {error}"
             ));
-            Err(error.to_string())
+            Err(ManageError::Sign(error))
         }
         None => Err("The security key operation timed out.".into()),
     }

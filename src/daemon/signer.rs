@@ -14,6 +14,7 @@ use super::enroll::{self, AddRequest, Added, CreateRequest, Created, ProveReques
 use super::fido::{Candidate, DeviceSource, FidoManager, open_deadline};
 use super::keys::{LoadedKey, MISSING_SALT_SECRET, SkKey, StoredKey};
 use super::log;
+use super::manage::ManageError;
 use super::salt::SaltCell;
 use super::server::{Forget, SignRequest, Signer};
 use super::ticket::{Prepared, TicketRequest, Tickets};
@@ -82,7 +83,7 @@ impl SignerConfig {
 }
 
 #[derive(Debug)]
-pub(crate) enum SignError {
+pub enum SignError {
     NoDevice,
     NotShown,
     Declined,
@@ -1112,15 +1113,19 @@ impl Signer for FidoSigner {
         self.tickets.as_ref().map_or(0, |tickets| tickets.len())
     }
 
-    fn create(&self, request: &CreateRequest<'_>, seed: CompositeSeed) -> Result<Created, String> {
+    fn create(
+        &self,
+        request: &CreateRequest<'_>,
+        seed: CompositeSeed,
+    ) -> Result<Created, ManageError> {
         enroll::create(self, request, seed)
     }
 
-    fn add(&self, request: &AddRequest<'_>) -> Result<Added, String> {
+    fn add(&self, request: &AddRequest<'_>) -> Result<Added, ManageError> {
         enroll::add(self, request)
     }
 
-    fn prove(&self, request: ProveRequest<'_>) -> Result<(), String> {
+    fn prove(&self, request: ProveRequest<'_>) -> Result<(), ManageError> {
         enroll::prove(self, request)
     }
 
@@ -1128,21 +1133,21 @@ impl Signer for FidoSigner {
         &self,
         request: &CreateRequest<'_>,
         secret: Mldsa87P384Secret,
-    ) -> Result<Created<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Created<Mldsa87P384Algorithm>, ManageError> {
         enroll::create(self, request, secret)
     }
 
     fn add_mldsa87_p384(
         &self,
         request: &AddRequest<'_>,
-    ) -> Result<Added<Mldsa87P384Algorithm>, String> {
+    ) -> Result<Added<Mldsa87P384Algorithm>, ManageError> {
         enroll::add(self, request)
     }
 
     fn prove_mldsa87_p384(
         &self,
         request: ProveRequest<'_, Mldsa87P384Algorithm>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ManageError> {
         enroll::prove(self, request)
     }
 }
