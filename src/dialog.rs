@@ -345,10 +345,13 @@ pub(crate) struct Content {
     pub(crate) return_accepts: bool,
 }
 
+const TOUCH_ICON: &str = "fingerprint-gui";
+const CONNECT_ICON: &str = "drive-removable-media-usb-pendrive";
+
 pub(crate) fn content(kind: &PromptKind) -> Content {
-    let waiting = |title, heading: String| Content {
+    let waiting = |title, icon, heading: String| Content {
         title,
-        icon: "drive-removable-media-usb-pendrive",
+        icon,
         heading,
         asks_pin: false,
         accept: "",
@@ -391,9 +394,11 @@ pub(crate) fn content(kind: &PromptKind) -> Content {
             cancel: "",
             return_accepts: true,
         },
-        PromptKind::Touch => waiting("Touch Security Key", tty::instruction(kind)),
-        PromptKind::Select => waiting("Choose Security Key", tty::instruction(kind)),
-        PromptKind::NoDevice { .. } => waiting("Connect Security Key", tty::instruction(kind)),
+        PromptKind::Touch => waiting("Touch Security Key", TOUCH_ICON, tty::instruction(kind)),
+        PromptKind::Select => waiting("Choose Security Key", TOUCH_ICON, tty::instruction(kind)),
+        PromptKind::NoDevice { .. } => {
+            waiting("Connect Security Key", CONNECT_ICON, tty::instruction(kind))
+        }
     }
 }
 
@@ -553,6 +558,16 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn touch_prompts_show_a_fingerprint_and_connect_prompts_a_usb_key() {
+        assert_eq!(content(&PromptKind::Touch).icon, TOUCH_ICON);
+        assert_eq!(content(&PromptKind::Select).icon, TOUCH_ICON);
+        assert_eq!(
+            content(&PromptKind::NoDevice { labels: Vec::new() }).icon,
+            CONNECT_ICON
+        );
     }
 
     #[test]
