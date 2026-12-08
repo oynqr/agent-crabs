@@ -204,12 +204,14 @@ pkgs.runCommand "agent-crabs-module-evaluation"
     aliceService = good.systemd.units."agent-crabs-alice.service".text;
     bobService = good.systemd.units."agent-crabs-bob.service".text;
     promptService = good.systemd.user.units."agent-crabs-prompt.service".text;
+    kernelModules = lib.concatLines good.boot.kernelModules;
     passAsFile = [
       "agentSocket"
       "promptSocket"
       "aliceService"
       "bobService"
       "promptService"
+      "kernelModules"
     ];
     inherit constraintsPath;
     expectedConstraints = ''
@@ -272,6 +274,7 @@ pkgs.runCommand "agent-crabs-module-evaluation"
       exit 1
     fi
     expect "$aliceServicePath" "StartLimitIntervalSec=0"
+    expect "$kernelModulesPath" "hid"
     expect "$promptServicePath" "ConditionPathExists=/run/agent-crabs/%u/prompt.sock"
     expect "$promptServicePath" "RestrictNamespaces=true"
     expect "$promptServicePath" "RestrictSUIDSGID=true"

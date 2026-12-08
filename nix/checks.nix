@@ -82,6 +82,12 @@ let
       module = repository.nixosModules.default;
     };
 
+    vm-hid = import ./vm-hid.nix {
+      inherit pkgs jobserver;
+      inherit (project) package;
+      module = repository.nixosModules.default;
+    };
+
     vm-window = import ./vm-window.nix {
       inherit pkgs jobserver;
       inherit (project) testPrograms package;

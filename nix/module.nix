@@ -433,6 +433,8 @@ in
       '';
     };
 
+    boot.kernelModules = [ "hid" ];
+
     users.groups.${fidoGroup} = { };
 
     services.udev.packages = [ udevRules ];
