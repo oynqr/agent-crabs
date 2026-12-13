@@ -1580,6 +1580,8 @@ fn the_window_gets_the_summary_and_details_of_the_terminal_text() {
     assert_eq!(lines.collect::<Vec<_>>(), details);
 }
 
+const STUCK_POLL: Duration = Duration::from_millis(10);
+
 struct StuckWindow {
     shown: AtomicBool,
     released: AtomicBool,
@@ -1592,6 +1594,14 @@ impl StuckWindow {
             released: AtomicBool::new(false),
         })
     }
+
+    fn release_after(self: &Arc<Self>, delay: Duration) {
+        let window = Arc::clone(self);
+        thread::spawn(move || {
+            thread::sleep(delay);
+            window.released.store(true, Ordering::SeqCst);
+        });
+    }
 }
 
 impl Window for StuckWindow {
@@ -1602,7 +1612,7 @@ impl Window for StuckWindow {
     fn show(&self, _: &Prompt, _: &WindowText, _: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
         self.shown.store(true, Ordering::SeqCst);
         while !self.released.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(STUCK_POLL);
         }
         Answer::Cancelled
     }
@@ -1623,6 +1633,7 @@ fn the_broker_stops_when_a_thread_does_not_end() {
     daemon_side(&mut daemon);
     send_confirm(&mut daemon);
     wait_until(|| window.shown.load(Ordering::SeqCst));
+    window.release_after(super::SHUTDOWN_TIMEOUT + LONG);
     let start = Instant::now();
     drop(daemon);
     let error = served.join().unwrap().unwrap_err();
@@ -1654,6 +1665,7 @@ fn the_broker_exits_instead_of_connecting_again_when_a_thread_does_not_end() {
     daemon_side(&mut daemon);
     send_confirm(&mut daemon);
     wait_until(|| window.shown.load(Ordering::SeqCst));
+    window.release_after(super::SHUTDOWN_TIMEOUT + LONG);
     drop(daemon);
     let error = served.join().unwrap();
     window.released.store(true, Ordering::SeqCst);
@@ -1662,11 +1674,38 @@ fn the_broker_exits_instead_of_connecting_again_when_a_thread_does_not_end() {
 
 #[test]
 fn the_broker_stops_waiting_for_an_agent_that_does_not_answer() {
-    let (_daemon, broker) = UnixStream::pair().unwrap();
+    let (daemon, broker) = UnixStream::pair().unwrap();
+    thread::spawn(move || {
+        thread::sleep(super::HELLO_TIMEOUT + LONG);
+        drop(daemon);
+    });
     let start = Instant::now();
     let result = serve(broker, Arc::new(NoWindow), Arc::new(NoNotifier));
     let elapsed = start.elapsed();
     assert!(result.is_err());
     assert!(elapsed >= super::HELLO_TIMEOUT, "{elapsed:?}");
     assert!(elapsed < super::HELLO_TIMEOUT + LONG, "{elapsed:?}");
+}
+
+#[test]
+fn the_broker_stops_when_the_agent_sends_a_bad_message() {
+    let (mut daemon, broker) = UnixStream::pair().unwrap();
+    let served = thread::spawn(move || serve(broker, Arc::new(NoWindow), Arc::new(NoNotifier)));
+    daemon_side(&mut daemon);
+    let start = Instant::now();
+    write_frame(
+        &mut daemon,
+        &DaemonMessage::Hello {
+            version: crate::prompt::protocol::PROTOCOL_VERSION,
+        }
+        .encode(),
+    )
+    .unwrap();
+    thread::spawn(move || {
+        thread::sleep(super::SHUTDOWN_TIMEOUT + LONG);
+        drop(daemon);
+    });
+    let error = served.join().unwrap().unwrap_err();
+    assert!(!super::is_stuck(&error), "{error}");
+    assert!(start.elapsed() < LONG, "{:?}", start.elapsed());
 }
