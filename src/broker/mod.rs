@@ -178,16 +178,25 @@ fn announce_all(notices: &Receiver<Notice>, presenter: &Presenter) {
 }
 
 #[derive(Debug)]
-pub(crate) struct StuckThread(pub &'static str);
+pub(crate) struct StuckThread {
+    pub name: &'static str,
+    pub timeout: Duration,
+}
 
 impl fmt::Display for StuckThread {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the {} thread of the prompt service didn't stop after the agent connection closed",
-            self.0
+            "the {} thread of the prompt service didn't end within {} seconds after the connection closed",
+            self.name,
+            self.timeout.as_secs()
         )
     }
+}
+
+pub(crate) fn notices_shutdown_timeout() -> Duration {
+    let groups = u32::try_from(notices::MAXIMUM_GROUPS).unwrap_or(u32::MAX);
+    dbus::CALL_TIMEOUT.saturating_mul(groups.saturating_add(1))
 }
 
 impl std::error::Error for StuckThread {}
@@ -198,18 +207,21 @@ pub(crate) fn is_stuck(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.downcast_ref::<StuckThread>().is_some())
 }
 
-fn join_before<T>(handle: JoinHandle<T>, name: &'static str, deadline: Instant) -> io::Result<T> {
+fn join_within<T>(
+    handle: JoinHandle<T>,
+    name: &'static str,
+    started: Instant,
+    timeout: Duration,
+) -> io::Result<T> {
     while !handle.is_finished() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::other(StuckThread(name)));
+        if started.elapsed() >= timeout {
+            return Err(io::Error::other(StuckThread { name, timeout }));
         }
         thread::sleep(JOIN_POLL);
     }
-    handle.join().map_err(|_| {
-        io::Error::other(format!(
-            "the {name} thread of the prompt service stopped unexpectedly"
-        ))
-    })
+    handle
+        .join()
+        .map_err(|_| io::Error::other(format!("the {name} thread of the prompt service crashed")))
 }
 
 fn wait_for_hang_up(stream: &UnixStream) {
@@ -270,10 +282,10 @@ pub fn serve(
     wait_for_hang_up(&watched);
     state.disconnect();
     let _ = watched.shutdown(Shutdown::Both);
-    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-    let result = join_before(reading, "messages", deadline)?;
-    join_before(presentation, "presentation", deadline)?;
-    join_before(announcer, "notices", deadline)?;
+    let closed = Instant::now();
+    let result = join_within(reading, "messages", closed, SHUTDOWN_TIMEOUT)?;
+    join_within(presentation, "presentation", closed, SHUTDOWN_TIMEOUT)?;
+    join_within(announcer, "notices", closed, notices_shutdown_timeout())?;
     result
 }
 
