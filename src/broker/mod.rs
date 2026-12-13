@@ -13,17 +13,20 @@ mod notices_tests;
 mod tests;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::io;
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use clap::{Args, ValueHint};
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 use crate::log;
@@ -41,6 +44,9 @@ pub(crate) const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
 pub(crate) const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(10);
 pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(30);
 const RETRY_FACTOR: u32 = 2;
+pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const JOIN_POLL: Duration = Duration::from_millis(10);
 
 const PROMPT_SOCKET_HELP: &str = "Connect to the prompt socket of the agent at this path. The \
                                   default is /run/agent-crabs/<user>/prompt.sock, where <user> is \
@@ -171,6 +177,46 @@ fn announce_all(notices: &Receiver<Notice>, presenter: &Presenter) {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct StuckThread(pub &'static str);
+
+impl fmt::Display for StuckThread {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the {} thread of the prompt service didn't stop after the agent connection closed",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for StuckThread {}
+
+pub(crate) fn is_stuck(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<StuckThread>().is_some())
+}
+
+fn join_before<T>(handle: JoinHandle<T>, name: &'static str, deadline: Instant) -> io::Result<T> {
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(StuckThread(name)));
+        }
+        thread::sleep(JOIN_POLL);
+    }
+    handle.join().map_err(|_| {
+        io::Error::other(format!(
+            "the {name} thread of the prompt service stopped unexpectedly"
+        ))
+    })
+}
+
+fn wait_for_hang_up(stream: &UnixStream) {
+    let mut descriptors = [PollFd::new(stream, PollFlags::RDHUP)];
+    while let Err(rustix::io::Errno::INTR) = poll(&mut descriptors, None) {}
+}
+
 pub(crate) fn harden() -> io::Result<()> {
     set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(io::Error::from)
 }
@@ -181,12 +227,15 @@ pub fn serve(
     notifier: Arc<dyn Notifier>,
 ) -> io::Result<()> {
     let mut reader = stream.try_clone()?;
+    let watched = stream.try_clone()?;
     let writer = Arc::new(Writer(Mutex::new(stream)));
     writer.send(&BrokerMessage::Hello {
         version: PROTOCOL_VERSION,
     })?;
+    reader.set_read_timeout(Some(HELLO_TIMEOUT))?;
     let hello =
         receive_frame(&mut reader)?.ok_or_else(|| invalid("the agent closed the connection"))?;
+    reader.set_read_timeout(None)?;
     match DaemonMessage::decode(&hello.payload) {
         Ok(DaemonMessage::Hello {
             version: PROTOCOL_VERSION,
@@ -207,18 +256,24 @@ pub fn serve(
     let announcer = thread::Builder::new()
         .name("notices".into())
         .spawn(move || announce_all(&received_notices, &presenter))?;
-    let result = read_messages(&mut reader, &writer, &state, &queue, &notices);
+    let reading_state = Arc::clone(&state);
+    let reading = thread::Builder::new()
+        .name("messages".into())
+        .spawn(move || {
+            let result = read_messages(&mut reader, &writer, &reading_state, &queue, &notices);
+            reading_state.disconnect();
+            drop(queue);
+            drop(notices);
+            let _ = reader.shutdown(Shutdown::Both);
+            result
+        })?;
+    wait_for_hang_up(&watched);
     state.disconnect();
-    drop(queue);
-    drop(notices);
-    let _ = reader.shutdown(std::net::Shutdown::Both);
-    let presentation_ended = presentation.join().is_ok();
-    let announcer_ended = announcer.join().is_ok();
-    if !(presentation_ended && announcer_ended) {
-        return Err(io::Error::other(
-            "a thread of the prompt service stopped unexpectedly",
-        ));
-    }
+    let _ = watched.shutdown(Shutdown::Both);
+    let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+    let result = join_before(reading, "messages", deadline)?;
+    join_before(presentation, "presentation", deadline)?;
+    join_before(announcer, "notices", deadline)?;
     result
 }
 
@@ -304,7 +359,7 @@ pub(crate) fn serve_forever(
     connect: &mut dyn FnMut() -> io::Result<UnixStream>,
     window: &Arc<dyn Window>,
     notifier: &Arc<dyn Notifier>,
-) -> ! {
+) -> io::Error {
     let mut delay = FIRST_RETRY_DELAY;
     let mut reports = Reports::default();
     loop {
@@ -313,6 +368,7 @@ pub(crate) fn serve_forever(
             .and_then(|stream| serve(stream, Arc::clone(window), Arc::clone(notifier)))
         {
             Ok(()) => "the agent closed the prompt connection".to_owned(),
+            Err(error) if is_stuck(&error) => return error,
             Err(error) => format!("the prompt connection failed: {error}"),
         };
         let stable = started.elapsed() >= STABLE_CONNECTION;
@@ -342,7 +398,7 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
     let window: Arc<dyn Window> =
         Arc::new(window::ChildWindow::new(Arc::new(environment), activator));
     let notifier: Arc<dyn Notifier> = bus;
-    serve_forever(
+    Err(serve_forever(
         &mut || {
             UnixStream::connect(&socket).map_err(|error| {
                 io::Error::new(
@@ -357,5 +413,5 @@ pub fn run(options: &BrokerOptions) -> io::Result<()> {
         },
         &window,
         &notifier,
-    )
+    ))
 }

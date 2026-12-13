@@ -1579,3 +1579,94 @@ fn the_window_gets_the_summary_and_details_of_the_terminal_text() {
         .collect();
     assert_eq!(lines.collect::<Vec<_>>(), details);
 }
+
+struct StuckWindow {
+    shown: AtomicBool,
+    released: AtomicBool,
+}
+
+impl StuckWindow {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            shown: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        })
+    }
+}
+
+impl Window for StuckWindow {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn show(&self, _: &Prompt, _: &WindowText, _: &dyn Fn(), _: &dyn Fn() -> bool) -> Answer {
+        self.shown.store(true, Ordering::SeqCst);
+        while !self.released.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Answer::Cancelled
+    }
+}
+
+fn send_confirm(daemon: &mut UnixStream) {
+    let mut prompt = test_prompt(PromptKind::Confirm, None, false);
+    prompt.id = 1;
+    write_frame(daemon, &DaemonMessage::Prompt(Box::new(prompt)).encode()).unwrap();
+}
+
+#[test]
+fn the_broker_stops_when_a_thread_does_not_end() {
+    let window = StuckWindow::new();
+    let (mut daemon, broker) = UnixStream::pair().unwrap();
+    let broker_window = Arc::clone(&window) as Arc<dyn Window>;
+    let served = thread::spawn(move || serve(broker, broker_window, Arc::new(NoNotifier)));
+    daemon_side(&mut daemon);
+    send_confirm(&mut daemon);
+    wait_until(|| window.shown.load(Ordering::SeqCst));
+    let start = Instant::now();
+    drop(daemon);
+    let error = served.join().unwrap().unwrap_err();
+    let elapsed = start.elapsed();
+    window.released.store(true, Ordering::SeqCst);
+    assert!(super::is_stuck(&error), "{error}");
+    assert!(error.to_string().contains("presentation"), "{error}");
+    assert!(elapsed >= super::SHUTDOWN_TIMEOUT, "{elapsed:?}");
+    assert!(elapsed < super::SHUTDOWN_TIMEOUT + LONG, "{elapsed:?}");
+}
+
+#[test]
+fn the_broker_exits_instead_of_connecting_again_when_a_thread_does_not_end() {
+    let scratch = Scratch::new("stuck");
+    let path = scratch.0.join("prompt.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let window = StuckWindow::new();
+    let broker_window = Arc::clone(&window) as Arc<dyn Window>;
+    let connect_path = path.clone();
+    let served = thread::spawn(move || {
+        let notifier: Arc<dyn Notifier> = Arc::new(NoNotifier);
+        super::serve_forever(
+            &mut || UnixStream::connect(&connect_path),
+            &broker_window,
+            &notifier,
+        )
+    });
+    let (mut daemon, _) = listener.accept().unwrap();
+    daemon_side(&mut daemon);
+    send_confirm(&mut daemon);
+    wait_until(|| window.shown.load(Ordering::SeqCst));
+    drop(daemon);
+    let error = served.join().unwrap();
+    window.released.store(true, Ordering::SeqCst);
+    assert!(super::is_stuck(&error), "{error}");
+}
+
+#[test]
+fn the_broker_stops_waiting_for_an_agent_that_does_not_answer() {
+    let (_daemon, broker) = UnixStream::pair().unwrap();
+    let start = Instant::now();
+    let result = serve(broker, Arc::new(NoWindow), Arc::new(NoNotifier));
+    let elapsed = start.elapsed();
+    assert!(result.is_err());
+    assert!(elapsed >= super::HELLO_TIMEOUT, "{elapsed:?}");
+    assert!(elapsed < super::HELLO_TIMEOUT + LONG, "{elapsed:?}");
+}
