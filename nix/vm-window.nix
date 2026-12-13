@@ -136,7 +136,7 @@ in
     if notification_milliseconds >= update_interval * 1000:
         raise Exception("the notification popups must expire before the notice update")
     notices = source_number(desktop_source, r"const NOTICES: usize = (\d+);")
-    notice_pattern = rf"signed\s+{notices}\s+times"
+    notice_pattern = rf"signed\W+{notices}\W+times"
 
     def expired_before_update(traffic):
         messages = re.split(r"^(?=signal |method call |method return |error )", traffic, flags=re.MULTILINE)
