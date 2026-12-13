@@ -96,11 +96,13 @@ in
     scripts = "${runtime}/agent-crabs-prompt"
     activation_source = "${../src/broker/kwin.rs}"
     desktop_source = "${../tests/desktop.rs}"
+    notices_source = "${../src/broker/notices.rs}"
+    notification_milliseconds = ${toString notificationMilliseconds}
     pin = "2468"
     open_timeout = 300
     answer_timeout = 30
     notice_timeout = 60
-    notice_pattern = r"signed\s+2\s+times"
+    expired_reason = "1"
     answer_margin = 30
     script_timeout = 60
     light_minimum = 160
@@ -122,6 +124,30 @@ in
         return int(found.group(1))
 
     step_budget = rust_answer_timeout() - answer_margin
+
+    def source_number(path, pattern):
+        with open(path) as source:
+            found = re.search(pattern, source.read())
+        if found is None:
+            raise Exception(f"{path} has no match for {pattern}")
+        return int(found.group(1))
+
+    update_interval = source_number(notices_source, r"const UPDATE_INTERVAL: Duration = Duration::from_secs\((\d+)\);")
+    if notification_milliseconds >= update_interval * 1000:
+        raise Exception("the notification popups must expire before the notice update")
+    notices = source_number(desktop_source, r"const NOTICES: usize = (\d+);")
+    notice_pattern = rf"signed\s+{notices}\s+times"
+
+    def expired_before_update(traffic):
+        messages = re.split(r"^(?=signal |method call |method return |error )", traffic, flags=re.MULTILINE)
+        expired = False
+        for message in messages:
+            values = re.findall(r"^\s+uint32 (\d+)$", message, re.MULTILINE)
+            if "member=NotificationClosed" in message and values[1:2] == [expired_reason]:
+                expired = True
+            if "member=Notify" in message and f"signed {notices} times" in message:
+                return expired
+        return False
 
     def remaining(deadline, limit):
         left = min(limit, deadline - time.monotonic())
@@ -338,6 +364,7 @@ in
 
     with subtest("a notice update after the first notification expired shows a new notification"):
         machine.execute(f"su - ${user} -c \"${session} dbus-monitor --session \\\"interface='org.freedesktop.Notifications'\\\" >{directory}/notifications 2>&1\" >&2 &")
+        machine.wait_until_succeeds(f"grep -q NameAcquired {directory}/notifications", timeout=timedelta(seconds=answer_timeout))
         machine.succeed(f"touch {directory}/start-notices")
         wait_for_line("sent notices", open_timeout)
         deadline = time.monotonic() + notice_timeout
@@ -348,6 +375,10 @@ in
                 machine.log(machine.execute(f"cat {directory}/notifications")[1])
                 raise Exception(f"timed out before the screen showed: {notice_pattern}")
             text = machine.get_screen_text()
+        traffic = machine.succeed(f"cat {directory}/notifications")
+        if not expired_before_update(traffic):
+            machine.log(traffic)
+            raise Exception("the first notification didn't expire before the update")
         machine.succeed(f"touch {directory}/close-notices")
 
     with subtest("the test passed and KWin unloaded every activation script"):
