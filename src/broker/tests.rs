@@ -1757,7 +1757,11 @@ fn the_broker_exits_instead_of_connecting_again_when_the_agent_uses_another_prot
             &notifier,
         ));
     });
-    let (mut daemon, _) = listener.accept().unwrap();
+    let (accepted, connection) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = accepted.send(listener.accept().map(|(stream, _)| stream));
+    });
+    let mut daemon = connection.recv_timeout(LONG).unwrap().unwrap();
     hello_with_other_version(&mut daemon);
     let error = finished.recv_timeout(LONG).unwrap();
     assert!(super::is_version_mismatch(&error), "{error}");

@@ -466,10 +466,12 @@ in
       user.services.agent-crabs-prompt = {
         description = "Prompt service of the agent-crabs SSH agent";
         wantedBy = [ "default.target" ];
+        startLimitIntervalSec = 0;
         unitConfig.ConditionPathExists = "${socketDirectory}/%u/prompt.sock";
         serviceConfig = {
           ExecStart = "${lib.getExe cfg.package} prompt";
           Restart = "on-failure";
+          RestartSec = "5s";
           RuntimeDirectory = "agent-crabs-prompt";
           CacheDirectory = "agent-crabs-prompt";
           NoNewPrivileges = true;

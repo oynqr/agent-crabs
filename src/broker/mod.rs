@@ -210,7 +210,7 @@ impl fmt::Display for VersionMismatch {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the agent uses protocol version {}, but the prompt service uses version {PROTOCOL_VERSION}",
+            "the agent uses protocol version {} instead of {PROTOCOL_VERSION}",
             self.agent
         )
     }

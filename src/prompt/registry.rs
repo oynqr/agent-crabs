@@ -42,7 +42,7 @@ impl fmt::Display for RegisterError {
             Self::Version(version) => {
                 write!(
                     formatter,
-                    "the prompt service uses protocol version {version}, but the agent uses version {PROTOCOL_VERSION}"
+                    "it uses protocol version {version} instead of {PROTOCOL_VERSION}"
                 )
             }
         }

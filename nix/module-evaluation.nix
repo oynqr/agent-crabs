@@ -139,6 +139,16 @@ let
       ok = good.systemd.user.services ? agent-crabs-prompt;
     }
     {
+      description = "the prompt user service starts again after each failure";
+      ok =
+        let
+          prompt = good.systemd.user.services.agent-crabs-prompt;
+        in
+        prompt.startLimitIntervalSec == 0
+        && prompt.serviceConfig.Restart == "on-failure"
+        && prompt.serviceConfig ? RestartSec;
+    }
+    {
       description = "the package is installed";
       ok = lib.elem package good.environment.systemPackages;
     }
