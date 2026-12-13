@@ -201,10 +201,33 @@ pub(crate) fn notices_shutdown_timeout() -> Duration {
 
 impl std::error::Error for StuckThread {}
 
+#[derive(Debug)]
+pub(crate) struct VersionMismatch {
+    pub agent: u32,
+}
+
+impl fmt::Display for VersionMismatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the agent uses protocol version {}, but the prompt service uses version {PROTOCOL_VERSION}",
+            self.agent
+        )
+    }
+}
+
+impl std::error::Error for VersionMismatch {}
+
 pub(crate) fn is_stuck(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|inner| inner.downcast_ref::<StuckThread>().is_some())
+}
+
+pub(crate) fn is_version_mismatch(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<VersionMismatch>().is_some())
 }
 
 fn join_within<T>(
@@ -252,6 +275,9 @@ pub fn serve(
         Ok(DaemonMessage::Hello {
             version: PROTOCOL_VERSION,
         }) => {}
+        Ok(DaemonMessage::Hello { version }) => {
+            return Err(io::Error::other(VersionMismatch { agent: version }));
+        }
         _ => {
             return Err(invalid("the agent didn't start with a known hello message"));
         }
@@ -380,7 +406,7 @@ pub(crate) fn serve_forever(
             .and_then(|stream| serve(stream, Arc::clone(window), Arc::clone(notifier)))
         {
             Ok(()) => "the agent closed the prompt connection".to_owned(),
-            Err(error) if is_stuck(&error) => return error,
+            Err(error) if is_stuck(&error) || is_version_mismatch(&error) => return error,
             Err(error) => format!("the prompt connection failed: {error}"),
         };
         let stable = started.elapsed() >= STABLE_CONNECTION;

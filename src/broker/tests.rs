@@ -1709,3 +1709,56 @@ fn the_broker_stops_when_the_agent_sends_a_bad_message() {
     assert!(!super::is_stuck(&error), "{error}");
     assert!(start.elapsed() < LONG, "{:?}", start.elapsed());
 }
+
+const OTHER_VERSION: u32 = crate::prompt::protocol::PROTOCOL_VERSION + 1;
+
+fn hello_with_other_version(daemon: &mut UnixStream) {
+    let hello = read_frame(daemon).unwrap().unwrap();
+    assert!(matches!(
+        BrokerMessage::decode(&hello).unwrap(),
+        BrokerMessage::Hello { .. }
+    ));
+    write_frame(
+        daemon,
+        &DaemonMessage::Hello {
+            version: OTHER_VERSION,
+        }
+        .encode(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_broker_stops_when_the_agent_uses_another_protocol_version() {
+    let (mut daemon, broker) = UnixStream::pair().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(serve(broker, Arc::new(NoWindow), Arc::new(NoNotifier)));
+    });
+    hello_with_other_version(&mut daemon);
+    let error = finished.recv_timeout(LONG).unwrap().unwrap_err();
+    assert!(super::is_version_mismatch(&error), "{error}");
+    assert!(!super::is_stuck(&error), "{error}");
+}
+
+#[test]
+fn the_broker_exits_instead_of_connecting_again_when_the_agent_uses_another_protocol_version() {
+    let scratch = Scratch::new("version");
+    let path = scratch.0.join("prompt.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let connect_path = path.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let window: Arc<dyn Window> = Arc::new(NoWindow);
+        let notifier: Arc<dyn Notifier> = Arc::new(NoNotifier);
+        let _ = done.send(super::serve_forever(
+            &mut || UnixStream::connect(&connect_path),
+            &window,
+            &notifier,
+        ));
+    });
+    let (mut daemon, _) = listener.accept().unwrap();
+    hello_with_other_version(&mut daemon);
+    let error = finished.recv_timeout(LONG).unwrap();
+    assert!(super::is_version_mismatch(&error), "{error}");
+}

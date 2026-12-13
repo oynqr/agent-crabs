@@ -348,6 +348,29 @@ fn the_first_broker_wins_until_it_disconnects() {
 }
 
 #[test]
+fn a_refused_prompt_service_receives_the_agent_version() {
+    let registry = BrokerRegistry::new();
+    let (daemon, mut broker) = UnixStream::pair().unwrap();
+    let hello = BrokerMessage::Hello {
+        version: PROTOCOL_VERSION + 1,
+    };
+    write_frame(&mut broker, &hello.encode()).unwrap();
+    assert!(matches!(
+        registry.register(daemon, soon(LONG)),
+        Err(RegisterError::Version(_))
+    ));
+    let reply = read_frame(&mut broker).unwrap().unwrap();
+    assert!(matches!(
+        DaemonMessage::decode(&reply).unwrap(),
+        DaemonMessage::Hello {
+            version: PROTOCOL_VERSION
+        }
+    ));
+    assert!(read_frame(&mut broker).unwrap().is_none());
+    assert!(!registry.is_registered());
+}
+
+#[test]
 fn registration_checks_the_hello() {
     let registry = BrokerRegistry::new();
 

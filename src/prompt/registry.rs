@@ -42,7 +42,7 @@ impl fmt::Display for RegisterError {
             Self::Version(version) => {
                 write!(
                     formatter,
-                    "the prompt service uses protocol version {version}"
+                    "the prompt service uses protocol version {version}, but the agent uses version {PROTOCOL_VERSION}"
                 )
             }
         }
@@ -329,7 +329,7 @@ impl BrokerRegistry {
 
     pub fn register(
         self: &Arc<Self>,
-        stream: UnixStream,
+        mut stream: UnixStream,
         deadline: Instant,
     ) -> Result<(), RegisterError> {
         if self.is_registered() {
@@ -344,7 +344,13 @@ impl BrokerRegistry {
             BrokerMessage::Hello {
                 version: PROTOCOL_VERSION,
             } => {}
-            BrokerMessage::Hello { version } => return Err(RegisterError::Version(version)),
+            BrokerMessage::Hello { version } => {
+                let hello = DaemonMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                };
+                let _ = send_frame_before(&mut stream, &hello.encode(), None, deadline);
+                return Err(RegisterError::Version(version));
+            }
             _ => return Err(RegisterError::UnexpectedMessage),
         }
         stream.set_read_timeout(None)?;
