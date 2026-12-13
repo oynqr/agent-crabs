@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_crabs::composite::mldsa44_ed25519::ALGORITHM;
-use agent_crabs::prompt::protocol::KeyDescription;
+use agent_crabs::prompt::protocol::{KeyDescription, TicketUse};
 use agent_crabs::prompt::{Answer, BrokerRegistry, Prompt, PromptKind, Purpose};
 use agent_crabs::requester::Requester;
 use zeroize::Zeroizing;
@@ -20,6 +20,8 @@ const SOCKET_NAME: &str = "prompt.sock";
 const PROGRESS_NAME: &str = "progress";
 const START_PREFIX: &str = "start-";
 const CLOSE_PREFIX: &str = "close-";
+const NOTICES_STEP: &str = "notices";
+const NOTICES: usize = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(300);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -138,15 +140,12 @@ fn wait_for(path: &Path, timeout: Duration) {
     }
 }
 
-#[test]
-#[ignore = "needs a Plasma session, run in the vm-window check"]
-fn the_desktop_window_maps_keys_to_answers() {
+fn connect_broker(directory: &Path) -> (Broker, std::sync::Arc<BrokerRegistry>) {
     let executable = PathBuf::from(std::env::var_os(EXECUTABLE_VARIABLE).unwrap());
-    let directory = PathBuf::from(std::env::var_os(DIRECTORY_VARIABLE).unwrap());
     let socket = directory.join(SOCKET_NAME);
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let _broker = Broker(
+    let broker = Broker(
         Command::new(executable)
             .arg("prompt")
             .arg("--socket")
@@ -167,6 +166,33 @@ fn the_desktop_window_maps_keys_to_answers() {
     registry
         .register(stream, Instant::now() + CONNECT_TIMEOUT)
         .unwrap();
+    (broker, registry)
+}
+
+fn ticket_use() -> TicketUse {
+    TicketUse {
+        key: KeyDescription {
+            comment: "notice".into(),
+            fingerprint: "SHA256:notice".into(),
+            algorithm: ALGORITHM.into(),
+        },
+        requester: Requester {
+            comm: "golf".into(),
+            argv: vec!["golf".into()],
+            ..Requester::default()
+        },
+        purpose: Purpose::Signature {
+            namespace: "git".into(),
+        },
+    }
+}
+
+#[test]
+#[ignore = "needs a Plasma session, run in the vm-window check"]
+fn the_desktop_window_maps_keys_to_answers() {
+    let directory = PathBuf::from(std::env::var_os(DIRECTORY_VARIABLE).unwrap());
+    let socket = directory.join(SOCKET_NAME);
+    let (_broker, registry) = connect_broker(&directory);
     for (number, step) in steps().iter().enumerate() {
         wait_for(
             &directory.join(format!("{START_PREFIX}{number}")),
@@ -190,4 +216,24 @@ fn the_desktop_window_maps_keys_to_answers() {
         report(&directory, &format!("answered {number}"));
     }
     fs::remove_file(&socket).unwrap();
+}
+
+#[test]
+#[ignore = "needs a Plasma session, run in the vm-window check"]
+fn the_notice_updates_show_on_the_desktop() {
+    let directory = PathBuf::from(std::env::var_os(DIRECTORY_VARIABLE).unwrap());
+    let (_broker, registry) = connect_broker(&directory);
+    wait_for(
+        &directory.join(format!("{START_PREFIX}{NOTICES_STEP}")),
+        STEP_TIMEOUT,
+    );
+    for _ in 0..NOTICES {
+        registry.ticket_used(ticket_use());
+    }
+    report(&directory, &format!("sent {NOTICES_STEP}"));
+    wait_for(
+        &directory.join(format!("{CLOSE_PREFIX}{NOTICES_STEP}")),
+        STEP_TIMEOUT,
+    );
+    fs::remove_file(directory.join(SOCKET_NAME)).unwrap();
 }

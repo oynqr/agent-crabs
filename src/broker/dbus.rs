@@ -138,11 +138,23 @@ pub(super) async fn connect() -> zbus::Result<Connection> {
         .await
 }
 
+async fn close_notification(connection: &Connection, id: NotificationId) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(NOTIFICATIONS_SERVICE),
+            NOTIFICATIONS_PATH,
+            Some(NOTIFICATIONS_SERVICE),
+            "CloseNotification",
+            &(id,),
+        )
+        .await?;
+    Ok(())
+}
+
 async fn notify(
     connection: &Connection,
     summary: &str,
     body: &str,
-    replaces: Option<NotificationId>,
 ) -> zbus::Result<NotificationId> {
     let actions: Vec<&str> = Vec::new();
     let hints: HashMap<&str, Variant<'_>> = HashMap::new();
@@ -154,7 +166,7 @@ async fn notify(
             "Notify",
             &(
                 NAME,
-                replaces.unwrap_or(NEW_NOTIFICATION),
+                NEW_NOTIFICATION,
                 APPLICATION_ICON,
                 summary,
                 body,
@@ -268,8 +280,14 @@ async fn perform(connection: &mut Option<Connection>, request: Request) {
             replaces,
             reply,
         } => {
+            if let Some(previous) = replaces {
+                call(connection, async |current| {
+                    close_notification(current, previous).await
+                })
+                .await;
+            }
             let result = call(connection, async |current| {
-                notify(current, &summary, &body, replaces).await
+                notify(current, &summary, &body).await
             })
             .await;
             let _ = reply.try_send(result);

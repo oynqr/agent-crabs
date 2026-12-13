@@ -11,6 +11,7 @@ let
   runtime = "/run/user/${toString uid}";
   directory = "/tmp/agent-crabs-desktop";
   cores = 4;
+  notificationMilliseconds = 8000;
   session = "XDG_RUNTIME_DIR=${runtime} DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus";
 in
 (pkgs.testers.runNixOSTest {
@@ -62,6 +63,9 @@ in
         "xdg/baloofilerc".text = lib.generators.toINI { } {
           "Basic Settings".Indexing-Enabled = false;
         };
+        "xdg/plasmanotifyrc".text = lib.generators.toINI { } {
+          Notifications.PopupTimeout = notificationMilliseconds;
+        };
         "xdg/kscreenlockerrc".text = lib.generators.toINI { } {
           Daemon = {
             Autolock = false;
@@ -95,6 +99,8 @@ in
     pin = "2468"
     open_timeout = 300
     answer_timeout = 30
+    notice_timeout = 60
+    notice_pattern = r"signed\s+2\s+times"
     answer_margin = 30
     script_timeout = 60
     light_minimum = 160
@@ -329,6 +335,20 @@ in
             except Exception:
                 diagnose(number)
                 raise
+
+    with subtest("a notice update after the first notification expired shows a new notification"):
+        machine.execute(f"su - ${user} -c \"${session} dbus-monitor --session \\\"interface='org.freedesktop.Notifications'\\\" >{directory}/notifications 2>&1\" >&2 &")
+        machine.succeed(f"touch {directory}/start-notices")
+        wait_for_line("sent notices", open_timeout)
+        deadline = time.monotonic() + notice_timeout
+        text = ""
+        while not re.search(notice_pattern, text):
+            if time.monotonic() >= deadline:
+                machine.log(f"last OCR text: {text}")
+                machine.log(machine.execute(f"cat {directory}/notifications")[1])
+                raise Exception(f"timed out before the screen showed: {notice_pattern}")
+            text = machine.get_screen_text()
+        machine.succeed(f"touch {directory}/close-notices")
 
     with subtest("the test passed and KWin unloaded every activation script"):
         machine.wait_until_succeeds(f"test -e {directory}/status", timeout=timedelta(minutes=2))

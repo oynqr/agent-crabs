@@ -457,7 +457,7 @@ impl BrokerRegistry {
         }
     }
 
-    pub(crate) fn ticket_used(&self, ticket: TicketUse) {
+    pub fn ticket_used(&self, ticket: TicketUse) {
         if let Some(connection) = self.connection() {
             let _ = connection.send(&DaemonMessage::TicketUsed(Box::new(ticket)), None);
         }
