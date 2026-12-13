@@ -51,9 +51,9 @@ enum Request {
     Notify {
         summary: String,
         body: String,
-        replaces: Option<NotificationId>,
         reply: SyncSender<Option<NotificationId>>,
     },
+    Close(NotificationId),
     Environment {
         reply: SyncSender<Option<Environment>>,
     },
@@ -277,20 +277,19 @@ async fn perform(connection: &mut Option<Connection>, request: Request) {
         Request::Notify {
             summary,
             body,
-            replaces,
             reply,
         } => {
-            if let Some(previous) = replaces {
-                call(connection, async |current| {
-                    close_notification(current, previous).await
-                })
-                .await;
-            }
             let result = call(connection, async |current| {
                 notify(current, &summary, &body).await
             })
             .await;
             let _ = reply.try_send(result);
+        }
+        Request::Close(id) => {
+            call(connection, async |current| {
+                close_notification(current, id).await
+            })
+            .await;
         }
         Request::Environment { reply } => {
             let _ = reply.try_send(call(connection, manager_environment).await);
@@ -369,13 +368,19 @@ impl Bus {
         body: &str,
         replaces: Option<NotificationId>,
     ) -> Option<NotificationId> {
-        self.ask(|reply| Request::Notify {
-            summary: summary.to_owned(),
-            body: body.to_owned(),
-            replaces,
-            reply,
-        })
-        .flatten()
+        let shown = self
+            .ask(|reply| Request::Notify {
+                summary: summary.to_owned(),
+                body: body.to_owned(),
+                reply,
+            })
+            .flatten();
+        if shown.is_some()
+            && let Some(previous) = replaces
+        {
+            self.send(Request::Close(previous));
+        }
+        shown
     }
 
     pub fn graphical_environment(&self) -> Option<Environment> {
@@ -383,9 +388,13 @@ impl Bus {
     }
 
     pub(crate) fn script(&self, job: ScriptJob) {
+        self.send(Request::Script(job));
+    }
+
+    fn send(&self, request: Request) {
         let job = Job {
             deadline: None,
-            request: Request::Script(job),
+            request,
         };
         let _ = lock(&self.worker).requests.send(job);
     }
