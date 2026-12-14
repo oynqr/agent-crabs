@@ -18,7 +18,14 @@ let
 
   kirigami = pkgs.kdePackages.kirigami.unwrapped;
 
-  qtBuild = pkgs.qt6.env "agent-crabs-qt-${qtbase.version}" [ qtdeclarative ];
+  qtBuild = (pkgs.qt6.env "agent-crabs-qt-${qtbase.version}" [ qtdeclarative ]).overrideAttrs (old: {
+    postBuild = old.postBuild + ''
+      for tool in qtpaths qtpaths6; do
+        rm "$out/bin/$tool"
+        cp "${qtbase}/bin/$tool" "$out/bin"
+      done
+    '';
+  });
 
   qtPluginPath = lib.concatMapStringsSep ":" (package: "${package}/${qtbase.qtPluginPrefix}") [
     qtbase
