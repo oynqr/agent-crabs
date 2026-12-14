@@ -66,7 +66,7 @@ ml-dsa = { version = "0.1.2", default-features = false, features = [
   "rand_core",
   "zeroize",
 ] }
-nix = { version = "0.31", default-features = false, features = ["socket"] }
+nix = { version = "0.32", default-features = false, features = ["socket"] }
 p256 = { version = "0.14.0", default-features = false, features = [
   "alloc",
   "ecdh",
